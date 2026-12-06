@@ -39,10 +39,12 @@ export function recordLoginOnce(userId: string) {
 
 export function friendlyAuthError(error: unknown): string {
   const msg = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
-  if (msg.includes("invalid login")) return "Email or password is incorrect. Check both and try again.";
+  if (msg.includes("invalid login"))
+    return "Email or password is incorrect. Check both and try again.";
   if (msg.includes("not confirmed"))
     return "Your email is not verified yet. Open the link we emailed you, then sign in.";
-  if (msg.includes("already registered")) return "An account with this email already exists. Sign in instead.";
+  if (msg.includes("already registered"))
+    return "An account with this email already exists. Sign in instead.";
   if (msg.includes("invitation") || msg.includes("database error"))
     return "A valid invitation for this email address is required. Ask the Developer for a new invitation.";
   if (msg.includes("rate limit") || msg.includes("too many") || msg.includes("security purposes"))

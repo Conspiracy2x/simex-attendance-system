@@ -36,3 +36,8 @@ use the editor.
 - Account, role and invitation changes go through the database functions (`manage_account`, `create_invitation`, `revoke_invitation`), never direct table writes. Why: they enforce Developer-only access and write the audit history.
 - Brand name, wordmark and logo come from `src/lib/branding.ts`; colours from tokens in `src/styles.css`. Why: the official logo must be swappable in one place.
 - Import what a file uses from `react` explicitly; never rely on a global `React`. Why: a global value reference fails the typecheck (TS2686).
+- Attendance calculations (lateness, worked time, overtime, eligibility, day status) are pure functions in `src/lib/attendance-rules.ts`, tested in `src/test/attendance-rules.test.ts`; the `submit_attendance` database function mirrors the eligibility rules. Why: screens, reports and the server must agree.
+- Attendance is written only by the `submit_attendance` database function (boundary, photo age, duplicates, server timestamp); no table grants allow direct attendance writes. Why: trusted timestamps and atomic group submissions.
+- Site Office reads go through `src/lib/site-office.ts`; lists that can exceed 1,000 rows use its paged reader, and per-day attendance comes from the `attendance_days` function (corrections already applied). Why: one request returns at most 1,000 rows.
+- Site Office pages live under `src/routes/_authenticated/site-office.*.tsx` and get the selected site from `src/components/site-office/context.tsx` via `WithSite`. Why: one site selector for every page.
+- Signed-in screens are checked with a Playwright script that stubs the backend with made-up workers; never insert test workers into the real database. Why: the owner forbade fake employees in production.

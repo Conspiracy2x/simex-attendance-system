@@ -4,7 +4,9 @@ import { Building2, ChevronRight, Factory, HardHat, ShieldCheck } from "lucide-r
 import { MODULE_LABELS, canOpenDeveloperPanel, visibleModules, type ModuleId } from "@/lib/access";
 
 export const Route = createFileRoute("/_authenticated/modules")({
-  head: () => ({ meta: [{ title: "Modules — SIMEX Attendance System" }, { name: "robots", content: "noindex" }] }),
+  head: () => ({
+    meta: [{ title: "Modules — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+  }),
   component: ModulesPage,
 });
 
@@ -43,10 +45,15 @@ function ModulesPage() {
                     <Icon className="size-6" aria-hidden="true" />
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-base font-semibold text-foreground">{MODULE_LABELS[id]}</span>
+                    <span className="block truncate text-base font-semibold text-foreground">
+                      {MODULE_LABELS[id]}
+                    </span>
                     <span className="block truncate text-sm text-muted-foreground">{note}</span>
                   </span>
-                  <ChevronRight className="size-5 shrink-0 text-muted-foreground sm:hidden" aria-hidden="true" />
+                  <ChevronRight
+                    className="size-5 shrink-0 text-muted-foreground sm:hidden"
+                    aria-hidden="true"
+                  />
                 </Link>
               </li>
             );
@@ -62,7 +69,9 @@ function ModulesPage() {
           <ShieldCheck className="size-6 shrink-0" aria-hidden="true" />
           <span className="min-w-0">
             <span className="block font-semibold">Developer control panel</span>
-            <span className="block truncate text-sm text-navy-foreground/75">Invitations, approvals and account activity</span>
+            <span className="block truncate text-sm text-navy-foreground/75">
+              Invitations, approvals and account activity
+            </span>
           </span>
           <ChevronRight className="size-5 shrink-0" aria-hidden="true" />
         </Link>

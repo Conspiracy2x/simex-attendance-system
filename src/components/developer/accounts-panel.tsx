@@ -14,12 +14,33 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
-import { ALL_MODULES, MODULE_LABELS, ROLE_LABELS, STATUS_LABELS, type AccountStatus, type AppRole } from "@/lib/access";
+import {
+  ALL_MODULES,
+  MODULE_LABELS,
+  ROLE_LABELS,
+  STATUS_LABELS,
+  type AccountStatus,
+  type AppRole,
+} from "@/lib/access";
 import { formatDateTime } from "@/lib/session";
+import { fetchSites, soKeys } from "@/lib/site-office";
 import { developerKeys, fetchAccounts, type AccountRow } from "./data";
 import { PanelEmpty, PanelError, PanelLoading } from "./panel-states";
 
@@ -31,7 +52,13 @@ const DECISION_VERB: Record<Decision, string> = {
   deactivated: "deactivate",
 };
 
-export function AccountsPanel({ currentUserId, onlyPending = false }: { currentUserId: string | null; onlyPending?: boolean }) {
+export function AccountsPanel({
+  currentUserId,
+  onlyPending = false,
+}: {
+  currentUserId: string | null;
+  onlyPending?: boolean;
+}) {
   const query = useQuery({ queryKey: developerKeys.accounts, queryFn: fetchAccounts });
   const [editing, setEditing] = useState<AccountRow | null>(null);
 
@@ -39,13 +66,20 @@ export function AccountsPanel({ currentUserId, onlyPending = false }: { currentU
   if (query.isError) return <PanelError onRetry={() => void query.refetch()} />;
   const rows = query.data.filter((r) => (onlyPending ? r.status === "pending_approval" : true));
   if (rows.length === 0)
-    return <PanelEmpty>{onlyPending ? "No accounts are waiting for approval." : "No accounts yet."}</PanelEmpty>;
+    return (
+      <PanelEmpty>
+        {onlyPending ? "No accounts are waiting for approval." : "No accounts yet."}
+      </PanelEmpty>
+    );
 
   return (
     <>
       <ul className="grid gap-3">
         {rows.map((row) => (
-          <li key={row.userId} className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          <li
+            key={row.userId}
+            className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+          >
             <div className="min-w-0">
               <p className="truncate font-medium text-foreground">{row.fullName || row.email}</p>
               <p className="truncate text-sm text-muted-foreground">
@@ -54,7 +88,8 @@ export function AccountsPanel({ currentUserId, onlyPending = false }: { currentU
               </p>
               <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
                 <span className="font-medium text-foreground">{STATUS_LABELS[row.status]}</span>
-                {row.role ? ` · ${ROLE_LABELS[row.role]}` : ""} · Registered {formatDateTime(row.registeredAt)}
+                {row.role ? ` · ${ROLE_LABELS[row.role]}` : ""} · Registered{" "}
+                {formatDateTime(row.registeredAt)}
                 {onlyPending ? "" : ` · Last sign-in ${formatDateTime(row.lastLogin)}`}
               </p>
             </div>
@@ -63,14 +98,21 @@ export function AccountsPanel({ currentUserId, onlyPending = false }: { currentU
             ) : row.status === "pending_verification" ? (
               <span className="text-xs text-muted-foreground">Waiting for email verification</span>
             ) : (
-              <Button type="button" variant="outline" onClick={() => setEditing(row)} className="h-11">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditing(row)}
+                className="h-11"
+              >
                 {row.status === "pending_approval" ? "Review" : "Manage"}
               </Button>
             )}
           </li>
         ))}
       </ul>
-      {editing ? <AccountDialog key={editing.userId} row={editing} onClose={() => setEditing(null)} /> : null}
+      {editing ? (
+        <AccountDialog key={editing.userId} row={editing} onClose={() => setEditing(null)} />
+      ) : null}
     </>
   );
 }
@@ -78,7 +120,11 @@ export function AccountsPanel({ currentUserId, onlyPending = false }: { currentU
 function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [role, setRole] = useState<AppRole>(row.role ?? "manager");
-  const [modules, setModules] = useState<string[]>(row.modules.length ? row.modules : ["site_office"]);
+  const [modules, setModules] = useState<string[]>(
+    row.modules.length ? row.modules : ["site_office"],
+  );
+  const [siteIds, setSiteIds] = useState<string[]>(row.siteIds);
+  const sites = useQuery({ queryKey: soKeys.sites, queryFn: fetchSites });
   const [confirm, setConfirm] = useState<Decision | null>(null);
   const [busy, setBusy] = useState(false);
   const allModules = role !== "manager";
@@ -90,6 +136,7 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
       _status: status,
       _role: role,
       _modules: allModules ? [...ALL_MODULES] : modules,
+      _site_ids: allModules ? [] : siteIds,
     });
     setBusy(false);
     setConfirm(null);
@@ -135,38 +182,104 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
             <fieldset className="grid gap-3">
               <legend className="mb-2 text-sm font-medium">Modules</legend>
               {ALL_MODULES.map((m) => (
-                <label key={m} className="flex min-h-11 items-center gap-3 rounded-md border px-3 text-sm">
+                <label
+                  key={m}
+                  className="flex min-h-11 items-center gap-3 rounded-md border px-3 text-sm"
+                >
                   <Checkbox
                     checked={allModules || modules.includes(m)}
                     disabled={allModules}
                     onCheckedChange={(checked) =>
-                      setModules((cur) => (checked === true ? [...new Set([...cur, m])] : cur.filter((x) => x !== m)))
+                      setModules((cur) =>
+                        checked === true ? [...new Set([...cur, m])] : cur.filter((x) => x !== m),
+                      )
                     }
                   />
                   {MODULE_LABELS[m]}
                 </label>
               ))}
               {allModules ? (
-                <p className="text-xs text-muted-foreground">{ROLE_LABELS[role]} accounts can open every module.</p>
+                <p className="text-xs text-muted-foreground">
+                  {ROLE_LABELS[role]} accounts can open every module.
+                </p>
               ) : null}
             </fieldset>
-            <p className="text-xs leading-5 text-muted-foreground">Site assignments will be added here once sites exist.</p>
+            <fieldset className="grid gap-3">
+              <legend className="mb-2 text-sm font-medium">Sites</legend>
+              {allModules ? (
+                <p className="text-xs text-muted-foreground">
+                  {ROLE_LABELS[role]} accounts can work on every site.
+                </p>
+              ) : (sites.data ?? []).filter((s) => s.status !== "archived").length === 0 ? (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  No sites exist yet. Create one in Site Office, then assign it here.
+                </p>
+              ) : (
+                (sites.data ?? [])
+                  .filter((s) => s.status !== "archived")
+                  .map((s) => (
+                    <label
+                      key={s.id}
+                      className="flex min-h-11 items-center gap-3 rounded-md border px-3 text-sm"
+                    >
+                      <Checkbox
+                        checked={siteIds.includes(s.id)}
+                        onCheckedChange={(checked) =>
+                          setSiteIds((cur) =>
+                            checked === true
+                              ? [...new Set([...cur, s.id])]
+                              : cur.filter((x) => x !== s.id),
+                          )
+                        }
+                      />
+                      <span className="min-w-0 truncate">{s.name}</span>
+                    </label>
+                  ))
+              )}
+            </fieldset>
           </div>
           <DialogFooter className="gap-2 sm:flex-wrap sm:justify-start">
-            <Button type="button" disabled={busy} onClick={() => void apply("active")} className="h-11">
-              {isActive ? "Save changes" : row.status === "pending_approval" ? "Approve" : "Reactivate"}
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={() => void apply("active")}
+              className="h-11"
+            >
+              {isActive
+                ? "Save changes"
+                : row.status === "pending_approval"
+                  ? "Approve"
+                  : "Reactivate"}
             </Button>
             {row.status === "pending_approval" ? (
-              <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm("rejected")} className="h-11">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setConfirm("rejected")}
+                className="h-11"
+              >
                 Reject
               </Button>
             ) : null}
             {isActive ? (
               <>
-                <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm("suspended")} className="h-11">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setConfirm("suspended")}
+                  className="h-11"
+                >
                   Suspend
                 </Button>
-                <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm("deactivated")} className="h-11">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setConfirm("deactivated")}
+                  className="h-11"
+                >
                   Deactivate
                 </Button>
               </>
@@ -174,19 +287,28 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <AlertDialog open={confirm !== null} onOpenChange={(open) => (open ? undefined : setConfirm(null))}>
+      <AlertDialog
+        open={confirm !== null}
+        onOpenChange={(open) => (open ? undefined : setConfirm(null))}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {confirm ? `${DECISION_VERB[confirm][0]?.toUpperCase()}${DECISION_VERB[confirm].slice(1)} this account?` : ""}
+              {confirm
+                ? `${DECISION_VERB[confirm][0]?.toUpperCase()}${DECISION_VERB[confirm].slice(1)} this account?`
+                : ""}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {row.fullName || row.email} will lose access to company information straight away. You can reactivate the account later.
+              {row.fullName || row.email} will lose access to company information straight away. You
+              can reactivate the account later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-            <AlertDialogAction disabled={busy} onClick={() => (confirm ? void apply(confirm) : undefined)}>
+            <AlertDialogAction
+              disabled={busy}
+              onClick={() => (confirm ? void apply(confirm) : undefined)}
+            >
               Confirm
             </AlertDialogAction>
           </AlertDialogFooter>

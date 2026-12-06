@@ -1,0 +1,518 @@
+import { useQuery } from "@tanstack/react-query";
+import { createFileRoute } from "@tanstack/react-router";
+import { Download, Printer } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { PanelError, PanelLoading } from "@/components/developer/panel-states";
+import { useSiteOffice } from "@/components/site-office/context";
+import { useRange } from "@/components/site-office/use-range";
+import { Empty, Field, PageTitle, WithSite, inputClass } from "@/components/site-office/ui";
+import { Button } from "@/components/ui/button";
+import {
+  EVENT_LABELS,
+  STATUS_CODE,
+  STATUS_TEXT,
+  datesBetween,
+  formatClock,
+  formatDuration,
+  type EventType,
+} from "@/lib/attendance-rules";
+import { toCsv } from "@/lib/employee-import";
+import {
+  downloadBlob,
+  fetchBatches,
+  fetchCorrections,
+  fetchLeaves,
+  fetchStaff,
+  fetchTeams,
+  monthRange,
+  soKeys,
+  summarize,
+  type Site,
+} from "@/lib/site-office";
+
+export const Route = createFileRoute("/_authenticated/site-office/reports")({
+  head: () => ({
+    meta: [{ title: "Reports — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+  }),
+  component: () => <WithSite>{(site) => <ReportsView key={site.id} site={site} />}</WithSite>,
+});
+
+const REPORTS = {
+  detail: "Attendance by day",
+  register: "Monthly attendance register",
+  employee: "Summary by employee",
+  team: "Summary by team",
+  late: "Late arrivals",
+  absent: "Absences",
+  early: "Early departures",
+  missing: "Missing attendance",
+  hours: "Working hours",
+  overtime: "Overtime",
+  leave: "Leave",
+  corrections: "Attendance corrections",
+  managers: "Manager activity",
+} as const;
+type ReportId = keyof typeof REPORTS;
+type Cell = string | number;
+const shift = (date: string, daysBack: number) =>
+  new Date(Date.parse(`${date}T00:00:00Z`) - daysBack * 86400000).toISOString().slice(0, 10);
+
+function ReportsView({ site }: { site: Site }) {
+  const { now } = useSiteOffice();
+  const [report, setReport] = useState<ReportId>("detail");
+  const [from, setFrom] = useState(now.date);
+  const [to, setTo] = useState(now.date);
+  const valid = from !== "" && to !== "" && from <= to && datesBetween(from, to).length <= 92;
+  const data = useRange(site.id, valid ? from : now.date, valid ? to : now.date);
+  const extra = useQuery({
+    queryKey: ["site-office", "report-extra", site.id, from, to],
+    enabled: valid,
+    queryFn: async () => {
+      const [teams, leaves, corrections, batches, staff] = await Promise.all([
+        fetchTeams(site.id),
+        fetchLeaves(site.id),
+        fetchCorrections(site.id),
+        fetchBatches(site.id, from, to),
+        fetchStaff(),
+      ]);
+      return { teams, leaves, corrections, batches, staff };
+    },
+  });
+
+  const table = useMemo<{ head: string[]; rows: Cell[][] } | null>(() => {
+    if (!data.data || !extra.data || !valid) return null;
+    const { employees, days, cal } = data.data;
+    const { teams, leaves, corrections, batches, staff } = extra.data;
+    const dates = datesBetween(from, to);
+    const teamName = (id: string | null) =>
+      id ? (teams.find((t) => t.id === id)?.name ?? "") : "";
+    const people = employees.filter(
+      (e) => e.status === "active" || dates.some((d) => days.has(`${e.id}|${d}`)),
+    );
+    const lines = people.flatMap((e) =>
+      dates.map((d) => ({ d, e, s: summarize(e.id, site.id, d, days, cal, now) })),
+    );
+    const base = (l: (typeof lines)[number]): Cell[] => [
+      l.d,
+      l.e.employee_code,
+      l.e.full_name,
+      teamName(l.e.team_id),
+    ];
+    const baseHead = ["Date", "Employee ID", "Name", "Team"];
+    switch (report) {
+      case "detail":
+        return {
+          head: [
+            ...baseHead,
+            "Morning in",
+            "Morning out",
+            "Afternoon in",
+            "Final out",
+            "Status",
+            "Late (min)",
+            "Worked",
+            "Overtime",
+            "Corrected",
+          ],
+          rows: lines
+            .filter((l) => l.s.status !== "pending")
+            .map((l) => [
+              ...base(l),
+              formatClock(l.s.events.mi),
+              formatClock(l.s.events.mo),
+              formatClock(l.s.events.ai),
+              formatClock(l.s.events.fo),
+              STATUS_TEXT[l.s.status],
+              l.s.lateMorning + l.s.lateAfternoon,
+              formatDuration(l.s.worked),
+              formatDuration(l.s.overtime),
+              l.s.corrected ? "Yes" : "",
+            ]),
+        };
+      case "late":
+        return {
+          head: [
+            ...baseHead,
+            "Morning in",
+            "Late morning (min)",
+            "Afternoon in",
+            "Late afternoon (min)",
+          ],
+          rows: lines
+            .filter((l) => l.s.lateMorning > 0 || l.s.lateAfternoon > 0)
+            .map((l) => [
+              ...base(l),
+              formatClock(l.s.events.mi),
+              l.s.lateMorning,
+              formatClock(l.s.events.ai),
+              l.s.lateAfternoon,
+            ]),
+        };
+      case "absent":
+        return { head: baseHead, rows: lines.filter((l) => l.s.status === "absent").map(base) };
+      case "early":
+        return {
+          head: [...baseHead, "Checked out", "Early by (min)"],
+          rows: lines
+            .filter((l) => l.s.earlyDeparture > 0)
+            .map((l) => [
+              ...base(l),
+              formatClock(l.s.events.fo ?? l.s.events.mo),
+              l.s.earlyDeparture,
+            ]),
+        };
+      case "missing":
+        return {
+          head: [...baseHead, "Missing"],
+          rows: lines
+            .filter((l) => l.s.missing.length > 0)
+            .map((l) => [...base(l), l.s.missing.map((m) => EVENT_LABELS[m]).join(", ")]),
+        };
+      case "hours":
+        return {
+          head: [...baseHead, "Worked (min)", "Regular (min)", "Overtime (min)", "Break (min)"],
+          rows: lines
+            .filter((l) => l.s.worked > 0)
+            .map((l) => [
+              ...base(l),
+              l.s.worked,
+              l.s.regular,
+              l.s.overtime,
+              l.s.breakMinutes ?? "",
+            ]),
+        };
+      case "overtime":
+        return {
+          head: [...baseHead, "Final out", "Overtime (min)"],
+          rows: lines
+            .filter((l) => l.s.overtime > 0)
+            .map((l) => [...base(l), formatClock(l.s.events.fo), l.s.overtime]),
+        };
+      case "employee":
+      case "team": {
+        const groups = new Map<
+          string,
+          {
+            label: Cell[];
+            present: number;
+            half: number;
+            absent: number;
+            leave: number;
+            incomplete: number;
+            late: number;
+            worked: number;
+            overtime: number;
+          }
+        >();
+        for (const l of lines) {
+          const key = report === "employee" ? l.e.id : (l.e.team_id ?? "none");
+          const g = groups.get(key) ?? {
+            label:
+              report === "employee"
+                ? [l.e.employee_code, l.e.full_name, teamName(l.e.team_id)]
+                : [teamName(l.e.team_id) || "No team"],
+            present: 0,
+            half: 0,
+            absent: 0,
+            leave: 0,
+            incomplete: 0,
+            late: 0,
+            worked: 0,
+            overtime: 0,
+          };
+          if (l.s.status === "present") g.present++;
+          if (l.s.status === "half_day") g.half++;
+          if (l.s.status === "absent") g.absent++;
+          if (l.s.status === "leave") g.leave++;
+          if (l.s.status === "incomplete") g.incomplete++;
+          if (l.s.lateMorning > 0 || l.s.lateAfternoon > 0) g.late++;
+          g.worked += l.s.worked;
+          g.overtime += l.s.overtime;
+          groups.set(key, g);
+        }
+        return {
+          head: [
+            ...(report === "employee" ? ["Employee ID", "Name", "Team"] : ["Team"]),
+            "Present days",
+            "Half days",
+            "Absent days",
+            "Leave days",
+            "Incomplete days",
+            "Late arrivals",
+            "Worked",
+            "Overtime",
+          ],
+          rows: [...groups.values()].map((g) => [
+            ...g.label,
+            g.present,
+            g.half,
+            g.absent,
+            g.leave,
+            g.incomplete,
+            g.late,
+            formatDuration(g.worked),
+            formatDuration(g.overtime),
+          ]),
+        };
+      }
+      case "register":
+        return {
+          head: ["Employee ID", "Name", ...dates.map((d) => d.slice(8)), "P", "H", "A", "L"],
+          rows: people.map((e) => {
+            const s = dates.map((d) => summarize(e.id, site.id, d, days, cal, now).status);
+            const n = (x: string) => s.filter((v) => v === x).length;
+            return [
+              e.employee_code,
+              e.full_name,
+              ...s.map((v) => STATUS_CODE[v]),
+              n("present"),
+              n("half_day"),
+              n("absent"),
+              n("leave"),
+            ];
+          }),
+        };
+      case "leave":
+        return {
+          head: ["Employee ID", "Name", "Type", "From", "To", "Half day", "Status", "Reason"],
+          rows: leaves
+            .filter((l) => l.start_date <= to && l.end_date >= from)
+            .map((l) => {
+              const e = employees.find((x) => x.id === l.employee_id);
+              return [
+                e?.employee_code ?? "",
+                e?.full_name ?? "",
+                l.leave_type,
+                l.start_date,
+                l.end_date,
+                l.half_day ? "Yes" : "",
+                l.status,
+                l.reason,
+              ];
+            }),
+        };
+      case "corrections":
+        return {
+          head: [
+            "Date",
+            "Employee ID",
+            "Name",
+            "Event",
+            "Original",
+            "Proposed",
+            "Status",
+            "Reason",
+          ],
+          rows: corrections
+            .filter((c) => c.work_date >= from && c.work_date <= to)
+            .map((c) => {
+              const e = employees.find((x) => x.id === c.employee_id);
+              const t = (v: string | null) =>
+                v
+                  ? new Date(v).toLocaleTimeString("en-GB", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      timeZone: "Asia/Dhaka",
+                    })
+                  : "";
+              return [
+                c.work_date,
+                e?.employee_code ?? "",
+                e?.full_name ?? "",
+                EVENT_LABELS[c.event as EventType],
+                t(c.original_time),
+                c.remove ? "Remove" : t(c.proposed_time),
+                c.status,
+                c.reason,
+              ];
+            }),
+        };
+      case "managers": {
+        const by = new Map<string, { n: number; exceptions: number; last: string }>();
+        for (const b of batches) {
+          const g = by.get(b.submitted_by) ?? { n: 0, exceptions: 0, last: b.submitted_at };
+          g.n++;
+          if (b.exception_status) g.exceptions++;
+          if (b.submitted_at > g.last) g.last = b.submitted_at;
+          by.set(b.submitted_by, g);
+        }
+        return {
+          head: ["Manager", "Submissions", "Location exceptions", "Last submission"],
+          rows: [...by.entries()].map(([id, g]) => [
+            staff.find((s) => s.user_id === id)?.full_name ?? "Unknown",
+            g.n,
+            g.exceptions,
+            new Date(g.last).toLocaleString("en-GB", {
+              dateStyle: "medium",
+              timeStyle: "short",
+              timeZone: "Asia/Dhaka",
+            }),
+          ]),
+        };
+      }
+    }
+  }, [data.data, extra.data, valid, report, from, to, site.id, now]);
+
+  const fileBase = `simex-${site.code}-${report}-${from}_${to}`.toLowerCase();
+  const exportCsv = () =>
+    table &&
+    downloadBlob(
+      new Blob([`\uFEFF${toCsv([table.head, ...table.rows])}`], { type: "text/csv" }),
+      `${fileBase}.csv`,
+    );
+  const exportXlsx = async () => {
+    if (!table) return;
+    const { default: writeExcelFile } = await import("write-excel-file/browser");
+    downloadBlob(await writeExcelFile([table.head, ...table.rows]).toBlob(), `${fileBase}.xlsx`);
+  };
+  const preset = (kind: "today" | "week" | "month") => {
+    if (kind === "today") setFrom(now.date);
+    else if (kind === "week") setFrom(shift(now.date, 6));
+    else setFrom(monthRange(now.date.slice(0, 7)).from);
+    setTo(now.date);
+  };
+
+  return (
+    <div>
+      <div className="print:hidden">
+        <PageTitle
+          title="Reports"
+          description={`${site.name}. Reports only include the sites you are allowed to see and use approved corrections, leave and holidays.`}
+        />
+        <div className="mb-3 grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <Field label="Report" htmlFor="rep-type" className="sm:col-span-2 lg:col-span-1">
+            <select
+              id="rep-type"
+              className={inputClass}
+              value={report}
+              onChange={(e) => setReport(e.target.value as ReportId)}
+            >
+              {(Object.keys(REPORTS) as ReportId[]).map((r) => (
+                <option key={r} value={r}>
+                  {REPORTS[r]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="From" htmlFor="rep-from">
+            <input
+              id="rep-from"
+              type="date"
+              className={inputClass}
+              value={from}
+              max={now.date}
+              onChange={(e) => setFrom(e.target.value)}
+            />
+          </Field>
+          <Field label="To" htmlFor="rep-to">
+            <input
+              id="rep-to"
+              type="date"
+              className={inputClass}
+              value={to}
+              max={now.date}
+              onChange={(e) => setTo(e.target.value)}
+            />
+          </Field>
+          <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3">
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10"
+              onClick={() => preset("today")}
+            >
+              Today
+            </Button>
+            <Button type="button" variant="outline" className="h-10" onClick={() => preset("week")}>
+              Last 7 days
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10"
+              onClick={() => preset("month")}
+            >
+              This month
+            </Button>
+            <span className="grow" />
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10"
+              disabled={!table}
+              onClick={exportCsv}
+            >
+              <Download className="size-4" aria-hidden="true" /> CSV
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10"
+              disabled={!table}
+              onClick={() => void exportXlsx()}
+            >
+              <Download className="size-4" aria-hidden="true" /> Excel
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10"
+              disabled={!table}
+              onClick={() => window.print()}
+            >
+              <Printer className="size-4" aria-hidden="true" /> Print / PDF
+            </Button>
+          </div>
+        </div>
+      </div>
+      {!valid ? (
+        <Empty title="Choose a period of up to three months">
+          <p>The first date must be on or before the last date.</p>
+        </Empty>
+      ) : data.isPending || extra.isPending ? (
+        <PanelLoading />
+      ) : data.isError || extra.isError || !table ? (
+        <PanelError onRetry={() => void Promise.all([data.refetch(), extra.refetch()])} />
+      ) : table.rows.length === 0 ? (
+        <Empty title="Nothing to show for this period" />
+      ) : (
+        <>
+          <p className="mb-2 text-sm font-medium text-foreground">
+            {REPORTS[report]} · {site.name} · {from === to ? from : `${from} to ${to}`} ·{" "}
+            {table.rows.length} rows
+          </p>
+          <div className="overflow-x-auto rounded-lg border bg-card print:overflow-visible print:border-0">
+            <table className="w-full text-sm print:text-[9px]">
+              <thead className="bg-muted text-left text-xs text-muted-foreground">
+                <tr>
+                  {table.head.map((h, i) => (
+                    <th key={i} className="whitespace-nowrap px-2.5 py-2 font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {table.rows.slice(0, 500).map((r, i) => (
+                  <tr key={i} className="border-t">
+                    {r.map((c, j) => (
+                      <td key={j} className="whitespace-nowrap px-2.5 py-1.5 tabular-nums">
+                        {c}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {table.rows.length > 500 ? (
+            <p className="mt-2 text-xs text-muted-foreground print:hidden">
+              Showing the first 500 rows. Export to CSV or Excel for all {table.rows.length}.
+            </p>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}

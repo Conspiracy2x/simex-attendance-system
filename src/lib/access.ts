@@ -1,12 +1,7 @@
 // Pure access rules shared by route guards and screens. The database enforces the same
 // rules (has_role + row-level security); these only decide which screen to show.
 export type AccountStatus =
-  | "pending_verification"
-  | "pending_approval"
-  | "active"
-  | "rejected"
-  | "suspended"
-  | "deactivated";
+  "pending_verification" | "pending_approval" | "active" | "rejected" | "suspended" | "deactivated";
 export type AppRole = "developer" | "admin" | "manager";
 export type ModuleId = "head_office" | "site_office" | "factory";
 
@@ -51,6 +46,40 @@ export function visibleModules(state: AccessState): ModuleId[] {
 
 export function canOpenDeveloperPanel(state: AccessState): boolean {
   return state.status === "active" && state.role === "developer";
+}
+
+/** Developers and Admins manage sites, rules, holidays and approvals; Managers record and request. */
+export function canAdministerSites(state: AccessState): boolean {
+  return state.status === "active" && (state.role === "developer" || state.role === "admin");
+}
+
+export type SiteOfficePage =
+  | "dashboard"
+  | "attendance"
+  | "sites"
+  | "employees"
+  | "teams"
+  | "overtime"
+  | "corrections"
+  | "leave"
+  | "reports"
+  | "settings";
+export const SITE_OFFICE_PAGES: readonly SiteOfficePage[] = [
+  "dashboard",
+  "attendance",
+  "sites",
+  "employees",
+  "teams",
+  "overtime",
+  "corrections",
+  "leave",
+  "reports",
+  "settings",
+];
+/** Site Office pages a person may open. Settings (attendance rules) is for Developers and Admins only. */
+export function siteOfficePages(state: AccessState): SiteOfficePage[] {
+  if (!visibleModules(state).includes("site_office")) return [];
+  return SITE_OFFICE_PAGES.filter((p) => p !== "settings" || canAdministerSites(state));
 }
 
 export function highestRole(roles: readonly string[]): AppRole | null {

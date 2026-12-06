@@ -1,0 +1,96 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+
+import { canAdministerSites, type AccessState } from "@/lib/access";
+import { dhakaNow } from "@/lib/attendance-rules";
+import { fetchSites, soKeys, type Site } from "@/lib/site-office";
+
+interface SiteOfficeValue {
+  access: AccessState;
+  isAdmin: boolean;
+  sites: Site[];
+  site: Site | null;
+  setSiteId: (id: string) => void;
+  loading: boolean;
+  failed: boolean;
+  retry: () => void;
+  now: { date: string; minutes: number; weekday: number };
+  online: boolean;
+}
+const Ctx = createContext<SiteOfficeValue | null>(null);
+const STORAGE_KEY = "simex-selected-site";
+
+export function SiteOfficeProvider({
+  access,
+  children,
+}: {
+  access: AccessState;
+  children: ReactNode;
+}) {
+  const query = useQuery({ queryKey: soKeys.sites, queryFn: fetchSites });
+  const [siteId, setSiteIdState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [now, setNow] = useState(() => dhakaNow());
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const tick = setInterval(() => setNow(dhakaNow()), 20000);
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      clearInterval(tick);
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+  const setSiteId = useCallback((id: string) => {
+    setSiteIdState(id);
+    try {
+      localStorage.setItem(STORAGE_KEY, id);
+    } catch {
+      /* the choice just will not be remembered */
+    }
+  }, []);
+  const value = useMemo<SiteOfficeValue>(() => {
+    const sites = query.data ?? [];
+    const usable = sites.filter((s) => s.status !== "archived");
+    const site =
+      usable.find((s) => s.id === siteId) ??
+      usable.find((s) => s.status === "active") ??
+      usable[0] ??
+      null;
+    return {
+      access,
+      isAdmin: canAdministerSites(access),
+      sites,
+      site,
+      setSiteId,
+      loading: query.isPending,
+      failed: query.isError,
+      retry: () => void query.refetch(),
+      now,
+      online,
+    };
+  }, [access, query, siteId, setSiteId, now, online]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useSiteOffice(): SiteOfficeValue {
+  const value = useContext(Ctx);
+  if (!value) throw new Error("useSiteOffice must be used inside the Site Office");
+  return value;
+}

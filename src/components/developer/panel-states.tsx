@@ -15,7 +15,9 @@ export function PanelLoading() {
 export function PanelError({ onRetry }: { onRetry: () => void }) {
   return (
     <div role="alert" className="rounded-lg border bg-card p-5 text-sm">
-      <p className="text-foreground">This information could not be loaded. Check your connection and try again.</p>
+      <p className="text-foreground">
+        This information could not be loaded. Check your connection and try again.
+      </p>
       <Button type="button" variant="outline" onClick={onRetry} className="mt-3 h-10">
         Try again
       </Button>
@@ -24,5 +26,9 @@ export function PanelError({ onRetry }: { onRetry: () => void }) {
 }
 
 export function PanelEmpty({ children }: { children: ReactNode }) {
-  return <p className="rounded-lg border border-dashed bg-card p-6 text-center text-sm text-muted-foreground">{children}</p>;
+  return (
+    <p className="rounded-lg border border-dashed bg-card p-6 text-center text-sm text-muted-foreground">
+      {children}
+    </p>
+  );
 }

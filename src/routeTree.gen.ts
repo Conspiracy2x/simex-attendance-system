@@ -20,7 +20,18 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as VerifyEmailRouteImport } from './routes/verify-email'
 import { Route as AuthenticatedDeveloperRouteImport } from './routes/_authenticated/developer'
 import { Route as AuthenticatedModulesRouteImport } from './routes/_authenticated/modules'
+import { Route as AuthenticatedSiteOfficeRouteImport } from './routes/_authenticated/site-office'
 import { Route as AuthenticatedModuleModuleIdRouteImport } from './routes/_authenticated/module.$moduleId'
+import { Route as AuthenticatedSiteOfficeIndexRouteImport } from './routes/_authenticated/site-office.index'
+import { Route as AuthenticatedSiteOfficeAttendanceRouteImport } from './routes/_authenticated/site-office.attendance'
+import { Route as AuthenticatedSiteOfficeCorrectionsRouteImport } from './routes/_authenticated/site-office.corrections'
+import { Route as AuthenticatedSiteOfficeEmployeesRouteImport } from './routes/_authenticated/site-office.employees'
+import { Route as AuthenticatedSiteOfficeLeaveRouteImport } from './routes/_authenticated/site-office.leave'
+import { Route as AuthenticatedSiteOfficeOvertimeRouteImport } from './routes/_authenticated/site-office.overtime'
+import { Route as AuthenticatedSiteOfficeReportsRouteImport } from './routes/_authenticated/site-office.reports'
+import { Route as AuthenticatedSiteOfficeSettingsRouteImport } from './routes/_authenticated/site-office.settings'
+import { Route as AuthenticatedSiteOfficeSitesRouteImport } from './routes/_authenticated/site-office.sites'
+import { Route as AuthenticatedSiteOfficeTeamsRouteImport } from './routes/_authenticated/site-office.teams'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -76,11 +87,76 @@ const AuthenticatedModulesRoute = AuthenticatedModulesRouteImport.update({
   path: '/modules',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const AuthenticatedSiteOfficeRoute = AuthenticatedSiteOfficeRouteImport.update({
+  id: '/site-office',
+  path: '/site-office',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
 const AuthenticatedModuleModuleIdRoute =
   AuthenticatedModuleModuleIdRouteImport.update({
     id: '/module/$moduleId',
     path: '/module/$moduleId',
     getParentRoute: () => AuthenticatedRoute,
+  } as any)
+const AuthenticatedSiteOfficeIndexRoute =
+  AuthenticatedSiteOfficeIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeAttendanceRoute =
+  AuthenticatedSiteOfficeAttendanceRouteImport.update({
+    id: '/attendance',
+    path: '/attendance',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeCorrectionsRoute =
+  AuthenticatedSiteOfficeCorrectionsRouteImport.update({
+    id: '/corrections',
+    path: '/corrections',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeEmployeesRoute =
+  AuthenticatedSiteOfficeEmployeesRouteImport.update({
+    id: '/employees',
+    path: '/employees',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeLeaveRoute =
+  AuthenticatedSiteOfficeLeaveRouteImport.update({
+    id: '/leave',
+    path: '/leave',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeOvertimeRoute =
+  AuthenticatedSiteOfficeOvertimeRouteImport.update({
+    id: '/overtime',
+    path: '/overtime',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeReportsRoute =
+  AuthenticatedSiteOfficeReportsRouteImport.update({
+    id: '/reports',
+    path: '/reports',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeSettingsRoute =
+  AuthenticatedSiteOfficeSettingsRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeSitesRoute =
+  AuthenticatedSiteOfficeSitesRouteImport.update({
+    id: '/sites',
+    path: '/sites',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
+const AuthenticatedSiteOfficeTeamsRoute =
+  AuthenticatedSiteOfficeTeamsRouteImport.update({
+    id: '/teams',
+    path: '/teams',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
@@ -94,7 +170,18 @@ export interface FileRoutesByFullPath {
   '/verify-email': typeof VerifyEmailRoute
   '/developer': typeof AuthenticatedDeveloperRoute
   '/modules': typeof AuthenticatedModulesRoute
+  '/site-office': typeof AuthenticatedSiteOfficeRouteWithChildren
   '/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
+  '/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
+  '/site-office/corrections': typeof AuthenticatedSiteOfficeCorrectionsRoute
+  '/site-office/employees': typeof AuthenticatedSiteOfficeEmployeesRoute
+  '/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
+  '/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
+  '/site-office/reports': typeof AuthenticatedSiteOfficeReportsRoute
+  '/site-office/settings': typeof AuthenticatedSiteOfficeSettingsRoute
+  '/site-office/sites': typeof AuthenticatedSiteOfficeSitesRoute
+  '/site-office/teams': typeof AuthenticatedSiteOfficeTeamsRoute
+  '/site-office/': typeof AuthenticatedSiteOfficeIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -108,6 +195,16 @@ export interface FileRoutesByTo {
   '/developer': typeof AuthenticatedDeveloperRoute
   '/modules': typeof AuthenticatedModulesRoute
   '/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
+  '/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
+  '/site-office/corrections': typeof AuthenticatedSiteOfficeCorrectionsRoute
+  '/site-office/employees': typeof AuthenticatedSiteOfficeEmployeesRoute
+  '/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
+  '/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
+  '/site-office/reports': typeof AuthenticatedSiteOfficeReportsRoute
+  '/site-office/settings': typeof AuthenticatedSiteOfficeSettingsRoute
+  '/site-office/sites': typeof AuthenticatedSiteOfficeSitesRoute
+  '/site-office/teams': typeof AuthenticatedSiteOfficeTeamsRoute
+  '/site-office': typeof AuthenticatedSiteOfficeIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -122,7 +219,18 @@ export interface FileRoutesById {
   '/verify-email': typeof VerifyEmailRoute
   '/_authenticated/developer': typeof AuthenticatedDeveloperRoute
   '/_authenticated/modules': typeof AuthenticatedModulesRoute
+  '/_authenticated/site-office': typeof AuthenticatedSiteOfficeRouteWithChildren
   '/_authenticated/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
+  '/_authenticated/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
+  '/_authenticated/site-office/corrections': typeof AuthenticatedSiteOfficeCorrectionsRoute
+  '/_authenticated/site-office/employees': typeof AuthenticatedSiteOfficeEmployeesRoute
+  '/_authenticated/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
+  '/_authenticated/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
+  '/_authenticated/site-office/reports': typeof AuthenticatedSiteOfficeReportsRoute
+  '/_authenticated/site-office/settings': typeof AuthenticatedSiteOfficeSettingsRoute
+  '/_authenticated/site-office/sites': typeof AuthenticatedSiteOfficeSitesRoute
+  '/_authenticated/site-office/teams': typeof AuthenticatedSiteOfficeTeamsRoute
+  '/_authenticated/site-office/': typeof AuthenticatedSiteOfficeIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -137,7 +245,18 @@ export interface FileRouteTypes {
     | '/verify-email'
     | '/developer'
     | '/modules'
+    | '/site-office'
     | '/module/$moduleId'
+    | '/site-office/attendance'
+    | '/site-office/corrections'
+    | '/site-office/employees'
+    | '/site-office/leave'
+    | '/site-office/overtime'
+    | '/site-office/reports'
+    | '/site-office/settings'
+    | '/site-office/sites'
+    | '/site-office/teams'
+    | '/site-office/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -151,6 +270,16 @@ export interface FileRouteTypes {
     | '/developer'
     | '/modules'
     | '/module/$moduleId'
+    | '/site-office/attendance'
+    | '/site-office/corrections'
+    | '/site-office/employees'
+    | '/site-office/leave'
+    | '/site-office/overtime'
+    | '/site-office/reports'
+    | '/site-office/settings'
+    | '/site-office/sites'
+    | '/site-office/teams'
+    | '/site-office'
   id:
     | '__root__'
     | '/'
@@ -164,7 +293,18 @@ export interface FileRouteTypes {
     | '/verify-email'
     | '/_authenticated/developer'
     | '/_authenticated/modules'
+    | '/_authenticated/site-office'
     | '/_authenticated/module/$moduleId'
+    | '/_authenticated/site-office/attendance'
+    | '/_authenticated/site-office/corrections'
+    | '/_authenticated/site-office/employees'
+    | '/_authenticated/site-office/leave'
+    | '/_authenticated/site-office/overtime'
+    | '/_authenticated/site-office/reports'
+    | '/_authenticated/site-office/settings'
+    | '/_authenticated/site-office/sites'
+    | '/_authenticated/site-office/teams'
+    | '/_authenticated/site-office/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -258,6 +398,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedModulesRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/site-office': {
+      id: '/_authenticated/site-office'
+      path: '/site-office'
+      fullPath: '/site-office'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
     '/_authenticated/module/$moduleId': {
       id: '/_authenticated/module/$moduleId'
       path: '/module/$moduleId'
@@ -265,18 +412,125 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedModuleModuleIdRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/site-office/': {
+      id: '/_authenticated/site-office/'
+      path: '/'
+      fullPath: '/site-office/'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeIndexRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/attendance': {
+      id: '/_authenticated/site-office/attendance'
+      path: '/attendance'
+      fullPath: '/site-office/attendance'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeAttendanceRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/corrections': {
+      id: '/_authenticated/site-office/corrections'
+      path: '/corrections'
+      fullPath: '/site-office/corrections'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeCorrectionsRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/employees': {
+      id: '/_authenticated/site-office/employees'
+      path: '/employees'
+      fullPath: '/site-office/employees'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeEmployeesRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/leave': {
+      id: '/_authenticated/site-office/leave'
+      path: '/leave'
+      fullPath: '/site-office/leave'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeLeaveRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/overtime': {
+      id: '/_authenticated/site-office/overtime'
+      path: '/overtime'
+      fullPath: '/site-office/overtime'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeOvertimeRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/reports': {
+      id: '/_authenticated/site-office/reports'
+      path: '/reports'
+      fullPath: '/site-office/reports'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeReportsRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/settings': {
+      id: '/_authenticated/site-office/settings'
+      path: '/settings'
+      fullPath: '/site-office/settings'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeSettingsRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/sites': {
+      id: '/_authenticated/site-office/sites'
+      path: '/sites'
+      fullPath: '/site-office/sites'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeSitesRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
+    '/_authenticated/site-office/teams': {
+      id: '/_authenticated/site-office/teams'
+      path: '/teams'
+      fullPath: '/site-office/teams'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeTeamsRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
   }
 }
+
+interface AuthenticatedSiteOfficeRouteChildren {
+  AuthenticatedSiteOfficeAttendanceRoute: typeof AuthenticatedSiteOfficeAttendanceRoute
+  AuthenticatedSiteOfficeCorrectionsRoute: typeof AuthenticatedSiteOfficeCorrectionsRoute
+  AuthenticatedSiteOfficeEmployeesRoute: typeof AuthenticatedSiteOfficeEmployeesRoute
+  AuthenticatedSiteOfficeLeaveRoute: typeof AuthenticatedSiteOfficeLeaveRoute
+  AuthenticatedSiteOfficeOvertimeRoute: typeof AuthenticatedSiteOfficeOvertimeRoute
+  AuthenticatedSiteOfficeReportsRoute: typeof AuthenticatedSiteOfficeReportsRoute
+  AuthenticatedSiteOfficeSettingsRoute: typeof AuthenticatedSiteOfficeSettingsRoute
+  AuthenticatedSiteOfficeSitesRoute: typeof AuthenticatedSiteOfficeSitesRoute
+  AuthenticatedSiteOfficeTeamsRoute: typeof AuthenticatedSiteOfficeTeamsRoute
+  AuthenticatedSiteOfficeIndexRoute: typeof AuthenticatedSiteOfficeIndexRoute
+}
+
+const AuthenticatedSiteOfficeRouteChildren: AuthenticatedSiteOfficeRouteChildren =
+  {
+    AuthenticatedSiteOfficeAttendanceRoute:
+      AuthenticatedSiteOfficeAttendanceRoute,
+    AuthenticatedSiteOfficeCorrectionsRoute:
+      AuthenticatedSiteOfficeCorrectionsRoute,
+    AuthenticatedSiteOfficeEmployeesRoute:
+      AuthenticatedSiteOfficeEmployeesRoute,
+    AuthenticatedSiteOfficeLeaveRoute: AuthenticatedSiteOfficeLeaveRoute,
+    AuthenticatedSiteOfficeOvertimeRoute: AuthenticatedSiteOfficeOvertimeRoute,
+    AuthenticatedSiteOfficeReportsRoute: AuthenticatedSiteOfficeReportsRoute,
+    AuthenticatedSiteOfficeSettingsRoute: AuthenticatedSiteOfficeSettingsRoute,
+    AuthenticatedSiteOfficeSitesRoute: AuthenticatedSiteOfficeSitesRoute,
+    AuthenticatedSiteOfficeTeamsRoute: AuthenticatedSiteOfficeTeamsRoute,
+    AuthenticatedSiteOfficeIndexRoute: AuthenticatedSiteOfficeIndexRoute,
+  }
+
+const AuthenticatedSiteOfficeRouteWithChildren =
+  AuthenticatedSiteOfficeRoute._addFileChildren(
+    AuthenticatedSiteOfficeRouteChildren,
+  )
 
 interface AuthenticatedRouteChildren {
   AuthenticatedDeveloperRoute: typeof AuthenticatedDeveloperRoute
   AuthenticatedModulesRoute: typeof AuthenticatedModulesRoute
+  AuthenticatedSiteOfficeRoute: typeof AuthenticatedSiteOfficeRouteWithChildren
   AuthenticatedModuleModuleIdRoute: typeof AuthenticatedModuleModuleIdRoute
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedDeveloperRoute: AuthenticatedDeveloperRoute,
   AuthenticatedModulesRoute: AuthenticatedModulesRoute,
+  AuthenticatedSiteOfficeRoute: AuthenticatedSiteOfficeRouteWithChildren,
   AuthenticatedModuleModuleIdRoute: AuthenticatedModuleModuleIdRoute,
 }
 

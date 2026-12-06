@@ -27,7 +27,7 @@ function AuthenticatedLayout() {
   return (
     <div className="min-h-dvh bg-background">
       <AppHeader access={access} />
-      <main className="mx-auto w-full max-w-6xl px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-6 sm:px-6">
+      <main className="mx-auto w-full max-w-7xl px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-6 sm:px-6">
         <Outlet />
       </main>
     </div>
