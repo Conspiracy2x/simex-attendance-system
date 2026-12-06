@@ -28,3 +28,11 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Access rules live in `src/lib/access.ts` as pure functions, tested in `src/test/access.test.ts`; guards and screens call them. Why: one tested source for who sees what.
+- `src/routes/_authenticated.tsx` is the only gate and runs client-side (`ssr: false`) because the session is browser-held; it puts `access` in route context. Why: no per-page session checks.
+- Account, role and invitation changes go through the database functions (`manage_account`, `create_invitation`, `revoke_invitation`), never direct table writes. Why: they enforce Developer-only access and write the audit history.
+- Brand name, wordmark and logo come from `src/lib/branding.ts`; colours from tokens in `src/styles.css`. Why: the official logo must be swappable in one place.
+- Import what a file uses from `react` explicitly; never rely on a global `React`. Why: a global value reference fails the typecheck (TS2686).

@@ -1,23 +1,75 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState, type FormEvent } from "react";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+import { AuthShell, FormError } from "@/components/brand/auth-shell";
+import { OrDivider, ProviderButtons } from "@/components/brand/provider-buttons";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useSessionRedirect } from "@/hooks/use-session-redirect";
+import { supabase } from "@/integrations/supabase/client";
+import { friendlyAuthError } from "@/lib/session";
+
 export const Route = createFileRoute("/")({
-  component: Index,
+  head: () => ({
+    meta: [
+      { title: "Sign in — SIMEX Attendance System" },
+      { name: "description", content: "Secure sign-in for authorised SIMEX Bangladesh staff." },
+    ],
+  }),
+  component: LoginPage,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
-function Index() {
+function LoginPage() {
+  useSessionRedirect("/");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setBusy(true);
+    const { error: signInError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (signInError) setError(friendlyAuthError(signInError));
+    setBusy(false);
+  };
+
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
+    <AuthShell
+      title="Sign in"
+      description="Use your approved SIMEX account to continue."
+      footer={
+        <>
+          Have an invitation?{" "}
+          <Link to="/register" className="font-medium text-primary underline-offset-4 hover:underline">
+            Create your account
+          </Link>
+        </>
+      }
     >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+      <form onSubmit={submit} className="grid gap-4" noValidate>
+        <div className="grid gap-2">
+          <Label htmlFor="email">Email address</Label>
+          <Input id="email" type="email" autoComplete="email" inputMode="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="h-12" />
+        </div>
+        <div className="grid gap-2">
+          <div className="flex items-center justify-between">
+            <Label htmlFor="password">Password</Label>
+            <Link to="/forgot-password" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
+              Forgot password?
+            </Link>
+          </div>
+          <Input id="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} className="h-12" />
+        </div>
+        <FormError message={error} />
+        <Button type="submit" disabled={busy || !email || !password} className="h-12 w-full text-base">
+          {busy ? "Signing in…" : "Sign in"}
+        </Button>
+      </form>
+      <OrDivider />
+      <ProviderButtons onError={setError} />
+    </AuthShell>
   );
 }
