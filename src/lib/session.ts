@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { SIGNED_OUT, highestRole, type AccessState } from "./access";
+import { formatInstant } from "./attendance-rules";
 
 /** Reads the signed-in person's own approval status, role and modules. */
 export async function loadAccessState(): Promise<AccessState> {
@@ -53,17 +54,7 @@ export function friendlyAuthError(error: unknown): string {
   return "Something went wrong. Check your internet connection and try again.";
 }
 
+/** A moment as a date with a 12-hour Bangladesh time, e.g. "7 Dec 2026, 1:31 PM". */
 export function formatDateTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  return new Date(value)
-    .toLocaleString("en-GB", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-      timeZone: "Asia/Dhaka",
-    })
-    .replace(/\b(am|pm)\b/, (m) => m.toUpperCase());
+  return formatInstant(value, true);
 }

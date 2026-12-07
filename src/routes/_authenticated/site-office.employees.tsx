@@ -18,7 +18,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { STATUS_TEXT, datesBetween, formatClock, formatDuration } from "@/lib/attendance-rules";
+import {
+  STATUS_TEXT,
+  datesBetween,
+  dhakaNow,
+  formatClock,
+  formatDate,
+  formatDuration,
+} from "@/lib/attendance-rules";
 import {
   EMPLOYMENT_TYPES,
   IMPORT_HEADERS,
@@ -567,7 +574,7 @@ function ProfileDialog({
               <ul className="grid gap-1 text-sm text-muted-foreground">
                 {history.data.transfers.map((t) => (
                   <li key={t.id}>
-                    {new Date(t.moved_at).toLocaleDateString("en-GB", { dateStyle: "medium" })} —{" "}
+                    {formatDate(dhakaNow(new Date(t.moved_at)).date)} —{" "}
                     {t.from_site_id !== t.to_site_id
                       ? `moved from ${siteName(t.from_site_id)} to ${siteName(t.to_site_id)}`
                       : "changed team"}
