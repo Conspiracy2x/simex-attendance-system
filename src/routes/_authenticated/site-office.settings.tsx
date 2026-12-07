@@ -3,13 +3,20 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { TimeField } from "@/components/site-office/time-field";
 import { Field, PageTitle, WithSite, inputClass } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { canAdministerSites } from "@/lib/access";
-import { resolvePolicy, toMinutes, type Policy } from "@/lib/attendance-rules";
+import {
+  formatClockText,
+  formatDate,
+  resolvePolicy,
+  toMinutes,
+  type Policy,
+} from "@/lib/attendance-rules";
 import { friendlyError, soKeys, unwrap, type Site } from "@/lib/site-office";
 
 export const Route = createFileRoute("/_authenticated/site-office/settings")({
@@ -129,12 +136,11 @@ function SettingsView({ site }: { site: Site }) {
         <div className="grid gap-4 sm:grid-cols-2">
           {TIMES.map((t) => (
             <Field key={t.key} label={t.label} htmlFor={`set-${t.key}`}>
-              <input
+              <TimeField
                 id={`set-${t.key}`}
-                type="time"
-                className={inputClass}
+                label={t.label}
                 value={policy[t.key]}
-                onChange={(e) => setPolicy((p) => ({ ...p, [t.key]: e.target.value || p[t.key] }))}
+                onChange={(v) => setPolicy((p) => ({ ...p, [t.key]: v }))}
               />
             </Field>
           ))}
@@ -145,7 +151,7 @@ function SettingsView({ site }: { site: Site }) {
         <Field
           label="How overtime is counted"
           htmlFor="set-method"
-          hint={`A checkout at or before ${policy.overtimeThreshold} never earns overtime. All recorded working minutes are kept either way. Payroll is not calculated here.`}
+          hint={`A checkout at or before ${formatClockText(policy.overtimeThreshold)} never earns overtime. All recorded working minutes are kept either way. Payroll is not calculated here.`}
         >
           <select
             id="set-method"
@@ -159,9 +165,12 @@ function SettingsView({ site }: { site: Site }) {
               }))
             }
           >
-            <option value="after_threshold">Only the time after {policy.overtimeThreshold}</option>
+            <option value="after_threshold">
+              Only the time after {formatClockText(policy.overtimeThreshold)}
+            </option>
             <option value="from_regular_end">
-              From {policy.regularEnd}, once the worker stays past {policy.overtimeThreshold}
+              From {formatClockText(policy.regularEnd)}, once the worker stays past{" "}
+              {formatClockText(policy.overtimeThreshold)}
             </option>
           </select>
         </Field>
@@ -201,11 +210,12 @@ function SettingsView({ site }: { site: Site }) {
           const p = resolvePolicy(v.policy);
           return (
             <li key={v.id}>
-              From {v.effective_from}: work {p.morningStart}–{p.morningEnd} and {p.afternoonStart}–
-              {p.regularEnd}, overtime{" "}
+              From {formatDate(v.effective_from)}: work {formatClockText(p.morningStart)} –{" "}
+              {formatClockText(p.morningEnd)} and {formatClockText(p.afternoonStart)} –{" "}
+              {formatClockText(p.regularEnd)}, overtime{" "}
               {p.overtimeMethod === "after_threshold"
-                ? `after ${p.overtimeThreshold}`
-                : `from ${p.regularEnd} past ${p.overtimeThreshold}`}
+                ? `after ${formatClockText(p.overtimeThreshold)}`
+                : `from ${formatClockText(p.regularEnd)} past ${formatClockText(p.overtimeThreshold)}`}
             </li>
           );
         })}

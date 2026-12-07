@@ -18,7 +18,13 @@ import {
 } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
-import { datesBetween, formatClock, formatDuration, resolvePolicy } from "@/lib/attendance-rules";
+import {
+  datesBetween,
+  formatClock,
+  formatClockText,
+  formatDuration,
+  resolvePolicy,
+} from "@/lib/attendance-rules";
 import {
   fetchOvertimeDecisions,
   friendlyError,
@@ -100,8 +106,8 @@ function OvertimeView({ site }: { site: Site }) {
         title="Overtime"
         description={
           policy.overtimeMethod === "after_threshold"
-            ? `Overtime counts only after ${policy.overtimeThreshold}. Checkout at or before ${policy.overtimeThreshold} gives none.`
-            : `Checkout after ${policy.overtimeThreshold} counts overtime from ${policy.regularEnd}.`
+            ? `Overtime counts only after ${formatClockText(policy.overtimeThreshold)}. Checkout at or before ${formatClockText(policy.overtimeThreshold)} gives none.`
+            : `Checkout after ${formatClockText(policy.overtimeThreshold)} counts overtime from ${formatClockText(policy.regularEnd)}.`
         }
       >
         <Field label="Month" htmlFor="ot-month">

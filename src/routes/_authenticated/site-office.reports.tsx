@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Download, Printer } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useSiteOffice } from "@/components/site-office/context";
@@ -15,8 +15,11 @@ import {
   datesBetween,
   formatClock,
   formatDuration,
+  formatInstant,
+  rulesForDate,
   type EventType,
 } from "@/lib/attendance-rules";
+import { dayFacts } from "@/lib/day-breakdown";
 import { toCsv } from "@/lib/employee-import";
 import {
   downloadBlob,
@@ -63,6 +66,15 @@ function ReportsView({ site }: { site: Site }) {
   const [report, setReport] = useState<ReportId>("detail");
   const [from, setFrom] = useState(now.date);
   const [to, setTo] = useState(now.date);
+  const [team, setTeam] = useState("");
+  const [typed, setTyped] = useState("");
+  const q = useDeferredValue(typed).trim().toLowerCase();
+  // A period that is already over does not depend on the time of day, so it is worked out once.
+  const minutes = to >= now.date ? now.minutes : 0;
+  const clock = useMemo(
+    () => ({ date: now.date, minutes, weekday: now.weekday }),
+    [now.date, minutes, now.weekday],
+  );
   const valid = from !== "" && to !== "" && from <= to && datesBetween(from, to).length <= 92;
   const data = useRange(site.id, valid ? from : now.date, valid ? to : now.date);
   const extra = useQuery({
@@ -88,10 +100,15 @@ function ReportsView({ site }: { site: Site }) {
     const teamName = (id: string | null) =>
       id ? (teams.find((t) => t.id === id)?.name ?? "") : "";
     const people = employees.filter(
-      (e) => e.status === "active" || dates.some((d) => days.has(`${e.id}|${d}`)),
+      (e) =>
+        (e.status === "active" || dates.some((d) => days.has(`${e.id}|${d}`))) &&
+        (team === "" || (team === "none" ? e.team_id === null : e.team_id === team)) &&
+        (q === "" ||
+          e.full_name.toLowerCase().includes(q) ||
+          e.employee_code.toLowerCase().includes(q)),
     );
     const lines = people.flatMap((e) =>
-      dates.map((d) => ({ d, e, s: summarize(e.id, site.id, d, days, cal, now) })),
+      dates.map((d) => ({ d, e, s: summarize(e.id, site.id, d, days, cal, clock) })),
     );
     const base = (l: (typeof lines)[number]): Cell[] => [
       l.d,
@@ -110,25 +127,44 @@ function ReportsView({ site }: { site: Site }) {
             "Afternoon in",
             "Final out",
             "Status",
-            "Late (min)",
+            "Late morning (min)",
+            "Late afternoon (min)",
+            "Left early (min)",
+            "Break",
             "Worked",
             "Overtime",
+            "Working now",
+            "Missing",
             "Corrected",
           ],
           rows: lines
             .filter((l) => l.s.status !== "pending")
-            .map((l) => [
-              ...base(l),
-              formatClock(l.s.events.mi),
-              formatClock(l.s.events.mo),
-              formatClock(l.s.events.ai),
-              formatClock(l.s.events.fo),
-              STATUS_TEXT[l.s.status],
-              l.s.lateMorning + l.s.lateAfternoon,
-              formatDuration(l.s.worked),
-              formatDuration(l.s.overtime),
-              l.s.corrected ? "Yes" : "",
-            ]),
+            .map((l) => {
+              const f = dayFacts(
+                l.s,
+                rulesForDate(cal.versions, l.d).policy,
+                l.d === clock.date ? clock.minutes : null,
+              );
+              return [
+                ...base(l),
+                formatClock(l.s.events.mi),
+                formatClock(l.s.events.mo),
+                formatClock(l.s.events.ai),
+                formatClock(l.s.events.fo),
+                STATUS_TEXT[l.s.status],
+                l.s.lateMorning,
+                l.s.lateAfternoon,
+                l.s.earlyDeparture,
+                l.s.breakMinutes === null ? "" : formatDuration(l.s.breakMinutes),
+                formatDuration(l.s.worked),
+                f.overtime > 0
+                  ? `${formatDuration(f.overtime)}${f.overtimeRunning ? " so far" : ""}`
+                  : "",
+                f.working ? "Yes" : "",
+                f.missing.map((m) => EVENT_LABELS[m]).join(", "),
+                l.s.corrected ? "Yes" : "",
+              ];
+            }),
         };
       case "late":
         return {
@@ -260,7 +296,7 @@ function ReportsView({ site }: { site: Site }) {
         return {
           head: ["Employee ID", "Name", ...dates.map((d) => d.slice(8)), "P", "H", "A", "L"],
           rows: people.map((e) => {
-            const s = dates.map((d) => summarize(e.id, site.id, d, days, cal, now).status);
+            const s = dates.map((d) => summarize(e.id, site.id, d, days, cal, clock).status);
             const n = (x: string) => s.filter((v) => v === x).length;
             return [
               e.employee_code,
@@ -308,14 +344,7 @@ function ReportsView({ site }: { site: Site }) {
             .filter((c) => c.work_date >= from && c.work_date <= to)
             .map((c) => {
               const e = employees.find((x) => x.id === c.employee_id);
-              const t = (v: string | null) =>
-                v
-                  ? new Date(v).toLocaleTimeString("en-GB", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      timeZone: "Asia/Dhaka",
-                    })
-                  : "";
+              const t = (v: string | null) => (v ? formatInstant(v) : "");
               return [
                 c.work_date,
                 e?.employee_code ?? "",
@@ -343,16 +372,12 @@ function ReportsView({ site }: { site: Site }) {
             staff.find((s) => s.user_id === id)?.full_name ?? "Unknown",
             g.n,
             g.exceptions,
-            new Date(g.last).toLocaleString("en-GB", {
-              dateStyle: "medium",
-              timeStyle: "short",
-              timeZone: "Asia/Dhaka",
-            }),
+            formatInstant(g.last, true),
           ]),
         };
       }
     }
-  }, [data.data, extra.data, valid, report, from, to, site.id, now]);
+  }, [data.data, extra.data, valid, report, from, to, site.id, clock, team, q]);
 
   const fileBase = `simex-${site.code}-${report}-${from}_${to}`.toLowerCase();
   const exportCsv = () =>
@@ -413,6 +438,32 @@ function ReportsView({ site }: { site: Site }) {
               value={to}
               max={now.date}
               onChange={(e) => setTo(e.target.value)}
+            />
+          </Field>
+          <Field label="Team" htmlFor="rep-team">
+            <select
+              id="rep-team"
+              className={inputClass}
+              value={team}
+              onChange={(e) => setTeam(e.target.value)}
+            >
+              <option value="">All teams</option>
+              {(extra.data?.teams ?? []).map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+              <option value="none">No team</option>
+            </select>
+          </Field>
+          <Field label="Search worker" htmlFor="rep-search" className="lg:col-span-2">
+            <input
+              id="rep-search"
+              type="search"
+              className={inputClass}
+              placeholder="Name or employee ID"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
             />
           </Field>
           <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3">

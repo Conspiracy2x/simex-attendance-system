@@ -79,10 +79,20 @@ export function toMinutes(clock: string): number {
   const [h, m] = clock.split(":");
   return Number(h ?? 0) * 60 + Number(m ?? 0);
 }
+/** A time of day as a 12-hour clock, e.g. "7:05 AM". Minutes are counted from midnight. */
 export function formatClock(minutes: number | null): string {
   if (minutes === null) return "—";
-  const m = ((minutes % 1440) + 1440) % 1440;
-  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const m = ((Math.floor(minutes) % 1440) + 1440) % 1440;
+  const h = Math.floor(m / 60);
+  return `${h % 12 === 0 ? 12 : h % 12}:${String(m % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+/** A stored "HH:MM" schedule time as a 12-hour clock. */
+export function formatClockText(clock: string): string {
+  return formatClock(toMinutes(clock));
+}
+/** Rewrites any 24-hour "HH:MM" inside a message as a 12-hour time. */
+export function clockTo12Hour(text: string): string {
+  return text.replace(/\b([01]\d|2[0-3]):([0-5]\d)(?!\s*[AP]M)\b/g, (m) => formatClockText(m));
 }
 export function formatDuration(minutes: number): string {
   if (minutes <= 0) return "0m";
@@ -118,6 +128,23 @@ export function dhakaInstant(date: string, clock: string): string {
 export function weekdayOf(date: string): number {
   return new Date(`${date}T00:00:00Z`).getUTCDay();
 }
+/** A calendar date such as "7 Dec 2026". */
+export function formatDate(date: string): string {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+/** A recorded moment as a 12-hour Bangladesh time, optionally with its date. */
+export function formatInstant(iso: string | null | undefined, withDate = false): string {
+  if (!iso) return "—";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "—";
+  const d = dhakaNow(new Date(t));
+  return withDate ? `${formatDate(d.date)}, ${formatClock(d.minutes)}` : formatClock(d.minutes);
+}
 export function datesBetween(from: string, to: string): string[] {
   const out: string[] = [];
   for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86400000)
@@ -139,6 +166,77 @@ export function currentSession(nowMinutes: number, policy: Policy): EventType {
   if (nowMinutes < toMinutes(policy.afternoonOpen)) return "morning_out";
   if (nowMinutes < toMinutes(policy.regularEnd)) return "afternoon_in";
   return "final_out";
+}
+
+/** When a check-in event opens; checkouts have no opening time. */
+export function opensAt(event: EventType, policy: Policy): number | null {
+  if (event === "morning_in") return toMinutes(policy.morningOpen);
+  if (event === "afternoon_in") return toMinutes(policy.afternoonOpen);
+  return null;
+}
+
+export interface SessionInfo {
+  event: EventType;
+  /** Set while the session's check-in has not opened yet. */
+  opens: number | null;
+  /** The site's working hours, e.g. "7:00 AM – 12:00 PM and 2:00 PM – 5:00 PM". */
+  hours: string;
+  /** What the rules mean right now (late marking, overtime). */
+  note: string;
+  next: { label: string; at: number; tomorrow: boolean };
+}
+/** The session in force now, the site's working hours and when the next session begins. */
+export function sessionInfo(nowMinutes: number, policy: Policy): SessionInfo {
+  const event = currentSession(nowMinutes, policy);
+  const t = (k: (typeof TIME_KEYS)[number]) => toMinutes(policy[k]);
+  const c = (k: (typeof TIME_KEYS)[number]) => formatClockText(policy[k]);
+  const hours = `${c("morningStart")} – ${c("morningEnd")} and ${c("afternoonStart")} – ${c("regularEnd")}`;
+  const lateFrom = (start: number) => formatClock(start + policy.graceMin);
+  const opening = opensAt(event, policy);
+  const opens = opening !== null && nowMinutes < opening ? opening : null;
+  if (event === "morning_in")
+    return {
+      event,
+      opens,
+      hours,
+      note:
+        opens !== null
+          ? `Check-in opens at ${c("morningOpen")}. Work starts at ${c("morningStart")}.`
+          : `Arrivals after ${lateFrom(t("morningStart"))} are marked late automatically.`,
+      next: { label: EVENT_LABELS.morning_out, at: t("morningEnd"), tomorrow: false },
+    };
+  if (event === "morning_out")
+    return {
+      event,
+      opens,
+      hours,
+      note: `Morning work ended at ${c("morningEnd")}. Only workers who are checked in are listed.`,
+      next: { label: EVENT_LABELS.afternoon_in, at: t("afternoonOpen"), tomorrow: false },
+    };
+  if (event === "afternoon_in")
+    return {
+      event,
+      opens,
+      hours,
+      note: `Arrivals after ${lateFrom(t("afternoonStart"))} are marked late automatically.`,
+      next: { label: EVENT_LABELS.final_out, at: t("regularEnd"), tomorrow: false },
+    };
+  const threshold = t("overtimeThreshold");
+  return nowMinutes <= threshold
+    ? {
+        event,
+        opens,
+        hours,
+        note: `A checkout up to ${formatClock(threshold)} earns no overtime.`,
+        next: { label: "Overtime eligibility", at: threshold + 1, tomorrow: false },
+      }
+    : {
+        event,
+        opens,
+        hours,
+        note: `Overtime is being counted for workers who are still checked in.`,
+        next: { label: EVENT_LABELS.morning_in, at: t("morningOpen"), tomorrow: true },
+      };
 }
 
 export function isCheckedIn(ev: DayEvents): boolean {
@@ -167,6 +265,29 @@ export function overtimeMinutes(finalOut: number | null, policy: Policy): number
       ? toMinutes(policy.regularEnd)
       : toMinutes(policy.overtimeThreshold);
   return finalOut - from;
+}
+
+/** Overtime so far: from the final checkout once recorded, otherwise running while the worker is still in. */
+export function liveOvertime(ev: DayEvents, nowMinutes: number, policy: Policy): number {
+  if (ev.fo !== null) return overtimeMinutes(ev.fo, policy);
+  return isCheckedIn(ev) ? overtimeMinutes(nowMinutes, policy) : 0;
+}
+/**
+ * Check-ins and checkouts already known to be missing during the running day. A final
+ * checkout is never reported missing while the day is open: the worker may still be working.
+ */
+export function missingSoFar(ev: DayEvents, nowMinutes: number, policy: Policy): EventType[] {
+  const { mi, mo, ai, fo } = ev;
+  const out: EventType[] = [];
+  if (mi === null && mo !== null) out.push("morning_in");
+  if (
+    mi !== null &&
+    mo === null &&
+    (ai !== null || fo !== null || nowMinutes >= toMinutes(policy.afternoonStart))
+  )
+    out.push("morning_out");
+  if (ai === null && fo !== null) out.push("afternoon_in");
+  return out;
 }
 
 export type DayStatus =

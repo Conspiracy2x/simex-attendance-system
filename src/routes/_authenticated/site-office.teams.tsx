@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { EVENT_LABELS, resolvePolicy, type EventType } from "@/lib/attendance-rules";
+import { EVENT_LABELS, formatInstant, resolvePolicy, type EventType } from "@/lib/attendance-rules";
 import {
   fetchBatches,
   fetchEmployees,
@@ -404,11 +404,7 @@ function RosterDialog({
             {history.map((b) => (
               <li key={b.id}>
                 {b.work_date} · {EVENT_LABELS[b.event as EventType]} at{" "}
-                {new Date(b.submitted_at).toLocaleTimeString("en-GB", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  timeZone: "Asia/Dhaka",
-                })}
+                {formatInstant(b.submitted_at)}
                 {b.exception_status ? ` · exception ${b.exception_status}` : ""}
               </li>
             ))}

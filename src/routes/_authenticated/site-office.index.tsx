@@ -3,6 +3,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ClipboardCheck, LocateFixed } from "lucide-react";
 import { useMemo } from "react";
 
+import { useDayBoard } from "@/components/site-office/use-day-board";
+import { matchesFilter, type DayFilter } from "@/lib/day-breakdown";
+
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useSiteOffice } from "@/components/site-office/context";
 import { Empty, PageTitle, Pill, Stat, WithSite } from "@/components/site-office/ui";
@@ -12,27 +15,15 @@ import { Progress } from "@/components/ui/progress";
 import {
   EVENT_KEY,
   EVENT_LABELS,
-  currentSession,
-  eligibleFor,
   formatClock,
-  isCheckedIn,
-  isOnBreak,
+  formatClockText,
+  formatDuration,
   resolvePolicy,
+  sessionInfo,
   toMinutes,
 } from "@/lib/attendance-rules";
 import { checkBoundary } from "@/lib/geo";
-import {
-  fetchBatches,
-  fetchCalendar,
-  fetchCorrections,
-  fetchDays,
-  fetchEmployees,
-  fetchLeaves,
-  indexDays,
-  soKeys,
-  summarize,
-  type Site,
-} from "@/lib/site-office";
+import { fetchBatches, fetchCorrections, fetchLeaves, type Site } from "@/lib/site-office";
 
 export const Route = createFileRoute("/_authenticated/site-office/")({
   head: () => ({
@@ -48,71 +39,59 @@ function Dashboard({ site }: { site: Site }) {
   const { now, online, isAdmin } = useSiteOffice();
   const policy = useMemo(() => resolvePolicy(site.policy), [site.policy]);
   const gps = useGps();
-  const data = useQuery({
+  const { board, isPending, isError, retry } = useDayBoard(site, now.date);
+  // Decisions waiting for someone; read separately so the attendance numbers never wait for them.
+  const waitingFor = useQuery({
     queryKey: ["site-office", "dashboard", site.id, now.date],
     refetchInterval: 60000,
+    placeholderData: (prev) => prev,
     queryFn: async () => {
-      const [employees, days, cal, corrections, leaves, batches] = await Promise.all([
-        fetchEmployees(site.id),
-        fetchDays(now.date, now.date, site.id),
-        fetchCalendar(site.id, now.date, now.date),
+      const [corrections, leaves, batches] = await Promise.all([
         fetchCorrections(site.id),
         fetchLeaves(site.id),
         fetchBatches(site.id, now.date, now.date),
       ]);
-      return { employees, days: indexDays(days), cal, corrections, leaves, batches };
+      return {
+        corrections: corrections.filter((c) => c.status === "pending").length,
+        leave: leaves.filter((l) => l.status === "pending").length,
+        exceptions: batches.filter((b) => b.exception_status === "pending").length,
+      };
     },
   });
+  const session = useMemo(() => sessionInfo(now.minutes, policy), [now.minutes, policy]);
   const stats = useMemo(() => {
-    if (!data.data) return null;
-    const active = data.data.employees.filter((e) => e.status === "active");
-    const session = currentSession(now.minutes, policy);
-    const out = {
+    if (!board) return null;
+    const active = board.rows.filter((r) => r.e.status === "active");
+    const n = (k: DayFilter) => active.filter((r) => matchesFilter(k, r.s, r.f)).length;
+    const overtime = active.filter((r) => r.f.overtime > 0);
+    const waiting = n("waiting");
+    return {
       active: active.length,
-      present: 0,
-      absent: 0,
-      late: 0,
-      checkedIn: 0,
-      onBreak: 0,
-      overtime: 0,
-      waiting: 0,
-      done: 0,
-      onLeave: 0,
-      session,
+      present: n("present"),
+      absent: n("absent"),
+      late: n("late"),
+      working: n("working"),
+      onBreak: n("break"),
+      early: n("early"),
+      missing: n("missing"),
+      onLeave: n("leave"),
+      overtime: overtime.length,
+      overtimeMinutes: overtime.reduce((sum, r) => sum + r.f.overtime, 0),
+      overtimeRunning: overtime.filter((r) => r.f.overtimeRunning).length,
+      waiting,
+      done: active.filter((r) => r.s.events[EVENT_KEY[session.event]] !== null).length,
     };
-    for (const e of active) {
-      const s = summarize(e.id, site.id, now.date, data.data.days, data.data.cal, now);
-      if (s.events.mi !== null || s.events.ai !== null) out.present++;
-      if (s.status === "absent") out.absent++;
-      if (s.status === "leave") out.onLeave++;
-      if (s.lateMorning > 0 || s.lateAfternoon > 0) out.late++;
-      if (isCheckedIn(s.events)) out.checkedIn++;
-      if (isOnBreak(s.events)) out.onBreak++;
-      if (isCheckedIn(s.events) && now.minutes > toMinutes(policy.overtimeThreshold))
-        out.overtime++;
-      if (s.events[EVENT_KEY[session]] !== null) out.done++;
-      else if (
-        eligibleFor(session, s.events) &&
-        s.status !== "leave" &&
-        s.status !== "holiday" &&
-        s.status !== "rest_day"
-      )
-        out.waiting++;
-    }
-    return out;
-  }, [data.data, now, policy, site.id]);
+  }, [board, session.event]);
 
-  if (data.isPending) return <PanelLoading />;
-  if (data.isError || !stats) return <PanelError onRetry={() => void data.refetch()} />;
+  if (isPending && !stats) return <PanelLoading />;
+  if (isError || !stats) return <PanelError onRetry={retry} />;
   const reading = gps.state.status === "ready" ? gps.state.reading : null;
   const boundary = reading
     ? checkBoundary(site, reading.latitude, reading.longitude, reading.accuracy)
     : null;
-  const pendingCorrections = data.data.corrections.filter((c) => c.status === "pending").length;
-  const pendingLeave = data.data.leaves.filter((l) => l.status === "pending").length;
-  const pendingExceptions = data.data.batches.filter(
-    (b) => b.exception_status === "pending",
-  ).length;
+  const pendingCorrections = waitingFor.data?.corrections ?? 0;
+  const pendingLeave = waitingFor.data?.leave ?? 0;
+  const pendingExceptions = waitingFor.data?.exceptions ?? 0;
   const total = stats.done + stats.waiting;
   const afterHours = now.minutes >= toMinutes(policy.regularEnd);
   return (
@@ -123,8 +102,15 @@ function Dashboard({ site }: { site: Site }) {
       />
       <div className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">Current session</p>
-          <p className="text-lg font-semibold text-foreground">{EVENT_LABELS[stats.session]}</p>
+          <p className="text-xs font-medium text-muted-foreground">
+            Current session · changes automatically
+          </p>
+          <p className="text-lg font-semibold text-foreground">{EVENT_LABELS[session.event]}</p>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+            Working hours {session.hours}. Next: {session.next.label} at{" "}
+            {formatClock(session.next.at)}
+            {session.next.tomorrow ? " tomorrow" : ""}.
+          </p>
           <div className="mt-3 flex items-center gap-3">
             <Progress
               value={total === 0 ? 0 : Math.round((stats.done / total) * 100)}
@@ -201,35 +187,93 @@ function Dashboard({ site }: { site: Site }) {
         </div>
       ) : (
         <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Stat
-            label="Active workers"
-            value={stats.active}
-            {...(stats.onLeave ? { hint: `${stats.onLeave} on leave` } : {})}
-          />
-          <Stat label="Present today" value={stats.present} tone="good" />
-          <Stat
-            label="Absent"
-            value={afterHours ? stats.absent : "—"}
-            hint={afterHours ? "No attendance today" : "Counted after regular hours"}
-            tone={afterHours && stats.absent > 0 ? "bad" : "neutral"}
-          />
-          <Stat
-            label="Late arrivals"
-            value={stats.late}
-            tone={stats.late > 0 ? "warn" : "neutral"}
-          />
-          <Stat label="Checked in now" value={stats.checkedIn} />
-          <Stat label="On break" value={stats.onBreak} />
-          <Stat
-            label="Staying for overtime"
-            value={stats.overtime}
-            hint={`Still in after ${policy.overtimeThreshold}`}
-          />
-          <Stat
-            label="Waiting for this session"
-            value={stats.waiting}
-            tone={stats.waiting > 0 ? "warn" : "good"}
-          />
+          {(
+            [
+              {
+                filter: "all",
+                label: "Active workers",
+                value: stats.active,
+                hint: stats.onLeave ? `${stats.onLeave} on leave` : "At this site",
+                tone: "neutral",
+              },
+              {
+                filter: "present",
+                label: "Present today",
+                value: stats.present,
+                hint: "Arrival times",
+                tone: "good",
+              },
+              {
+                filter: "absent",
+                label: "Absent",
+                value: afterHours ? stats.absent : "—",
+                hint: afterHours ? "No attendance today" : "Counted after regular hours",
+                tone: afterHours && stats.absent > 0 ? "bad" : "neutral",
+              },
+              {
+                filter: "late",
+                label: "Late arrivals",
+                value: stats.late,
+                hint: "Arrival time and minutes late",
+                tone: stats.late > 0 ? "warn" : "neutral",
+              },
+              {
+                filter: "working",
+                label: "Working now",
+                value: stats.working,
+                hint: "Checked in, not checked out",
+                tone: "neutral",
+              },
+              {
+                filter: "break",
+                label: "On break",
+                value: stats.onBreak,
+                hint: "Checked out for the break",
+                tone: "neutral",
+              },
+              {
+                filter: "overtime",
+                label: "Overtime",
+                value: stats.overtime,
+                hint:
+                  stats.overtime > 0
+                    ? `${formatDuration(stats.overtimeMinutes)} in total · ${stats.overtimeRunning} still working`
+                    : `Starts after ${formatClockText(policy.overtimeThreshold)}`,
+                tone: "neutral",
+              },
+              {
+                filter: "waiting",
+                label: "Waiting for this session",
+                value: stats.waiting,
+                hint: EVENT_LABELS[session.event],
+                tone: stats.waiting > 0 ? "warn" : "good",
+              },
+              {
+                filter: "early",
+                label: "Left early",
+                value: stats.early,
+                hint: "Departure time and minutes early",
+                tone: stats.early > 0 ? "warn" : "neutral",
+              },
+              {
+                filter: "missing",
+                label: "Missing check-in or checkout",
+                value: stats.missing,
+                hint: "Needs a correction",
+                tone: stats.missing > 0 ? "bad" : "neutral",
+              },
+            ] as const
+          ).map((c) => (
+            <Link
+              key={c.filter}
+              to="/site-office/day"
+              search={c.filter === "all" ? {} : { status: c.filter }}
+              aria-label={`${c.label}: ${c.value}. View the list`}
+              className="rounded-lg outline-hidden focus-visible:ring-3 focus-visible:ring-ring/40"
+            >
+              <Stat label={c.label} value={c.value} hint={c.hint} tone={c.tone} interactive />
+            </Link>
+          ))}
         </div>
       )}
 

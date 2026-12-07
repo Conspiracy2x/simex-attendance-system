@@ -11,7 +11,7 @@ import {
 
 import { canAdministerSites, type AccessState } from "@/lib/access";
 import { dhakaNow } from "@/lib/attendance-rules";
-import { fetchSites, soKeys, type Site } from "@/lib/site-office";
+import { SLOW_STALE_MS, fetchSites, soKeys, type Site } from "@/lib/site-office";
 
 interface SiteOfficeValue {
   access: AccessState;
@@ -35,7 +35,11 @@ export function SiteOfficeProvider({
   access: AccessState;
   children: ReactNode;
 }) {
-  const query = useQuery({ queryKey: soKeys.sites, queryFn: fetchSites });
+  const query = useQuery({
+    queryKey: soKeys.sites,
+    queryFn: fetchSites,
+    staleTime: SLOW_STALE_MS,
+  });
   const [siteId, setSiteIdState] = useState<string | null>(() => {
     try {
       return localStorage.getItem(STORAGE_KEY);
@@ -46,7 +50,15 @@ export function SiteOfficeProvider({
   const [now, setNow] = useState(() => dhakaNow());
   const [online, setOnline] = useState(() => navigator.onLine);
   useEffect(() => {
-    const tick = setInterval(() => setNow(dhakaNow()), 20000);
+    // Checked every few seconds so sessions switch on time, but screens only redraw when the minute changes.
+    const tick = setInterval(
+      () =>
+        setNow((prev) => {
+          const next = dhakaNow();
+          return next.minutes === prev.minutes && next.date === prev.date ? prev : next;
+        }),
+      5000,
+    );
     const on = () => setOnline(true);
     const off = () => setOnline(false);
     window.addEventListener("online", on);

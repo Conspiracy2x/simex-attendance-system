@@ -4,22 +4,28 @@ import { siteOfficePages, type AccessState } from "@/lib/access";
 import {
   DEFAULT_POLICY,
   NO_EVENTS,
+  clockTo12Hour,
   currentSession,
   dayContext,
   eligibleFor,
+  formatClock,
+  formatInstant,
   isCheckedIn,
   minutesOnDate,
+  missingSoFar,
   overtimeMinutes,
   rulesForDate,
+  sessionInfo,
   summarizeDay,
   toMinutes,
   type DayContext,
   type DayEvents,
   type Policy,
 } from "@/lib/attendance-rules";
+import { dayFacts, matchesFilter } from "@/lib/day-breakdown";
 import { validateImport } from "@/lib/employee-import";
 import { checkBoundary, distanceMeters, pointInPolygon } from "@/lib/geo";
-import { scaledSize } from "@/lib/photo";
+import { nextQuality, scaledSize } from "@/lib/photo";
 
 const at = (clock: string) => toMinutes(clock);
 const day = (
@@ -298,5 +304,126 @@ describe("large workforces", () => {
           present++;
     expect(present).toBe(workers * 31);
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe("12-hour clock", () => {
+  it("shows every time of day with AM or PM", () => {
+    expect(formatClock(at("06:30"))).toBe("6:30 AM");
+    expect(formatClock(at("12:00"))).toBe("12:00 PM");
+    expect(formatClock(at("13:30"))).toBe("1:30 PM");
+    expect(formatClock(at("17:31"))).toBe("5:31 PM");
+    expect(formatClock(0)).toBe("12:00 AM");
+    expect(formatClock(null)).toBe("—");
+  });
+  it("shows a recorded moment in Bangladesh time", () => {
+    expect(formatInstant("2026-12-07T01:05:00Z")).toBe("7:05 AM");
+    expect(formatInstant("2026-12-07T11:31:00Z", true)).toBe("7 Dec 2026, 5:31 PM");
+  });
+  it("rewrites 24-hour times inside a message", () => {
+    expect(clockTo12Hour("This check-in opens at 06:30.")).toBe("This check-in opens at 6:30 AM.");
+  });
+});
+
+describe("automatic session", () => {
+  const sessionAt = (clock: string) => sessionInfo(at(clock), DEFAULT_POLICY);
+  it("follows the default schedule through the day", () => {
+    expect(sessionAt("06:30").event).toBe("morning_in");
+    expect(sessionAt("11:59").event).toBe("morning_in");
+    expect(sessionAt("12:00").event).toBe("morning_out");
+    expect(sessionAt("13:29").event).toBe("morning_out");
+    expect(sessionAt("13:30").event).toBe("afternoon_in");
+    expect(sessionAt("16:59").event).toBe("afternoon_in");
+    expect(sessionAt("17:00").event).toBe("final_out");
+  });
+  it("keeps morning check-in closed until 6:30 AM", () => {
+    expect(sessionAt("06:29").opens).toBe(at("06:30"));
+    expect(sessionAt("06:30").opens).toBeNull();
+  });
+  it("names the next session and when it starts", () => {
+    expect(sessionAt("07:10").next).toEqual({
+      label: "Morning check-out",
+      at: at("12:00"),
+      tomorrow: false,
+    });
+    expect(sessionAt("12:30").next.at).toBe(at("13:30"));
+    expect(sessionAt("14:00").next.at).toBe(at("17:00"));
+    expect(sessionAt("17:10").next).toEqual({
+      label: "Overtime eligibility",
+      at: at("17:31"),
+      tomorrow: false,
+    });
+    expect(sessionAt("17:31").next.tomorrow).toBe(true);
+  });
+  it("shows the working hours in 12-hour time", () => {
+    expect(sessionAt("08:00").hours).toBe("7:00 AM – 12:00 PM and 2:00 PM – 5:00 PM");
+  });
+  it("uses the site's own schedule", () => {
+    const policy: Policy = { ...DEFAULT_POLICY, morningEnd: "12:30", regularEnd: "16:00" };
+    expect(sessionInfo(at("12:10"), policy).event).toBe("morning_in");
+    expect(sessionInfo(at("16:00"), policy).event).toBe("final_out");
+  });
+});
+
+describe("daily breakdown", () => {
+  const open: DayContext = { workingDay: true, holiday: false, leave: null, closed: "open" };
+  const facts = (ev: DayEvents, clock: string) => {
+    const s = { ...summarizeDay(ev, DEFAULT_POLICY, open), events: ev };
+    return { s, f: dayFacts(s, DEFAULT_POLICY, at(clock)) };
+  };
+  it("lists a 7:12 AM arrival as 12 minutes late", () => {
+    const { s, f } = facts(day("07:12", null, null, null), "08:00");
+    expect(f.late).toBe(12);
+    expect(matchesFilter("late", s, f)).toBe(true);
+    expect(matchesFilter("working", s, f)).toBe(true);
+  });
+  it("does not list an on-time arrival as late", () => {
+    const { s, f } = facts(day("07:00", null, null, null), "08:00");
+    expect(matchesFilter("late", s, f)).toBe(false);
+  });
+  it("counts running overtime only after 5:30 PM", () => {
+    const ev = day("07:00", "12:00", "14:00", null);
+    expect(facts(ev, "17:30").f.overtime).toBe(0);
+    const later = facts(ev, "18:15").f;
+    expect(later.overtime).toBe(45);
+    expect(later.overtimeRunning).toBe(true);
+  });
+  it("keeps recorded overtime once the worker has checked out", () => {
+    const f = facts(day("07:00", "12:00", "14:00", "18:00"), "19:00").f;
+    expect(f.overtime).toBe(30);
+    expect(f.overtimeRunning).toBe(false);
+    expect(f.working).toBe(false);
+  });
+  it("reports a missing morning checkout once the afternoon has started", () => {
+    expect(missingSoFar(day("07:00", null, null, null), at("11:00"), DEFAULT_POLICY)).toEqual([]);
+    expect(missingSoFar(day("07:00", null, "14:00", null), at("15:00"), DEFAULT_POLICY)).toEqual([
+      "morning_out",
+    ]);
+  });
+  it("never reports a missing final checkout while the day is running", () => {
+    expect(missingSoFar(day("07:00", "12:00", "14:00", null), at("20:00"), DEFAULT_POLICY)).toEqual(
+      [],
+    );
+  });
+  it("shows who is on break and who left early", () => {
+    const onBreak = facts(day("07:00", "12:00", null, null), "12:30");
+    expect(matchesFilter("break", onBreak.s, onBreak.f)).toBe(true);
+    const early = facts(day("07:00", "12:00", "14:00", "16:20"), "16:30");
+    expect(early.s.earlyDeparture).toBe(40);
+    expect(matchesFilter("early", early.s, early.f)).toBe(true);
+  });
+  it("lists workers still waiting for the current session", () => {
+    const none = facts(NO_EVENTS, "07:30");
+    expect(matchesFilter("waiting", none.s, none.f)).toBe(true);
+    const done = facts(day("07:00", null, null, null), "07:30");
+    expect(matchesFilter("waiting", done.s, done.f)).toBe(false);
+  });
+});
+
+describe("photograph compression", () => {
+  it("lowers the quality in proportion to how far over the limit a photograph is", () => {
+    expect(nextQuality(0.72, 400_000, 200_000)).toBeLessThan(0.4);
+    expect(nextQuality(0.72, 210_000, 200_000)).toBeLessThanOrEqual(0.64);
+    expect(nextQuality(0.35, 900_000, 200_000)).toBe(0.3);
   });
 });

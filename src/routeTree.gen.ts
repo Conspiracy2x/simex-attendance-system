@@ -25,6 +25,7 @@ import { Route as AuthenticatedModuleModuleIdRouteImport } from './routes/_authe
 import { Route as AuthenticatedSiteOfficeIndexRouteImport } from './routes/_authenticated/site-office.index'
 import { Route as AuthenticatedSiteOfficeAttendanceRouteImport } from './routes/_authenticated/site-office.attendance'
 import { Route as AuthenticatedSiteOfficeCorrectionsRouteImport } from './routes/_authenticated/site-office.corrections'
+import { Route as AuthenticatedSiteOfficeDayRouteImport } from './routes/_authenticated/site-office.day'
 import { Route as AuthenticatedSiteOfficeEmployeesRouteImport } from './routes/_authenticated/site-office.employees'
 import { Route as AuthenticatedSiteOfficeLeaveRouteImport } from './routes/_authenticated/site-office.leave'
 import { Route as AuthenticatedSiteOfficeOvertimeRouteImport } from './routes/_authenticated/site-office.overtime'
@@ -116,6 +117,12 @@ const AuthenticatedSiteOfficeCorrectionsRoute =
     path: '/corrections',
     getParentRoute: () => AuthenticatedSiteOfficeRoute,
   } as any)
+const AuthenticatedSiteOfficeDayRoute =
+  AuthenticatedSiteOfficeDayRouteImport.update({
+    id: '/day',
+    path: '/day',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
 const AuthenticatedSiteOfficeEmployeesRoute =
   AuthenticatedSiteOfficeEmployeesRouteImport.update({
     id: '/employees',
@@ -174,6 +181,7 @@ export interface FileRoutesByFullPath {
   '/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
   '/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
   '/site-office/corrections': typeof AuthenticatedSiteOfficeCorrectionsRoute
+  '/site-office/day': typeof AuthenticatedSiteOfficeDayRoute
   '/site-office/employees': typeof AuthenticatedSiteOfficeEmployeesRoute
   '/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
   '/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
@@ -197,6 +205,7 @@ export interface FileRoutesByTo {
   '/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
   '/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
   '/site-office/corrections': typeof AuthenticatedSiteOfficeCorrectionsRoute
+  '/site-office/day': typeof AuthenticatedSiteOfficeDayRoute
   '/site-office/employees': typeof AuthenticatedSiteOfficeEmployeesRoute
   '/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
   '/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
@@ -223,6 +232,7 @@ export interface FileRoutesById {
   '/_authenticated/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
   '/_authenticated/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
   '/_authenticated/site-office/corrections': typeof AuthenticatedSiteOfficeCorrectionsRoute
+  '/_authenticated/site-office/day': typeof AuthenticatedSiteOfficeDayRoute
   '/_authenticated/site-office/employees': typeof AuthenticatedSiteOfficeEmployeesRoute
   '/_authenticated/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
   '/_authenticated/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
@@ -249,6 +259,7 @@ export interface FileRouteTypes {
     | '/module/$moduleId'
     | '/site-office/attendance'
     | '/site-office/corrections'
+    | '/site-office/day'
     | '/site-office/employees'
     | '/site-office/leave'
     | '/site-office/overtime'
@@ -272,6 +283,7 @@ export interface FileRouteTypes {
     | '/module/$moduleId'
     | '/site-office/attendance'
     | '/site-office/corrections'
+    | '/site-office/day'
     | '/site-office/employees'
     | '/site-office/leave'
     | '/site-office/overtime'
@@ -297,6 +309,7 @@ export interface FileRouteTypes {
     | '/_authenticated/module/$moduleId'
     | '/_authenticated/site-office/attendance'
     | '/_authenticated/site-office/corrections'
+    | '/_authenticated/site-office/day'
     | '/_authenticated/site-office/employees'
     | '/_authenticated/site-office/leave'
     | '/_authenticated/site-office/overtime'
@@ -433,6 +446,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSiteOfficeCorrectionsRouteImport
       parentRoute: typeof AuthenticatedSiteOfficeRoute
     }
+    '/_authenticated/site-office/day': {
+      id: '/_authenticated/site-office/day'
+      path: '/day'
+      fullPath: '/site-office/day'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeDayRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
     '/_authenticated/site-office/employees': {
       id: '/_authenticated/site-office/employees'
       path: '/employees'
@@ -488,6 +508,7 @@ declare module '@tanstack/react-router' {
 interface AuthenticatedSiteOfficeRouteChildren {
   AuthenticatedSiteOfficeAttendanceRoute: typeof AuthenticatedSiteOfficeAttendanceRoute
   AuthenticatedSiteOfficeCorrectionsRoute: typeof AuthenticatedSiteOfficeCorrectionsRoute
+  AuthenticatedSiteOfficeDayRoute: typeof AuthenticatedSiteOfficeDayRoute
   AuthenticatedSiteOfficeEmployeesRoute: typeof AuthenticatedSiteOfficeEmployeesRoute
   AuthenticatedSiteOfficeLeaveRoute: typeof AuthenticatedSiteOfficeLeaveRoute
   AuthenticatedSiteOfficeOvertimeRoute: typeof AuthenticatedSiteOfficeOvertimeRoute
@@ -504,6 +525,7 @@ const AuthenticatedSiteOfficeRouteChildren: AuthenticatedSiteOfficeRouteChildren
       AuthenticatedSiteOfficeAttendanceRoute,
     AuthenticatedSiteOfficeCorrectionsRoute:
       AuthenticatedSiteOfficeCorrectionsRoute,
+    AuthenticatedSiteOfficeDayRoute: AuthenticatedSiteOfficeDayRoute,
     AuthenticatedSiteOfficeEmployeesRoute:
       AuthenticatedSiteOfficeEmployeesRoute,
     AuthenticatedSiteOfficeLeaveRoute: AuthenticatedSiteOfficeLeaveRoute,

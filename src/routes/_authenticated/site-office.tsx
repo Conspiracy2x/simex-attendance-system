@@ -6,6 +6,7 @@ import {
   Clock,
   FilePenLine,
   LayoutDashboard,
+  ListChecks,
   MapPin,
   Menu,
   PanelLeftClose,
@@ -19,6 +20,7 @@ import {
 import { useState } from "react";
 
 import { SiteOfficeProvider, useSiteOffice } from "@/components/site-office/context";
+import { SubmitQueueProvider } from "@/components/site-office/submit-queue";
 import { Pill } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +50,7 @@ export const Route = createFileRoute("/_authenticated/site-office")({
 const NAV = {
   dashboard: { to: "/site-office", label: "Dashboard", icon: LayoutDashboard },
   attendance: { to: "/site-office/attendance", label: "Attendance", icon: ClipboardCheck },
+  daily: { to: "/site-office/day", label: "Daily attendance", icon: ListChecks },
   sites: { to: "/site-office/sites", label: "Sites", icon: MapPin },
   employees: { to: "/site-office/employees", label: "Employees", icon: Users },
   teams: { to: "/site-office/teams", label: "Teams", icon: UsersRound },
@@ -108,7 +111,9 @@ function SiteOfficeLayout() {
         </aside>
         <div className="min-w-0 pb-24 lg:pb-0">
           <SiteBar />
-          <Outlet />
+          <SubmitQueueProvider>
+            <Outlet />
+          </SubmitQueueProvider>
         </div>
       </div>
       <nav

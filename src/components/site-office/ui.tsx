@@ -66,14 +66,22 @@ export function Stat({
   value,
   hint,
   tone = "neutral",
+  interactive = false,
 }: {
   label: string;
   value: ReactNode;
   hint?: string;
   tone?: Tone;
+  /** Set when the card sits inside a link that opens the list behind the number. */
+  interactive?: boolean;
 }) {
   return (
-    <div className="rounded-lg border bg-card p-4">
+    <div
+      className={cn(
+        "h-full rounded-lg border bg-card p-4",
+        interactive ? "transition-colors hover:border-primary" : "",
+      )}
+    >
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
       <p
         className={cn(
@@ -90,6 +98,7 @@ export function Stat({
         {value}
       </p>
       {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
+      {interactive ? <p className="mt-1 text-xs font-medium text-primary">View list ›</p> : null}
     </div>
   );
 }

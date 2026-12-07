@@ -17,6 +17,12 @@ export function scaledSize(
   };
 }
 
+/** The next quality to try when a photograph came out larger than allowed. */
+export function nextQuality(quality: number, bytes: number, maxBytes: number): number {
+  const predicted = quality * (maxBytes / Math.max(bytes, 1)) * 0.9;
+  return Math.max(0.3, Math.min(quality - 0.08, Math.round(predicted * 100) / 100));
+}
+
 export interface CompressedPhoto {
   blob: Blob;
   width: number;
@@ -42,17 +48,21 @@ export async function compressFrame(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("This device cannot process photographs.");
   ctx.drawImage(video, 0, 0, size.width, size.height);
+  // Each attempt predicts the quality that should fit from the last result, so a
+  // photograph is normally encoded once or twice instead of stepping through every level.
   let best: Blob | null = null;
   let type = "image/webp";
-  for (const q of [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]) {
+  let q = 0.72;
+  for (let attempt = 0; attempt < 4; attempt++) {
     let blob = await encode(canvas, type, q);
     if (blob && blob.type !== type) {
       type = "image/jpeg";
       blob = await encode(canvas, type, q);
     }
-    if (!blob) continue;
-    best = blob;
-    if (blob.size <= limit.maxBytes) break;
+    if (!blob) break;
+    if (!best || blob.size < best.size) best = blob;
+    if (blob.size <= limit.maxBytes || q <= 0.3) break;
+    q = nextQuality(q, blob.size, limit.maxBytes);
   }
   if (!best) throw new Error("The photograph could not be prepared.");
   return {

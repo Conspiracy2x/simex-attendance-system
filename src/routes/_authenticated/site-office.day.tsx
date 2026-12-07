@@ -1,0 +1,337 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { ChevronRight, Search } from "lucide-react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
+
+import { PanelError, PanelLoading } from "@/components/developer/panel-states";
+import { useSiteOffice } from "@/components/site-office/context";
+import { DayTimeline } from "@/components/site-office/day-timeline";
+import { useTeams } from "@/components/site-office/queries";
+import { Empty, Field, PageTitle, Pill, WithSite, inputClass } from "@/components/site-office/ui";
+import { useDayBoard, type BoardRow } from "@/components/site-office/use-day-board";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  EVENT_LABELS,
+  STATUS_TEXT,
+  formatClock,
+  formatDate,
+  formatDuration,
+  type DayStatus,
+} from "@/lib/attendance-rules";
+import { DAY_FILTERS, isDayFilter, matchesFilter, type DayFilter } from "@/lib/day-breakdown";
+import type { Site } from "@/lib/site-office";
+import type { Tone } from "@/components/site-office/ui";
+
+interface DaySearch {
+  date?: string;
+  status?: DayFilter;
+  team?: string;
+  q?: string;
+}
+const text = (v: unknown) =>
+  typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined;
+
+export const Route = createFileRoute("/_authenticated/site-office/day")({
+  validateSearch: (raw: Record<string, unknown>): DaySearch => {
+    const out: DaySearch = {};
+    const date = text(raw["date"]);
+    const status = raw["status"];
+    const team = text(raw["team"]);
+    const q = text(raw["q"]);
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) out.date = date;
+    if (isDayFilter(status) && status !== "all") out.status = status;
+    if (team) out.team = team;
+    if (q) out.q = q.slice(0, 80);
+    return out;
+  },
+  head: () => ({
+    meta: [
+      { title: "Daily attendance — SIMEX Attendance System" },
+      { name: "description", content: "Who is present, late, absent or on overtime at the site." },
+      { name: "robots", content: "noindex" },
+    ],
+  }),
+  component: () => <WithSite>{(site) => <DayView key={site.id} site={site} />}</WithSite>,
+});
+
+const STATUS_TONE: Record<DayStatus, Tone> = {
+  present: "good",
+  half_day: "warn",
+  incomplete: "bad",
+  in_progress: "brand",
+  absent: "bad",
+  pending: "neutral",
+  leave: "neutral",
+  holiday: "neutral",
+  rest_day: "neutral",
+};
+const PAGE = 60;
+
+function DayView({ site }: { site: Site }) {
+  const { now } = useSiteOffice();
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const date = search.date && search.date <= now.date ? search.date : now.date;
+  const filter: DayFilter = search.status ?? "all";
+  const team = search.team ?? "";
+  const update = (change: (next: DaySearch) => void) =>
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (prev) => {
+        const next: DaySearch = { ...prev };
+        change(next);
+        return next;
+      },
+    });
+
+  // Typing stays instant; the list and the address bar follow a moment later.
+  const [typed, setTyped] = useState(search.q ?? "");
+  const q = useDeferredValue(typed).trim().toLowerCase();
+  useEffect(() => {
+    const t = setTimeout(
+      () =>
+        void navigate({
+          to: ".",
+          replace: true,
+          search: (prev) => {
+            const next: DaySearch = { ...prev };
+            if (typed.trim()) next.q = typed.trim();
+            else delete next.q;
+            return next;
+          },
+        }),
+      400,
+    );
+    return () => clearTimeout(t);
+  }, [typed, navigate]);
+
+  const teams = useTeams(site.id);
+  const { board, isToday, isPending, isError, retry } = useDayBoard(site, date);
+  const [limit, setLimit] = useState(PAGE);
+  const [openId, setOpenId] = useState<string | null>(null);
+  useEffect(() => setLimit(PAGE), [date, filter, team, q]);
+
+  const teamName = useMemo(() => {
+    const names = new Map((teams.data ?? []).map((t) => [t.id, t.name]));
+    return (id: string | null) => (id ? (names.get(id) ?? "") : "");
+  }, [teams.data]);
+  const scoped = useMemo(() => {
+    if (!board) return [];
+    return board.rows.filter(
+      (r) =>
+        (team === "" || (team === "none" ? r.e.team_id === null : r.e.team_id === team)) &&
+        (q === "" ||
+          r.e.full_name.toLowerCase().includes(q) ||
+          r.e.employee_code.toLowerCase().includes(q)),
+    );
+  }, [board, team, q]);
+  const counts = useMemo(() => {
+    const out = {} as Record<DayFilter, number>;
+    for (const k of Object.keys(DAY_FILTERS) as DayFilter[])
+      out[k] = scoped.filter((r) => matchesFilter(k, r.s, r.f)).length;
+    return out;
+  }, [scoped]);
+  const rows = useMemo(
+    () => scoped.filter((r) => matchesFilter(filter, r.s, r.f)),
+    [scoped, filter],
+  );
+  const open = openId ? (board?.rows.find((r) => r.e.id === openId) ?? null) : null;
+  const filters = (Object.keys(DAY_FILTERS) as DayFilter[]).filter(
+    (k) => isToday || !["waiting", "working", "break", "pending"].includes(k),
+  );
+
+  return (
+    <div>
+      <PageTitle
+        title="Daily attendance"
+        description={`${site.name} · ${formatDate(date)}${isToday ? ` · ${formatClock(now.minutes)} Bangladesh time` : ""}. Choose a worker to see the full day with photographs.`}
+      />
+      <div className="mb-3 grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Field label="Date" htmlFor="day-date">
+          <input
+            id="day-date"
+            type="date"
+            className={inputClass}
+            value={date}
+            max={now.date}
+            onChange={(e) =>
+              update((n) => {
+                if (e.target.value && e.target.value !== now.date) n.date = e.target.value;
+                else delete n.date;
+              })
+            }
+          />
+        </Field>
+        <Field label="Team" htmlFor="day-team">
+          <select
+            id="day-team"
+            className={inputClass}
+            value={team}
+            onChange={(e) =>
+              update((n) => {
+                if (e.target.value) n.team = e.target.value;
+                else delete n.team;
+              })
+            }
+          >
+            <option value="">All teams</option>
+            {(teams.data ?? []).map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+            <option value="none">No team</option>
+          </select>
+        </Field>
+        <Field label="Attendance status" htmlFor="day-status">
+          <select
+            id="day-status"
+            className={inputClass}
+            value={filters.includes(filter) ? filter : "all"}
+            onChange={(e) =>
+              update((n) => {
+                if (isDayFilter(e.target.value) && e.target.value !== "all")
+                  n.status = e.target.value;
+                else delete n.status;
+              })
+            }
+          >
+            {filters.map((k) => (
+              <option key={k} value={k}>
+                {DAY_FILTERS[k]} ({counts[k]})
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Search" htmlFor="day-search">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3 top-3.5 size-4 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              id="day-search"
+              placeholder="Name or employee ID"
+              className="h-11 bg-background pl-9"
+              value={typed}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </div>
+        </Field>
+      </div>
+
+      {isPending && !board ? (
+        <PanelLoading />
+      ) : isError || !board ? (
+        <PanelError onRetry={retry} />
+      ) : (
+        <>
+          <p className="mb-2 text-sm text-muted-foreground" role="status">
+            {rows.length} {rows.length === 1 ? "worker" : "workers"} · {DAY_FILTERS[filter]}
+          </p>
+          {rows.length === 0 ? (
+            <Empty title="No workers match">
+              <p>Change the date, team, status or search to see other workers.</p>
+            </Empty>
+          ) : (
+            <ul className="grid gap-2 xl:grid-cols-2">
+              {rows.slice(0, limit).map((r) => (
+                <li key={r.e.id}>
+                  <WorkerDay
+                    row={r}
+                    team={teamName(r.e.team_id)}
+                    onOpen={() => setOpenId(r.e.id)}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+          {rows.length > limit ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-3 h-12 w-full"
+              onClick={() => setLimit((l) => l + PAGE)}
+            >
+              Show {Math.min(PAGE, rows.length - limit)} more ({rows.length - limit} not shown)
+            </Button>
+          ) : null}
+        </>
+      )}
+      {open ? (
+        <DayTimeline
+          employee={open.e}
+          date={date}
+          teamName={teamName(open.e.team_id)}
+          summary={open.s}
+          facts={open.f}
+          onClose={() => setOpenId(null)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function WorkerDay({ row, team, onOpen }: { row: BoardRow; team: string; onOpen: () => void }) {
+  const { e, s, f } = row;
+  const times: [string, number | null][] = [
+    ["Morning in", s.events.mi],
+    ["Morning out", s.events.mo],
+    ["Afternoon in", s.events.ai],
+    ["Final out", s.events.fo],
+  ];
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={`${e.full_name}, open the full day`}
+      className="grid w-full gap-3 rounded-lg border bg-card p-4 text-left transition-colors hover:border-primary"
+    >
+      <span className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+        <span className="min-w-0">
+          <span className="block truncate font-medium text-foreground">{e.full_name}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {e.employee_code}
+            {team ? ` · ${team}` : ""}
+          </span>
+        </span>
+        <span className="flex items-center gap-1">
+          <Pill tone={STATUS_TONE[s.status]}>{STATUS_TEXT[s.status]}</Pill>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </span>
+      </span>
+      <span className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
+        {times.map(([k, v]) => (
+          <span key={k} className="min-w-0">
+            <span className="block text-[11px] text-muted-foreground">{k}</span>
+            <span className="block text-sm font-medium tabular-nums text-foreground">
+              {formatClock(v)}
+            </span>
+          </span>
+        ))}
+      </span>
+      <span className="flex flex-wrap gap-1.5">
+        {f.working ? <Pill tone="brand">Working now</Pill> : null}
+        {f.onBreak ? <Pill>On break</Pill> : null}
+        {s.lateMorning > 0 ? <Pill tone="warn">Late morning {s.lateMorning} min</Pill> : null}
+        {s.lateAfternoon > 0 ? <Pill tone="warn">Late afternoon {s.lateAfternoon} min</Pill> : null}
+        {s.earlyDeparture > 0 ? <Pill tone="warn">Left early {s.earlyDeparture} min</Pill> : null}
+        {s.breakMinutes !== null ? <Pill>Break {formatDuration(s.breakMinutes)}</Pill> : null}
+        {s.worked > 0 ? <Pill>Worked {formatDuration(s.worked)}</Pill> : null}
+        {f.overtime > 0 ? (
+          <Pill tone="brand">
+            Overtime {formatDuration(f.overtime)}
+            {f.overtimeRunning ? " so far" : ""}
+          </Pill>
+        ) : null}
+        {f.missing.map((m) => (
+          <Pill key={m} tone="bad">
+            Missing {EVENT_LABELS[m].toLowerCase()}
+          </Pill>
+        ))}
+        {s.corrected ? <Pill>Corrected</Pill> : null}
+      </span>
+    </button>
+  );
+}

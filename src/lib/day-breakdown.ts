@@ -1,0 +1,95 @@
+// One worker's day as the dashboard and the Daily attendance page show it. Pure, so the
+// numbers on the dashboard and the lists behind them always agree.
+import {
+  EVENT_KEY,
+  currentSession,
+  eligibleFor,
+  isCheckedIn,
+  isOnBreak,
+  liveOvertime,
+  missingSoFar,
+  type DayEvents,
+  type DaySummary,
+  type EventType,
+  type Policy,
+} from "./attendance-rules";
+
+export const DAY_FILTERS = {
+  all: "Everyone",
+  present: "Present",
+  absent: "Absent",
+  late: "Late",
+  pending: "Not recorded yet",
+  waiting: "Waiting for this session",
+  working: "Working now",
+  break: "On break",
+  overtime: "Overtime",
+  early: "Left early",
+  missing: "Missing check-in or checkout",
+  leave: "On leave",
+} as const;
+export type DayFilter = keyof typeof DAY_FILTERS;
+export const isDayFilter = (v: unknown): v is DayFilter =>
+  typeof v === "string" && Object.hasOwn(DAY_FILTERS, v);
+
+export interface DayFacts {
+  present: boolean;
+  late: number;
+  working: boolean;
+  onBreak: boolean;
+  /** Overtime minutes, still running for a worker who has not checked out. */
+  overtime: number;
+  overtimeRunning: boolean;
+  missing: EventType[];
+  /** Still to be recorded for the session in force now (today only). */
+  waiting: boolean;
+}
+export type Summary = DaySummary & { events: DayEvents };
+
+/** Live facts about a worker's day. `nowMinutes` is null for a date that is already over. */
+export function dayFacts(s: Summary, policy: Policy, nowMinutes: number | null): DayFacts {
+  const today = nowMinutes !== null;
+  const ev = s.events;
+  const session = today ? currentSession(nowMinutes, policy) : null;
+  const off = s.status === "leave" || s.status === "holiday" || s.status === "rest_day";
+  return {
+    present: ev.mi !== null || ev.ai !== null,
+    late: s.lateMorning + s.lateAfternoon,
+    working: today && isCheckedIn(ev),
+    onBreak: today && isOnBreak(ev),
+    overtime: today ? liveOvertime(ev, nowMinutes, policy) : s.overtime,
+    overtimeRunning: today && ev.fo === null && liveOvertime(ev, nowMinutes, policy) > 0,
+    missing: today ? missingSoFar(ev, nowMinutes, policy) : s.missing,
+    waiting:
+      session !== null && !off && ev[EVENT_KEY[session]] === null && eligibleFor(session, ev),
+  };
+}
+
+export function matchesFilter(filter: DayFilter, s: Summary, f: DayFacts): boolean {
+  switch (filter) {
+    case "all":
+      return true;
+    case "present":
+      return f.present;
+    case "absent":
+      return s.status === "absent";
+    case "late":
+      return f.late > 0;
+    case "pending":
+      return s.status === "pending";
+    case "waiting":
+      return f.waiting;
+    case "working":
+      return f.working;
+    case "break":
+      return f.onBreak;
+    case "overtime":
+      return f.overtime > 0;
+    case "early":
+      return s.earlyDeparture > 0;
+    case "missing":
+      return f.missing.length > 0;
+    case "leave":
+      return s.status === "leave";
+  }
+}

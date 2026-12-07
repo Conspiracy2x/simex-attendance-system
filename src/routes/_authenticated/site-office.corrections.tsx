@@ -26,7 +26,14 @@ import {
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
-import { EVENTS, EVENT_LABELS, dhakaInstant, type EventType } from "@/lib/attendance-rules";
+import { TimeField } from "@/components/site-office/time-field";
+import {
+  EVENTS,
+  EVENT_LABELS,
+  dhakaInstant,
+  formatInstant,
+  type EventType,
+} from "@/lib/attendance-rules";
 import {
   fetchCorrections,
   fetchEmployees,
@@ -48,16 +55,7 @@ export const Route = createFileRoute("/_authenticated/site-office/corrections")(
   component: () => <WithSite>{(site) => <CorrectionsView key={site.id} site={site} />}</WithSite>,
 });
 
-const clock = (iso: string | null) =>
-  iso
-    ? new Date(iso).toLocaleString("en-GB", {
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-        timeZone: "Asia/Dhaka",
-      })
-    : "nothing recorded";
+const clock = (iso: string | null) => (iso ? formatInstant(iso, true) : "nothing recorded");
 
 function CorrectionsView({ site }: { site: Site }) {
   const { isAdmin, access } = useSiteOffice();
@@ -283,13 +281,7 @@ function CorrectionDialog({
           </Field>
           {action === "set" ? (
             <Field label="Correct time (Bangladesh)" htmlFor="cor-time">
-              <input
-                id="cor-time"
-                type="time"
-                className={inputClass}
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-              />
+              <TimeField id="cor-time" label="Correct time" value={time} onChange={setTime} />
             </Field>
           ) : null}
           <Field label="Reason" htmlFor="cor-reason" className="sm:col-span-2">

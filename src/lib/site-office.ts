@@ -2,8 +2,11 @@
 // person's own access, so the database decides which sites and workers come back.
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
+import type { QueryClient } from "@tanstack/react-query";
+
 import {
   NO_EVENTS,
+  clockTo12Hour,
   dayContext,
   dhakaNow,
   minutesOnDate,
@@ -44,9 +47,24 @@ export const soKeys = {
   corrections: (siteId: string) => ["site-office", "corrections", siteId] as const,
   leaves: (siteId: string) => ["site-office", "leaves", siteId] as const,
   holidays: ["site-office", "holidays"] as const,
+  timeline: (employeeId: string, date: string) =>
+    ["site-office", "timeline", employeeId, date] as const,
   overtime: (siteId: string, from: string, to: string) =>
     ["site-office", "overtime", siteId, from, to] as const,
 };
+
+/** Lists that change rarely (workers, teams, rules) are reused for this long before being read again. */
+export const SLOW_STALE_MS = 5 * 60 * 1000;
+const LIVE_KEYS = new Set(["days", "batches", "dashboard", "timeline", "overtime"]);
+/** After attendance is recorded only the attendance lists are read again, not workers or teams. */
+export function refreshAttendance(queryClient: QueryClient): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: (q) =>
+      q.queryKey[0] === "site-office" &&
+      typeof q.queryKey[1] === "string" &&
+      LIVE_KEYS.has(q.queryKey[1]),
+  });
+}
 
 interface Result<T> {
   data: T | null;
@@ -132,6 +150,91 @@ export const fetchOvertimeDecisions = (
       .order("id")
       .range(a, b),
   );
+
+export interface TimelineEntry {
+  id: string;
+  event: string;
+  recordedAt: string;
+  recordedBy: string;
+  status: string;
+  mode: string;
+  teamId: string | null;
+  gpsVerified: boolean;
+  distanceM: number | null;
+  exceptionStatus: string | null;
+  exceptionReason: string | null;
+  photos: { id: string; path: string; removed: boolean }[];
+}
+export interface Timeline {
+  entries: TimelineEntry[];
+  corrections: Correction[];
+  /** Short-lived viewing links by storage path. */
+  links: Record<string, string>;
+}
+/** Everything recorded for one worker on one date: each event, who recorded it and the shared photographs. */
+export async function fetchTimeline(employeeId: string, date: string): Promise<Timeline> {
+  const [records, corrections] = await Promise.all([
+    supabase
+      .from("attendance_records")
+      .select("id,batch_id,event,recorded_at,recorded_by,status")
+      .eq("employee_id", employeeId)
+      .eq("work_date", date)
+      .order("recorded_at"),
+    supabase
+      .from("attendance_corrections")
+      .select("*")
+      .eq("employee_id", employeeId)
+      .eq("work_date", date)
+      .order("requested_at"),
+  ]);
+  const rows = unwrap(records);
+  const batchIds = [...new Set(rows.map((r) => r.batch_id))];
+  const [batches, photos] =
+    batchIds.length === 0
+      ? [[], []]
+      : await Promise.all([
+          supabase
+            .from("attendance_batches")
+            .select("id,mode,team_id,gps_verified,distance_m,exception_status,exception_reason")
+            .in("id", batchIds)
+            .then(unwrap),
+          supabase
+            .from("attendance_photos")
+            .select("id,batch_id,storage_path,deleted_at")
+            .in("batch_id", batchIds)
+            .order("created_at")
+            .then(unwrap),
+        ]);
+  const live = photos.filter((p) => !p.deleted_at).map((p) => p.storage_path);
+  const links: Record<string, string> = {};
+  if (live.length > 0) {
+    const { data } = await supabase.storage.from("attendance-photos").createSignedUrls(live, 300);
+    for (const l of data ?? []) if (l.path && l.signedUrl) links[l.path] = l.signedUrl;
+  }
+  return {
+    corrections: unwrap(corrections),
+    links,
+    entries: rows.map((r) => {
+      const b = batches.find((x) => x.id === r.batch_id);
+      return {
+        id: r.id,
+        event: r.event,
+        recordedAt: r.recorded_at,
+        recordedBy: r.recorded_by,
+        status: r.status,
+        mode: b?.mode ?? "team",
+        teamId: b?.team_id ?? null,
+        gpsVerified: b?.gps_verified ?? false,
+        distanceM: b?.distance_m ?? null,
+        exceptionStatus: b?.exception_status ?? null,
+        exceptionReason: b?.exception_reason ?? null,
+        photos: photos
+          .filter((p) => p.batch_id === r.batch_id)
+          .map((p) => ({ id: p.id, path: p.storage_path, removed: p.deleted_at !== null })),
+      };
+    }),
+  };
+}
 
 export interface DayRow extends DayEvents {
   employeeId: string;
@@ -238,7 +341,7 @@ export function friendlyError(error: unknown): string {
     return "You do not have permission to do that.";
   if (/failed to fetch|network/i.test(msg))
     return "No internet connection. Check your connection and try again.";
-  return msg || "Something went wrong. Try again.";
+  return msg ? clockTo12Hour(msg) : "Something went wrong. Try again.";
 }
 
 export function monthRange(month: string): { from: string; to: string } {

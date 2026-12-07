@@ -56,6 +56,7 @@ export function canAdministerSites(state: AccessState): boolean {
 export type SiteOfficePage =
   | "dashboard"
   | "attendance"
+  | "daily"
   | "sites"
   | "employees"
   | "teams"
@@ -67,6 +68,7 @@ export type SiteOfficePage =
 export const SITE_OFFICE_PAGES: readonly SiteOfficePage[] = [
   "dashboard",
   "attendance",
+  "daily",
   "sites",
   "employees",
   "teams",
