@@ -416,8 +416,8 @@ function ReportsView({ site }: { site: Site }) {
           title="Reports"
           description={`${site.name}. Reports only include the sites you are allowed to see and use approved corrections, leave and holidays.`}
         />
-        <div className="mb-3 grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
-          <Field label="Report" htmlFor="rep-type" className="sm:col-span-2 lg:col-span-1">
+        <div className="mb-3 grid grid-cols-2 gap-3 rounded-lg border bg-card p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <Field label="Report" htmlFor="rep-type" className="col-span-2 lg:col-span-1">
             <select
               id="rep-type"
               className={inputClass}
@@ -451,7 +451,7 @@ function ReportsView({ site }: { site: Site }) {
               onChange={(e) => setTo(e.target.value)}
             />
           </Field>
-          <Field label="Team" htmlFor="rep-team">
+          <Field label="Team" htmlFor="rep-team" className="col-span-2 sm:col-span-1">
             <select
               id="rep-team"
               className={inputClass}
@@ -467,7 +467,11 @@ function ReportsView({ site }: { site: Site }) {
               <option value="none">No team</option>
             </select>
           </Field>
-          <Field label="Search worker" htmlFor="rep-search" className="lg:col-span-2">
+          <Field
+            label="Search worker"
+            htmlFor="rep-search"
+            className="col-span-2 sm:col-span-1 lg:col-span-2"
+          >
             <input
               id="rep-search"
               type="search"

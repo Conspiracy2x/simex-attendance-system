@@ -26,6 +26,7 @@ const MODES: Record<string, string> = {
   team: "Team attendance",
   custom: "Custom group",
   individual: "Individual attendance",
+  qr: "QR scan",
 };
 const label = (event: string) => EVENT_LABELS[event as EventType] ?? event;
 

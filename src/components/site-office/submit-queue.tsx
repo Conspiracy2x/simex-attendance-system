@@ -27,18 +27,20 @@ export interface SubmitJobInput {
   siteId: string;
   date: string;
   teamId: string | null;
-  mode: "team" | "custom" | "individual";
+  mode: "team" | "custom" | "individual" | "qr";
   event: EventType;
   label: string;
   employeeIds: string[];
   latitude: number;
   longitude: number;
   accuracy: number;
+  /** When the device took the location reading; the server refuses readings that are too old. */
+  gpsTakenAt: number;
   photos: CapturedPhoto[];
-  exceptionReason: string | null;
 }
 export interface SubmitJob extends SubmitJobInput {
   status: "sending" | "done" | "failed";
+  createdAt: number;
   uploaded: number;
   error: string | null;
   result: SubmitResult | null;
@@ -59,6 +61,18 @@ export function SubmitQueueProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [jobs, setJobs] = useState<SubmitJob[]>([]);
   const sent = useRef(new Map<string, Set<string>>());
+  // QR scans arrive many per minute: the lists are read again once the burst settles, not per scan.
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshSoon = useCallback(() => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => void refreshAttendance(queryClient), 1500);
+  }, [queryClient]);
+  useEffect(
+    () => () => {
+      if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    },
+    [],
+  );
   const patch = useCallback(
     (id: string, change: Partial<SubmitJob>) =>
       setJobs((cur) => cur.map((j) => (j.id === id ? { ...j, ...change } : j))),
@@ -69,6 +83,7 @@ export function SubmitQueueProvider({ children }: { children: ReactNode }) {
     async (job: SubmitJobInput) => {
       const done = sent.current.get(job.id) ?? new Set<string>();
       sent.current.set(job.id, done);
+      const quiet = job.mode === "qr";
       const pathOf = (p: CapturedPhoto, i: number) =>
         `${job.siteId}/${job.date}/${job.id}/${i + 1}-${p.id.slice(0, 8)}.${p.extension}`;
       const uploads = await Promise.all(
@@ -107,10 +122,11 @@ export function SubmitQueueProvider({ children }: { children: ReactNode }) {
         _lng: job.longitude,
         _accuracy: job.accuracy,
         _photo_paths: job.photos.map(pathOf),
-        ...(job.exceptionReason ? { _exception_reason: job.exceptionReason } : {}),
+        _gps_age_s: Math.max(0, Math.round((Date.now() - job.gpsTakenAt) / 1000)),
       });
       if (error) {
         patch(job.id, { status: "failed", error: friendlyError(error) });
+        if (quiet) return;
         return void toast.error(`${EVENT_LABELS[job.event]} · ${job.label} was not recorded.`, {
           description: friendlyError(error),
         });
@@ -121,19 +137,30 @@ export function SubmitQueueProvider({ children }: { children: ReactNode }) {
         skipped: Array.isArray(r.skipped) ? r.skipped : [],
         gps_verified: r.gps_verified,
       };
+      if (quiet) {
+        patch(job.id, { status: "done", error: null, result });
+        return refreshSoon();
+      }
       await refreshAttendance(queryClient);
       patch(job.id, { status: "done", error: null, result });
       toast.success(
         `${result.recorded} ${result.recorded === 1 ? "worker" : "workers"} recorded · ${job.label}`,
       );
     },
-    [patch, queryClient],
+    [patch, queryClient, refreshSoon],
   );
 
   const enqueue = useCallback(
     (job: SubmitJobInput) => {
       setJobs((cur) => [
-        { ...job, status: "sending", uploaded: 0, error: null, result: null },
+        {
+          ...job,
+          status: "sending",
+          createdAt: Date.now(),
+          uploaded: 0,
+          error: null,
+          result: null,
+        },
         ...cur,
       ]);
       void run(job);

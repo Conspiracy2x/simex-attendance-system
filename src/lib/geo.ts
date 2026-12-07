@@ -47,13 +47,18 @@ export interface BoundaryCheck {
   distance: number | null;
   ok: boolean;
 }
+/** A site can verify location only with a centre and, for a drawn shape, at least three corners. */
+export function hasBoundary(site: Boundary): boolean {
+  if (site.latitude === null || site.longitude === null) return false;
+  return site.boundary_type !== "polygon" || parsePolygon(site.polygon).length >= 3;
+}
 export function checkBoundary(
   site: Boundary,
   lat: number,
   lng: number,
   accuracy: number | null,
 ): BoundaryCheck {
-  if (site.latitude === null || site.longitude === null)
+  if (site.latitude === null || site.longitude === null || !hasBoundary(site))
     return { configured: false, inside: false, accurate: false, distance: null, ok: false };
   const distance = distanceMeters(site.latitude, site.longitude, lat, lng);
   const inside =
@@ -62,4 +67,78 @@ export function checkBoundary(
       : distance <= site.radius_m;
   const accurate = accuracy !== null && accuracy <= site.max_gps_accuracy_m;
   return { configured: true, inside, accurate, distance, ok: inside && accurate };
+}
+
+/** A location reading older than this cannot be used to record attendance. */
+export const GPS_FRESH_MS = 2 * 60 * 1000;
+export interface LocationReading {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  takenAt: number;
+}
+export type LocationProblem = "no_boundary" | "no_reading" | "stale" | "inaccurate" | "outside";
+export interface LocationVerdict {
+  ok: boolean;
+  problem: LocationProblem | null;
+  /** Why attendance is blocked, in words for the manager; empty when it is allowed. */
+  message: string;
+  check: BoundaryCheck | null;
+}
+/**
+ * Whether attendance may be recorded right now. Every method uses this, and the server
+ * repeats the same checks on each submission.
+ */
+export function locationVerdict(
+  site: Boundary,
+  reading: LocationReading | null,
+  nowMs: number,
+): LocationVerdict {
+  if (!hasBoundary(site))
+    return {
+      ok: false,
+      problem: "no_boundary",
+      message:
+        "This site has no valid location boundary yet. An Admin must set it under Sites before attendance can be recorded.",
+      check: null,
+    };
+  if (!reading)
+    return {
+      ok: false,
+      problem: "no_reading",
+      message: "Your location has not been found yet. Attendance cannot be recorded without it.",
+      check: null,
+    };
+  const check = checkBoundary(site, reading.latitude, reading.longitude, reading.accuracy);
+  if (nowMs - reading.takenAt > GPS_FRESH_MS)
+    return {
+      ok: false,
+      problem: "stale",
+      message: "Your location reading is out of date. Check your location again.",
+      check,
+    };
+  if (!check.accurate)
+    return {
+      ok: false,
+      problem: "inaccurate",
+      message: `Your location is only accurate to ${Math.round(reading.accuracy)} m; this site needs ${site.max_gps_accuracy_m} m or better. Move to open sky and check again.`,
+      check,
+    };
+  if (!check.inside)
+    return {
+      ok: false,
+      problem: "outside",
+      message: `You are outside the site boundary (about ${Math.round(check.distance ?? 0)} m from the site centre). Attendance can only be recorded inside the site.`,
+      check,
+    };
+  return { ok: true, problem: null, message: "", check };
+}
+
+/** Reads "23.81, 90.41" style coordinates typed into the map search. */
+export function parseCoordinates(text: string): LatLng | null {
+  const m = /^\s*(-?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(text);
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? [lat, lng] : null;
 }

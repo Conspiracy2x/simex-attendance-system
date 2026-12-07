@@ -14,21 +14,22 @@ import {
   Loader2,
   LocateFixed,
   MapPin,
+  QrCode,
   Search,
-  ShieldAlert,
   TriangleAlert,
 } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { CameraCapture, type CapturedPhoto } from "@/components/site-office/camera-capture";
 import { useSiteOffice } from "@/components/site-office/context";
 import { useEmployees, useStaff, useTeams } from "@/components/site-office/queries";
+import { QrAttendance } from "@/components/site-office/qr-attendance";
 import { useSubmitQueue, type SubmitJob } from "@/components/site-office/submit-queue";
 import { Empty, Field, PageTitle, Pill, inputClass } from "@/components/site-office/ui";
 import { WithSite } from "@/components/site-office/ui";
-import { useGps, type GpsReading } from "@/components/site-office/use-gps";
+import { useLocationGate, type LocationGate } from "@/components/site-office/use-gps";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -39,7 +40,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import {
   EVENTS,
@@ -55,7 +55,6 @@ import {
   type DayEvents,
   type EventType,
 } from "@/lib/attendance-rules";
-import { checkBoundary } from "@/lib/geo";
 import {
   fetchBatches,
   fetchDays,
@@ -95,13 +94,14 @@ export const Route = createFileRoute("/_authenticated/site-office/attendance")({
   component: () => <WithSite>{(site) => <AttendanceView key={site.id} site={site} />}</WithSite>,
 });
 
-type Mode = "team" | "custom" | "individual";
+type Mode = "team" | "custom" | "individual" | "qr";
 const MODE_TEXT: Record<Mode, string> = {
   team: "Team",
   custom: "Custom group",
   individual: "Individual",
+  qr: "QR scan",
 };
-const GPS_FRESH_MS = 3 * 60 * 1000;
+const MODE_ICON = { team: Users, custom: ListChecks, individual: UserRound, qr: QrCode } as const;
 
 function AttendanceView({ site }: { site: Site }) {
   const { now, online, isAdmin, access } = useSiteOffice();
@@ -114,7 +114,7 @@ function AttendanceView({ site }: { site: Site }) {
     queryFn: () => fetchDays(now.date, now.date, site.id),
     refetchInterval: 30000,
   });
-  const gps = useGps();
+  const gate = useLocationGate(site);
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   // The session follows the clock. `override` is the manager's exceptional choice and
@@ -132,7 +132,7 @@ function AttendanceView({ site }: { site: Site }) {
   const [search, setSearch] = useState("");
   const query = useDeferredValue(search).trim().toLowerCase();
   const [photos, setPhotos] = useState<CapturedPhoto[]>([]);
-  const [reason, setReason] = useState("");
+  const [scanning, setScanning] = useState(false);
   const [clientRef, setClientRef] = useState(() => crypto.randomUUID());
 
   const today = useMemo(() => indexDays(days.data ?? []), [days.data]);
@@ -152,6 +152,8 @@ function AttendanceView({ site }: { site: Site }) {
     const ids = new Set<string>();
     for (const j of queue.jobs) {
       if (j.siteId !== site.id || j.date !== now.date || j.event !== event) continue;
+      // A QR scan the server refused can simply be scanned again.
+      if (j.mode === "qr" && j.status === "failed") continue;
       const skipped = new Set(j.result?.skipped.map((x) => x.employee_id) ?? []);
       for (const id of j.employeeIds) if (!skipped.has(id)) ids.add(id);
     }
@@ -186,21 +188,11 @@ function AttendanceView({ site }: { site: Site }) {
       : base;
   }, [mode, active, teamId, query]);
 
-  const reading: GpsReading | null = gps.state.status === "ready" ? gps.state.reading : null;
-  const boundary = reading
-    ? checkBoundary(site, reading.latitude, reading.longitude, reading.accuracy)
-    : null;
-  const locate = gps.locate;
-  useEffect(() => {
-    locate();
-  }, [locate]);
-
   // The photographs now belong to the background submission, which releases them when it is dismissed.
   const startOver = useCallback(() => {
     setPhotos([]);
     setSelected(new Set());
     setSearch("");
-    setReason("");
     setLocked(null);
     setOverride(null);
     setExceptional(false);
@@ -220,8 +212,9 @@ function AttendanceView({ site }: { site: Site }) {
     setSearch("");
   };
   const start = () => {
-    if (notOpen) return;
+    if (notOpen || !gate.ok) return;
     setSearch("");
+    if (mode === "qr") return setScanning(true);
     begin(
       mode === "team"
         ? active.filter((e) => e.team_id === teamId && canRecord(e)).map((e) => e.id)
@@ -248,17 +241,8 @@ function AttendanceView({ site }: { site: Site }) {
   const groupLabel =
     mode === "team" ? (activeTeams.find((t) => t.id === teamId)?.name ?? "Team") : MODE_TEXT[mode];
   const submit = () => {
-    if (!reading || !boundary) return void toast.error("Check your location first.");
-    if (Date.now() - reading.takenAt > GPS_FRESH_MS) {
-      locate();
-      return void toast.error(
-        "Your location check is more than 3 minutes old. It is being refreshed — submit again in a moment.",
-      );
-    }
-    if (!boundary.ok && reason.trim().length < 10)
-      return void toast.error(
-        "You are not verified inside the site. Explain why in at least 10 characters to request an exception.",
-      );
+    if (!gate.ok || !gate.reading)
+      return void toast.error("Attendance cannot be recorded.", { description: gate.message });
     queue.enqueue({
       id: clientRef,
       siteId: site.id,
@@ -268,11 +252,11 @@ function AttendanceView({ site }: { site: Site }) {
       event,
       label: groupLabel,
       employeeIds: [...selected],
-      latitude: reading.latitude,
-      longitude: reading.longitude,
-      accuracy: reading.accuracy,
+      latitude: gate.reading.latitude,
+      longitude: gate.reading.longitude,
+      accuracy: gate.reading.accuracy,
+      gpsTakenAt: gate.reading.takenAt,
       photos,
-      exceptionReason: boundary.ok ? null : reason.trim(),
     });
     toast.message("Sending in the background. You can record the next group now.");
     startOver();
@@ -303,7 +287,26 @@ function AttendanceView({ site }: { site: Site }) {
 
   const nameOf = (id: string) => active.find((e) => e.id === id)?.full_name ?? "Unknown worker";
   const selectedList = active.filter((e) => selected.has(e.id));
-  const siteJobs = queue.jobs.filter((j) => j.siteId === site.id);
+  const siteJobs = queue.jobs.filter((j) => j.siteId === site.id && j.mode !== "qr");
+  if (scanning)
+    return (
+      <div className="mx-auto max-w-3xl">
+        <QrAttendance
+          site={site}
+          event={event}
+          policy={policy}
+          date={now.date}
+          nowMinutes={now.minutes}
+          opening={notOpen ? opening : null}
+          online={online}
+          employees={employees.data}
+          eventsOf={eventsOf}
+          inFlight={inFlight}
+          gate={gate}
+          onClose={() => setScanning(false)}
+        />
+      </div>
+    );
   return (
     <div className="mx-auto max-w-3xl">
       <PageTitle
@@ -358,6 +361,12 @@ function AttendanceView({ site }: { site: Site }) {
           The session has moved on to {EVENT_LABELS[session.event]}. This capture stays as{" "}
           {EVENT_LABELS[event]}, as it was when you started.
         </p>
+      ) : null}
+
+      {step > 1 && !gate.ok ? (
+        <div className="mb-4">
+          <LocationCard gate={gate} />
+        </div>
       ) : null}
 
       {step === 1 ? (
@@ -418,16 +427,16 @@ function AttendanceView({ site }: { site: Site }) {
               </Button>
             )}
           </section>
-          <LocationCard site={site} state={gps.state} boundary={boundary} onLocate={locate} />
+          <LocationCard gate={gate} />
           <fieldset>
             <legend className="mb-3 text-lg font-semibold">Who are you recording?</legend>
             <div
-              className="grid grid-cols-3 gap-2 rounded-md bg-muted p-1"
+              className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1 sm:grid-cols-4"
               role="group"
               aria-label="Attendance method"
             >
               {(Object.keys(MODE_TEXT) as Mode[]).map((m) => {
-                const Icon = m === "team" ? Users : m === "custom" ? ListChecks : UserRound;
+                const Icon = MODE_ICON[m];
                 return (
                   <Button
                     key={m}
@@ -436,7 +445,7 @@ function AttendanceView({ site }: { site: Site }) {
                     aria-pressed={mode === m}
                     onClick={() => chooseMode(m)}
                     className={cn(
-                      "h-auto min-h-14 flex-col gap-1 whitespace-normal px-1 py-2 sm:flex-row sm:gap-2",
+                      "h-auto min-h-12 gap-2 whitespace-normal px-2 py-2",
                       mode === m
                         ? "bg-card text-primary shadow-sm hover:bg-card"
                         : "text-muted-foreground",
@@ -513,24 +522,34 @@ function AttendanceView({ site }: { site: Site }) {
             )
           ) : (
             <p className="text-sm text-muted-foreground">
-              {mode === "custom" ? "Workers from any team" : "One worker"} ·{" "}
-              {active.filter(canRecord).length} ready for {EVENT_LABELS[event].toLowerCase()}
+              {mode === "custom"
+                ? "Workers from any team"
+                : mode === "qr"
+                  ? "Scan each worker's QR code — no photograph needed"
+                  : "One worker"}{" "}
+              · {active.filter(canRecord).length} ready for {EVENT_LABELS[event].toLowerCase()}
             </p>
           )}
           <div className="sticky bottom-20 z-10 border-t bg-background py-3 lg:bottom-0">
             <Button
               type="button"
               className="h-12 w-full text-base"
-              disabled={notOpen || (mode === "team" ? !teamId : !active.some(canRecord))}
+              disabled={
+                notOpen || !gate.ok || (mode === "team" ? !teamId : !active.some(canRecord))
+              }
               onClick={start}
             >
-              {mode === "team"
-                ? teamId
-                  ? `Continue with ${groupLabel}`
-                  : "Choose a team to continue"
-                : mode === "custom"
-                  ? "Choose workers"
-                  : "Choose a worker"}
+              {!gate.ok
+                ? "Location must be verified first"
+                : mode === "team"
+                  ? teamId
+                    ? `Continue with ${groupLabel}`
+                    : "Choose a team to continue"
+                  : mode === "custom"
+                    ? "Choose workers"
+                    : mode === "qr"
+                      ? "Start scanning"
+                      : "Choose a worker"}
               <ArrowRight aria-hidden="true" />
             </Button>
           </div>
@@ -645,7 +664,7 @@ function AttendanceView({ site }: { site: Site }) {
             <Button
               type="button"
               className="h-12 w-full text-base shadow-md"
-              disabled={selected.size === 0}
+              disabled={selected.size === 0 || !gate.ok}
               onClick={() => setStep(3)}
             >
               <Camera aria-hidden="true" /> Take photo · {selected.size}{" "}
@@ -682,7 +701,7 @@ function AttendanceView({ site }: { site: Site }) {
           <Button
             type="button"
             className="h-12 text-base"
-            disabled={photos.length === 0}
+            disabled={photos.length === 0 || !gate.ok}
             onClick={() => setStep(4)}
           >
             Confirm attendance <ArrowRight aria-hidden="true" />
@@ -693,7 +712,7 @@ function AttendanceView({ site }: { site: Site }) {
       {step === 4 ? (
         <div className="grid gap-4">
           <h2 className="text-lg font-semibold">Ready to submit</h2>
-          <LocationCard site={site} state={gps.state} boundary={boundary} onLocate={locate} />
+          {gate.ok ? <LocationCard gate={gate} /> : null}
           <div className="border-y py-4 text-sm">
             <p className="font-medium text-foreground">
               {EVENT_LABELS[event]} · {selectedList.length}{" "}
@@ -730,28 +749,6 @@ function AttendanceView({ site }: { site: Site }) {
               </li>
             ))}
           </ul>
-          {boundary && !boundary.ok ? (
-            <div className="rounded-lg border border-warning/40 bg-warning/5 p-4">
-              <p className="flex items-center gap-2 text-sm font-medium text-warning">
-                <ShieldAlert className="size-4" aria-hidden="true" /> Your location is not verified
-                inside this site
-              </p>
-              <Field
-                label="Reason for an exception request"
-                htmlFor="exception"
-                hint="An Admin must approve this before the attendance counts. The request is recorded in the audit history."
-                className="mt-3"
-              >
-                <Textarea
-                  id="exception"
-                  rows={3}
-                  maxLength={500}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                />
-              </Field>
-            </div>
-          ) : null}
           {!online ? (
             <p role="alert" className="text-sm font-medium text-destructive">
               No internet connection. Attendance cannot be sent until you are back online; your
@@ -761,11 +758,11 @@ function AttendanceView({ site }: { site: Site }) {
           <Button
             type="button"
             className="h-14 text-base"
-            disabled={!online || !reading}
+            disabled={!online || !gate.ok}
             onClick={submit}
           >
             <CheckCircle2 aria-hidden="true" />{" "}
-            {boundary?.ok ? `Submit attendance · ${selected.size}` : "Submit exception request"}
+            {gate.ok ? `Submit attendance · ${selected.size}` : "Location must be verified first"}
           </Button>
           <p className="text-center text-xs text-muted-foreground">
             Photographs upload in the background, so you can start the next group straight away.
@@ -868,57 +865,43 @@ function SendingList({
   );
 }
 
-function LocationCard({
-  site,
-  state,
-  boundary,
-  onLocate,
-}: {
-  site: Site;
-  state: ReturnType<typeof useGps>["state"];
-  boundary: ReturnType<typeof checkBoundary> | null;
-  onLocate: () => void;
-}) {
-  const tone =
-    state.status === "ready" && boundary?.ok
-      ? "good"
-      : state.status === "locating" || state.status === "idle"
-        ? "neutral"
-        : "bad";
+function LocationCard({ gate }: { gate: LocationGate }) {
+  const checking = gate.state.status === "locating" || gate.state.status === "idle";
+  const reading = gate.reading;
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b pb-3">
+    <div
+      role={gate.ok || checking ? undefined : "alert"}
+      className={cn(
+        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b pb-3",
+        gate.ok || checking ? "" : "rounded-lg border border-destructive/40 bg-destructive/5 p-3",
+      )}
+    >
       <div className="min-w-0">
-        <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
           <MapPin className="size-4 shrink-0 text-primary" aria-hidden="true" /> Location
-          <Pill tone={tone}>
-            {state.status === "locating" || state.status === "idle"
-              ? "Checking…"
-              : state.status === "ready" && boundary?.ok
-                ? "Inside site"
-                : "Not verified"}
+          <Pill tone={gate.ok ? "good" : checking ? "neutral" : "bad"}>
+            {gate.ok ? "Inside site" : checking ? "Checking…" : "Attendance blocked"}
           </Pill>
         </p>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          {state.status === "error"
-            ? state.message
-            : state.status !== "ready" || !boundary
-              ? "Finding your position. Keep the phone still under open sky."
-              : !boundary.configured
-                ? "This site has no location boundary yet. An Admin must set it under Sites before attendance can be recorded."
-                : `${Math.round(boundary.distance ?? 0)} m from the site centre · accurate to ${Math.round(state.reading.accuracy)} m${boundary.inside ? "" : " · outside the boundary"}${boundary.accurate ? "" : ` · needs ${site.max_gps_accuracy_m} m or better`}`}
+          {gate.ok && reading
+            ? `${Math.round(gate.check?.distance ?? 0)} m from the site centre · accurate to ${Math.round(reading.accuracy)} m · checked continuously`
+            : gate.message}
         </p>
       </div>
       <Button
         type="button"
         variant="outline"
         className="h-11"
-        disabled={state.status === "locating"}
+        disabled={gate.state.status === "locating"}
         aria-label="Check location again"
         title="Check location again"
-        onClick={onLocate}
+        onClick={gate.locate}
       >
         <LocateFixed className="size-4" aria-hidden="true" />
-        <span className="hidden sm:inline">Check again</span>
+        <span className={gate.ok ? "hidden sm:inline" : ""}>
+          {gate.ok ? "Check again" : "Retry"}
+        </span>
       </Button>
     </div>
   );
@@ -995,14 +978,16 @@ function TodayBatches({
                   </Button>
                 </>
               ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                className="h-10"
-                onClick={() => setViewing(b)}
-              >
-                <ImageIcon className="size-4" aria-hidden="true" /> Photographs
-              </Button>
+              {b.mode === "qr" ? null : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10"
+                  onClick={() => setViewing(b)}
+                >
+                  <ImageIcon className="size-4" aria-hidden="true" /> Photographs
+                </Button>
+              )}
             </div>
           </li>
         ))}

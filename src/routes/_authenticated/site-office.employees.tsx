@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Download, FileUp, Plus, Search } from "lucide-react";
+import { Download, FileUp, Plus, Printer, QrCode, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -34,6 +34,7 @@ import {
   validateImport,
   type ImportResult,
 } from "@/lib/employee-import";
+import { printQrCards, qrPng } from "@/lib/qr-print";
 import {
   downloadBlob,
   fetchCalendar,
@@ -114,6 +115,21 @@ function EmployeesView({ site }: { site: Site }) {
         title="Employees"
         description={`${employees.data.filter((e) => e.status === "active").length} active workers at ${site.name}. Workers do not need their own accounts.`}
       >
+        <Button
+          type="button"
+          variant="outline"
+          className="h-11"
+          disabled={rows.length === 0}
+          title="Print a QR card for every worker in the list below"
+          onClick={() =>
+            void printQrCards(
+              rows.map((e) => ({ name: e.full_name, code: e.employee_code, token: e.qr_token })),
+              `${site.name} — worker QR codes`,
+            ).catch(() => toast.error("The QR codes could not be prepared for printing."))
+          }
+        >
+          <QrCode className="size-4" aria-hidden="true" /> Print QR codes
+        </Button>
         <Button type="button" variant="outline" className="h-11" onClick={() => setImporting(true)}>
           <FileUp className="size-4" aria-hidden="true" /> Import
         </Button>
@@ -140,8 +156,8 @@ function EmployeesView({ site }: { site: Site }) {
         </Empty>
       ) : (
         <>
-          <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-            <div className="relative">
+          <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+            <div className="relative col-span-2 sm:col-span-1">
               <Search
                 className="pointer-events-none absolute left-3 top-3.5 size-4 text-muted-foreground"
                 aria-hidden="true"
@@ -441,8 +457,7 @@ function ProfileDialog({
   const [qr, setQr] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void import("qrcode")
-      .then((m) => m.toDataURL(employee.qr_token, { margin: 1, width: 220 }))
+    void qrPng(employee.qr_token)
       .then((url) => (live ? setQr(url) : undefined))
       .catch(() => undefined);
     return () => {
@@ -500,21 +515,45 @@ function ProfileDialog({
             {qr ? (
               <img
                 src={qr}
-                alt={`QR identifier for ${employee.full_name}`}
+                alt={`QR code for ${employee.full_name}`}
                 className="size-36 rounded-md border"
               />
             ) : (
               <div className="size-36 rounded-md border bg-muted" />
             )}
             {qr ? (
-              <a
-                href={qr}
-                download={`${employee.employee_code}-qr.png`}
-                className="mt-1 inline-flex h-9 items-center text-xs font-medium text-primary"
-              >
-                Download QR identifier
-              </a>
+              <div className="mt-2 flex flex-wrap justify-center gap-2">
+                <Button asChild variant="outline" className="h-10">
+                  <a href={qr} download={`${employee.employee_code}-qr.png`}>
+                    <Download className="size-4" aria-hidden="true" /> Download
+                  </a>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10"
+                  onClick={() =>
+                    void printQrCards(
+                      [
+                        {
+                          name: employee.full_name,
+                          code: employee.employee_code,
+                          token: employee.qr_token,
+                        },
+                      ],
+                      `${employee.full_name} — QR code`,
+                    ).catch(() => toast.error("The QR code could not be prepared for printing."))
+                  }
+                >
+                  <Printer className="size-4" aria-hidden="true" /> Print
+                </Button>
+              </div>
             ) : null}
+            <p className="mt-1 max-w-44 text-xs leading-5 text-muted-foreground">
+              {employee.status === "active"
+                ? "This code never changes and holds no personal details."
+                : "This worker is inactive, so the code cannot record attendance."}
+            </p>
           </div>
         </div>
         <h3 className="mt-2 text-sm font-semibold">Last 30 days</h3>

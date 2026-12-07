@@ -1,13 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { MapPin, Plus } from "lucide-react";
-import { useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { LocateFixed, MapPin, Plus, RotateCcw, Search, Undo2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useSiteOffice } from "@/components/site-office/context";
-import { MapPicker } from "@/components/site-office/map-picker";
+import { MAX_RADIUS, MIN_RADIUS, MapPicker } from "@/components/site-office/map-picker";
 import { Empty, Field, PageTitle, Pill, decisionTone } from "@/components/site-office/ui";
+import { useGps } from "@/components/site-office/use-gps";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -29,7 +31,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
-import { parsePolygon, type LatLng } from "@/lib/geo";
+import { hasBoundary, parseCoordinates, parsePolygon, type LatLng } from "@/lib/geo";
+import { searchPlaces, type PlaceResult } from "@/lib/places.functions";
 import { fetchStaff, friendlyError, soKeys, type Site } from "@/lib/site-office";
 
 export const Route = createFileRoute("/_authenticated/site-office/sites")({
@@ -107,7 +110,7 @@ function SitesPage() {
               </div>
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
                 <MapPin className="size-4 shrink-0" aria-hidden="true" />
-                {s.latitude === null
+                {!hasBoundary(s)
                   ? "No location boundary set — attendance cannot be recorded yet"
                   : s.boundary_type === "polygon"
                     ? `Drawn boundary with ${parsePolygon(s.polygon).length} corners`
@@ -188,6 +191,74 @@ function SiteDialog({ site, onClose }: { site: Site | null; onClose: () => void 
   const [days, setDays] = useState<number[]>(site?.working_days ?? [0, 1, 2, 3, 4, 6]);
   const [assigned, setAssigned] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // Every boundary edit can be undone until the site is saved.
+  type Shape = { center: LatLng | null; radius: string; polygon: LatLng[] };
+  const [past, setPast] = useState<Shape[]>([]);
+  const edit = (next: Partial<Shape>) => {
+    setPast((cur) => [...cur.slice(-49), { center, radius, polygon }]);
+    if (next.center !== undefined) setCenter(next.center);
+    if (next.radius !== undefined) setRadius(next.radius);
+    if (next.polygon !== undefined) setPolygon(next.polygon);
+  };
+  const undo = () => {
+    const prev = past[past.length - 1];
+    if (!prev) return;
+    setPast((cur) => cur.slice(0, -1));
+    setCenter(prev.center);
+    setRadius(prev.radius);
+    setPolygon(prev.polygon);
+  };
+
+  // The person's own position is shown on the map as soon as the device allows it.
+  const gps = useGps();
+  const locate = gps.locate;
+  const here = gps.state.status === "ready" ? gps.state.reading : null;
+  const [focus, setFocus] = useState<{ point: LatLng; key: number } | null>(null);
+  const goTo = (point: LatLng) => setFocus((f) => ({ point, key: (f?.key ?? 0) + 1 }));
+  const follow = useRef(center === null && polygon.length === 0);
+  useEffect(() => {
+    locate();
+  }, [locate]);
+  useEffect(() => {
+    if (!here || !follow.current) return;
+    follow.current = false;
+    setFocus((f) => ({ point: [here.latitude, here.longitude], key: (f?.key ?? 0) + 1 }));
+  }, [here]);
+
+  const findPlaces = useServerFn(searchPlaces);
+  const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<PlaceResult[] | null>(null);
+  const [searchNote, setSearchNote] = useState<string | null>(null);
+  const [pin, setPin] = useState<LatLng | null>(null);
+  const show = (point: LatLng) => {
+    setPin(point);
+    goTo(point);
+    setResults(null);
+  };
+  const runSearch = async () => {
+    const text = query.trim();
+    setSearchNote(null);
+    setResults(null);
+    if (text.length < 2) return;
+    const coords = parseCoordinates(text);
+    if (coords) return show(coords);
+    setSearching(true);
+    try {
+      const near = center ?? polygon[0] ?? (here ? [here.latitude, here.longitude] : null);
+      const found = await findPlaces({ data: { query: text, near: near as LatLng | null } });
+      if (found.error) setSearchNote(found.error);
+      else if (found.results.length === 0)
+        setSearchNote("Nothing found. Try a nearby area or road name, or enter GPS coordinates.");
+      else setResults(found.results);
+    } catch {
+      setSearchNote("Place search is not available right now. Enter GPS coordinates instead.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
   const chosen =
     assigned ??
     managers.filter((m) => site !== null && m.site_ids.includes(site.id)).map((m) => m.user_id);
@@ -196,7 +267,7 @@ function SiteDialog({ site, onClose }: { site: Site | null; onClose: () => void 
     const r = Number(radius);
     const acc = Number(accuracy);
     if (!code.trim() || !name.trim()) return void toast.error("Enter the site name and code.");
-    if (!Number.isInteger(r) || r < 20 || r > 5000)
+    if (!Number.isInteger(r) || r < MIN_RADIUS || r > MAX_RADIUS)
       return void toast.error("The boundary radius must be between 20 and 5,000 metres.");
     if (!Number.isInteger(acc) || acc < 5 || acc > 1000)
       return void toast.error("Location accuracy must be between 5 and 1,000 metres.");
@@ -251,7 +322,11 @@ function SiteDialog({ site, onClose }: { site: Site | null; onClose: () => void 
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent
+        className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl"
+        // Opening must not pop up the phone keyboard over the map.
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>{site ? `Edit ${site.name}` : "New site"}</DialogTitle>
           <DialogDescription>
@@ -321,51 +396,133 @@ function SiteDialog({ site, onClose }: { site: Site | null; onClose: () => void 
             </Select>
           </Field>
           <div className="grid gap-2 sm:col-span-2">
+            <form
+              role="search"
+              className="grid grid-cols-[minmax(0,1fr)_auto] gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runSearch();
+              }}
+            >
+              <Input
+                aria-label="Search the map"
+                placeholder="Search address, area, place or 23.81, 90.41"
+                className="h-11"
+                value={query}
+                maxLength={120}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <Button type="submit" variant="outline" className="h-11" disabled={searching}>
+                <Search className="size-4" aria-hidden="true" />
+                <span className="hidden sm:inline">{searching ? "Searching…" : "Search"}</span>
+              </Button>
+            </form>
+            {searchNote ? (
+              <p role="status" className="text-xs text-muted-foreground">
+                {searchNote}
+              </p>
+            ) : null}
+            {results ? (
+              <ul aria-label="Search results" className="grid gap-1 rounded-md border bg-card p-1">
+                {results.map((r) => (
+                  <li key={r.id}>
+                    <button
+                      type="button"
+                      className="grid min-h-11 w-full rounded px-3 py-2 text-left text-sm hover:bg-muted"
+                      onClick={() => show([r.latitude, r.longitude])}
+                    >
+                      <span className="truncate font-medium text-foreground">{r.name}</span>
+                      <span className="truncate text-xs text-muted-foreground">{r.address}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <p className="text-sm font-medium">
               {mode === "circle"
-                ? "Tap the map at the centre of the site"
-                : "Tap the map at each corner of the site, in order"}
+                ? center
+                  ? "Drag the centre to move it, or the white handle to resize"
+                  : "Tap the map at the centre of the site"
+                : polygon.length < 3
+                  ? "Tap the map at each corner of the site, in order"
+                  : "Drag a corner to reshape, the centre handle to move, or tap to add a corner"}
             </p>
             <MapPicker
               center={center}
               radius={Number(radius) || 200}
               mode={mode}
               polygon={polygon}
-              onPick={(p) => (mode === "circle" ? setCenter(p) : setPolygon((cur) => [...cur, p]))}
+              position={
+                here ? { point: [here.latitude, here.longitude], accuracy: here.accuracy } : null
+              }
+              pin={pin}
+              focus={focus}
+              onChange={(c) =>
+                edit({
+                  ...(c.center ? { center: c.center } : {}),
+                  ...(c.radius !== undefined ? { radius: String(c.radius) } : {}),
+                  ...(c.polygon ? { polygon: c.polygon } : {}),
+                })
+              }
             />
-            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              {mode === "circle" ? (
-                <span>
-                  {center
-                    ? `Centre: ${center[0].toFixed(5)}, ${center[1].toFixed(5)}`
-                    : "No centre chosen yet"}
-                </span>
-              ) : (
-                <span>{polygon.length} corners</span>
-              )}
-              {mode === "polygon" && polygon.length > 0 ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-9"
-                    onClick={() => setPolygon((cur) => cur.slice(0, -1))}
-                  >
-                    Undo last corner
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-9"
-                    onClick={() => setPolygon([])}
-                  >
-                    Clear shape
-                  </Button>
-                </>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="h-10"
+                disabled={gps.state.status === "locating"}
+                onClick={() => {
+                  if (here) goTo([here.latitude, here.longitude]);
+                  follow.current = true;
+                  locate();
+                }}
+              >
+                <LocateFixed className="size-4" aria-hidden="true" /> My location
+              </Button>
+              {mode === "circle" && here ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10"
+                  onClick={() => edit({ center: [here.latitude, here.longitude] })}
+                >
+                  Use my location as centre
+                </Button>
               ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="h-10"
+                disabled={past.length === 0}
+                onClick={undo}
+              >
+                <Undo2 className="size-4" aria-hidden="true" /> Undo
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-10"
+                disabled={mode === "circle" ? center === null : polygon.length === 0}
+                onClick={() => edit(mode === "circle" ? { center: null } : { polygon: [] })}
+              >
+                <RotateCcw className="size-4" aria-hidden="true" /> Redraw
+              </Button>
             </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              {mode === "circle"
+                ? center
+                  ? `Centre ${center[0].toFixed(5)}, ${center[1].toFixed(5)} · radius ${Number(radius) || 0} m`
+                  : "No centre chosen yet"
+                : `${polygon.length} ${polygon.length === 1 ? "corner" : "corners"}${polygon.length > 0 && polygon.length < 3 ? " — at least three are needed" : ""}`}
+              {" · "}
+              {gps.state.status === "error"
+                ? gps.state.message
+                : here
+                  ? here.accuracy > 100
+                    ? `Your location is only accurate to ${Math.round(here.accuracy)} m, so place the boundary by eye`
+                    : `Your location is shown, accurate to ${Math.round(here.accuracy)} m`
+                  : "Finding your location…"}
+            </p>
           </div>
           {mode === "circle" ? (
             <Field label="Radius (metres)" htmlFor="site-radius">
@@ -374,7 +531,7 @@ function SiteDialog({ site, onClose }: { site: Site | null; onClose: () => void 
                 className="h-11"
                 inputMode="numeric"
                 value={radius}
-                onChange={(e) => setRadius(e.target.value)}
+                onChange={(e) => edit({ radius: e.target.value })}
               />
             </Field>
           ) : null}

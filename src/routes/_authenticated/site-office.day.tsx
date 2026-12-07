@@ -154,7 +154,7 @@ function DayView({ site }: { site: Site }) {
         title="Daily attendance"
         description={`${site.name} · ${formatDate(date)}${isToday ? ` · ${formatClock(now.minutes)} Bangladesh time` : ""}. Choose a worker to see the full day with photographs.`}
       />
-      <div className="mb-3 grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-3 rounded-lg border bg-card p-3 sm:p-4 lg:grid-cols-4">
         <Field label="Date" htmlFor="day-date">
           <input
             id="day-date"
@@ -191,7 +191,7 @@ function DayView({ site }: { site: Site }) {
             <option value="none">No team</option>
           </select>
         </Field>
-        <Field label="Attendance status" htmlFor="day-status">
+        <Field label="Attendance status" htmlFor="day-status" className="col-span-2 sm:col-span-1">
           <select
             id="day-status"
             className={inputClass}
@@ -211,7 +211,7 @@ function DayView({ site }: { site: Site }) {
             ))}
           </select>
         </Field>
-        <Field label="Search" htmlFor="day-search">
+        <Field label="Search" htmlFor="day-search" className="col-span-2 sm:col-span-1">
           <div className="relative">
             <Search
               className="pointer-events-none absolute left-3 top-3.5 size-4 text-muted-foreground"

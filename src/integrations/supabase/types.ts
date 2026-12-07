@@ -940,7 +940,7 @@ export type Database = {
           _client_ref: string
           _employee_ids: string[]
           _event: string
-          _exception_reason?: string
+          _gps_age_s: number
           _lat: number
           _lng: number
           _mode: string

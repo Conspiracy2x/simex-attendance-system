@@ -24,7 +24,15 @@ import {
 } from "@/lib/attendance-rules";
 import { dayFacts, matchesFilter } from "@/lib/day-breakdown";
 import { validateImport } from "@/lib/employee-import";
-import { checkBoundary, distanceMeters, pointInPolygon } from "@/lib/geo";
+import {
+  GPS_FRESH_MS,
+  checkBoundary,
+  distanceMeters,
+  locationVerdict,
+  parseCoordinates,
+  pointInPolygon,
+} from "@/lib/geo";
+import { ineligibleReason, punctuality } from "@/lib/attendance-rules";
 import { nextQuality, scaledSize } from "@/lib/photo";
 
 const at = (clock: string) => toMinutes(clock);
@@ -425,5 +433,82 @@ describe("photograph compression", () => {
     expect(nextQuality(0.72, 400_000, 200_000)).toBeLessThan(0.4);
     expect(nextQuality(0.72, 210_000, 200_000)).toBeLessThanOrEqual(0.64);
     expect(nextQuality(0.35, 900_000, 200_000)).toBe(0.3);
+  });
+});
+
+describe("mandatory location for every attendance method", () => {
+  const site = {
+    latitude: 23.81,
+    longitude: 90.4125,
+    boundary_type: "circle",
+    radius_m: 200,
+    polygon: [],
+    max_gps_accuracy_m: 100,
+  };
+  const t0 = 1_000_000;
+  const inside = { latitude: 23.8105, longitude: 90.4125, accuracy: 20, takenAt: t0 };
+  it("allows attendance with a fresh, accurate reading inside the boundary", () => {
+    expect(locationVerdict(site, inside, t0 + 5000)).toMatchObject({ ok: true, problem: null });
+  });
+  it("blocks when the location cannot be detected", () => {
+    expect(locationVerdict(site, null, t0).problem).toBe("no_reading");
+  });
+  it("blocks when the manager is outside the boundary", () => {
+    expect(locationVerdict(site, { ...inside, latitude: 23.82 }, t0).problem).toBe("outside");
+  });
+  it("blocks when the accuracy is insufficient", () => {
+    expect(locationVerdict(site, { ...inside, accuracy: 250 }, t0).problem).toBe("inaccurate");
+  });
+  it("blocks when the reading is outdated", () => {
+    expect(locationVerdict(site, inside, t0 + GPS_FRESH_MS + 1).problem).toBe("stale");
+    expect(locationVerdict(site, inside, t0 + GPS_FRESH_MS).ok).toBe(true);
+  });
+  it("blocks when the site has no valid boundary", () => {
+    expect(locationVerdict({ ...site, latitude: null }, inside, t0).problem).toBe("no_boundary");
+    const twoCorners = {
+      ...site,
+      boundary_type: "polygon",
+      polygon: [
+        [23.8, 90.4],
+        [23.9, 90.5],
+      ],
+    };
+    expect(locationVerdict(twoCorners, inside, t0).problem).toBe("no_boundary");
+  });
+  it("reads GPS coordinates typed into the map search", () => {
+    expect(parseCoordinates("23.8103, 90.4125")).toEqual([23.8103, 90.4125]);
+    expect(parseCoordinates(" 23.8103 90.4125 ")).toEqual([23.8103, 90.4125]);
+    expect(parseCoordinates("Gulshan 2")).toBeNull();
+    expect(parseCoordinates("123.5, 90")).toBeNull();
+  });
+});
+
+describe("QR scan feedback", () => {
+  it("says a repeated scan is already recorded", () => {
+    expect(ineligibleReason("morning_in", day("07:00", null, null, null))).toBe(
+      "Attendance already recorded",
+    );
+    expect(ineligibleReason("morning_in", day(null, null, null, null))).toBeNull();
+  });
+  it("refuses a checkout for a worker who is not checked in", () => {
+    expect(ineligibleReason("final_out", day(null, null, null, null))).toBe(
+      "Not currently checked in",
+    );
+    expect(ineligibleReason("morning_out", day(null, null, null, null))).toBe(
+      "Not checked in this morning",
+    );
+  });
+  it("marks arrivals after 7:00 AM and 2:00 PM as late", () => {
+    expect(punctuality("morning_in", at("07:00"), DEFAULT_POLICY).text).toBe("On time");
+    expect(punctuality("morning_in", at("07:12"), DEFAULT_POLICY)).toEqual({
+      text: "Late by 12m",
+      tone: "warn",
+    });
+    expect(punctuality("afternoon_in", at("14:05"), DEFAULT_POLICY).text).toBe("Late by 5m");
+  });
+  it("marks early departures and overtime eligibility from 5:31 PM", () => {
+    expect(punctuality("final_out", at("16:30"), DEFAULT_POLICY).text).toBe("Left 30m early");
+    expect(punctuality("final_out", at("17:30"), DEFAULT_POLICY).text).toBe("On time");
+    expect(punctuality("final_out", at("17:31"), DEFAULT_POLICY).text).toBe("Overtime eligible");
   });
 });

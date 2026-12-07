@@ -257,6 +257,36 @@ export function eligibleFor(event: EventType, ev: DayEvents): boolean {
   return !fo && (ai || (mi && !mo));
 }
 
+/** Why a worker cannot be recorded for an event; mirrors the server's wording. Null when they can. */
+export function ineligibleReason(event: EventType, ev: DayEvents): string | null {
+  if (eligibleFor(event, ev)) return null;
+  const done = ev[EVENT_KEY[event]] !== null;
+  if (done) return "Attendance already recorded";
+  if (event === "morning_in") return "Already has attendance today";
+  if (event === "morning_out")
+    return ev.mi === null ? "Not checked in this morning" : "Already checked out";
+  if (event === "afternoon_in") return "Already checked out for the day";
+  return ev.fo !== null ? "Already checked out" : "Not currently checked in";
+}
+
+/** What the recorded time means under the site's rules, for instant feedback after a scan. */
+export function punctuality(
+  event: EventType,
+  minutes: number,
+  policy: Policy,
+): { text: string; tone: "good" | "warn" } {
+  const start = toMinutes(event === "morning_in" ? policy.morningStart : policy.afternoonStart);
+  if (event === "morning_in" || event === "afternoon_in")
+    return minutes > start + policy.graceMin
+      ? { text: `Late by ${formatDuration(minutes - start)}`, tone: "warn" }
+      : { text: "On time", tone: "good" };
+  const end = toMinutes(event === "morning_out" ? policy.morningEnd : policy.regularEnd);
+  if (minutes < end) return { text: `Left ${formatDuration(end - minutes)} early`, tone: "warn" };
+  if (event === "final_out" && minutes > toMinutes(policy.overtimeThreshold))
+    return { text: "Overtime eligible", tone: "good" };
+  return { text: "On time", tone: "good" };
+}
+
 /** Policy overtime: none up to the threshold; after it, counted by the chosen method. */
 export function overtimeMinutes(finalOut: number | null, policy: Policy): number {
   if (finalOut === null || finalOut <= toMinutes(policy.overtimeThreshold)) return 0;
