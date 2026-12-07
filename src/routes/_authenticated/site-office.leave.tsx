@@ -43,6 +43,11 @@ export const Route = createFileRoute("/_authenticated/site-office/leave")({
   head: () => ({
     meta: [
       { title: "Leave & holidays — SIMEX Attendance System" },
+      { name: "description", content: "Manage SIMEX worker leave, holidays and rest days." },
+      { property: "og:title", content: "Leave & holidays — SIMEX Attendance System" },
+      { property: "og:description", content: "Manage SIMEX worker leave, holidays and rest days." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex" },
     ],
   }),

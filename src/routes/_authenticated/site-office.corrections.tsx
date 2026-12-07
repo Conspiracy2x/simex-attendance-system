@@ -49,6 +49,11 @@ export const Route = createFileRoute("/_authenticated/site-office/corrections")(
   head: () => ({
     meta: [
       { title: "Corrections — SIMEX Attendance System" },
+      { name: "description", content: "Request and review SIMEX attendance corrections." },
+      { property: "og:title", content: "Corrections — SIMEX Attendance System" },
+      { property: "og:description", content: "Request and review SIMEX attendance corrections." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex" },
     ],
   }),

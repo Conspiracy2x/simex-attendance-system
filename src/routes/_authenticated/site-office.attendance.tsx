@@ -1,7 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
+  ArrowRight,
+  Camera,
+  Check,
   CheckCircle2,
+  Users,
+  UserRound,
+  ListChecks,
   ChevronLeft,
   Clock,
   Image as ImageIcon,
@@ -70,6 +76,19 @@ export const Route = createFileRoute("/_authenticated/site-office/attendance")({
   head: () => ({
     meta: [
       { title: "Take attendance — SIMEX Attendance System" },
+      {
+        name: "description",
+        content:
+          "Record SIMEX site attendance with worker selection, a live photograph and location verification.",
+      },
+      { property: "og:title", content: "Take attendance — SIMEX Attendance System" },
+      {
+        property: "og:description",
+        content:
+          "Record SIMEX site attendance with worker selection, a live photograph and location verification.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex" },
     ],
   }),
@@ -195,14 +214,19 @@ function AttendanceView({ site }: { site: Site }) {
     setSelected(new Set(ids));
     setStep(2);
   };
-  const chooseTeam = (t: Team) => {
-    setTeamId(t.id);
-    begin(active.filter((e) => e.team_id === t.id && canRecord(e)).map((e) => e.id));
-  };
   const chooseMode = (m: Mode) => {
     setMode(m);
     setTeamId(null);
-    if (m !== "team" && !notOpen) begin([]);
+    setSearch("");
+  };
+  const start = () => {
+    if (notOpen) return;
+    setSearch("");
+    begin(
+      mode === "team"
+        ? active.filter((e) => e.team_id === teamId && canRecord(e)).map((e) => e.id)
+        : [],
+    );
   };
   const back = () => {
     if (step === 2) {
@@ -286,7 +310,6 @@ function AttendanceView({ site }: { site: Site }) {
         title="Take attendance"
         description={`${site.name} · ${formatDate(now.date)} · ${formatClock(now.minutes)} Bangladesh time`}
       />
-      <LocationCard site={site} state={gps.state} boundary={boundary} onLocate={locate} />
       {siteJobs.length > 0 ? (
         <SendingList
           jobs={siteJobs}
@@ -295,32 +318,37 @@ function AttendanceView({ site }: { site: Site }) {
           onDismiss={queue.dismiss}
         />
       ) : null}
-      <ol className="my-4 grid grid-cols-4 gap-1 text-center text-xs font-medium">
-        {["Group", "Workers", "Photograph", "Review"].map((label, i) => (
+      <ol aria-label="Attendance progress" className="mb-5 grid grid-cols-4 border-b pb-4">
+        {["Choose", "Workers", "Photo", "Confirm"].map((label, i) => (
           <li
             key={label}
             aria-current={step === i + 1 ? "step" : undefined}
-            className={cn(
-              "rounded-md border px-1 py-2",
-              step === i + 1
-                ? "border-primary bg-brand-soft text-primary"
-                : "bg-card text-muted-foreground",
-            )}
+            className="flex flex-col items-center gap-2 text-xs font-medium"
           >
-            {label}
+            <span
+              className={cn(
+                "grid size-8 place-items-center rounded-full border",
+                step > i + 1
+                  ? "border-success bg-success/10 text-success"
+                  : step === i + 1
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "bg-background text-muted-foreground",
+              )}
+            >
+              {step > i + 1 ? <Check className="size-4" aria-hidden="true" /> : i + 1}
+            </span>
+            <span className={step === i + 1 ? "text-foreground" : "text-muted-foreground"}>
+              {label}
+            </span>
           </li>
         ))}
       </ol>
       {step > 1 ? (
-        <div className="mb-3 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3">
-          <button
-            type="button"
-            onClick={back}
-            className="inline-flex h-11 items-center gap-1 text-sm font-medium text-primary"
-          >
-            <ChevronLeft className="size-4" aria-hidden="true" /> Back
-          </button>
-          <p className="min-w-0 truncate text-right text-sm font-medium text-foreground">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <Button type="button" variant="ghost" onClick={back} className="h-11 px-2">
+            <ChevronLeft aria-hidden="true" /> Back
+          </Button>
+          <p className="text-sm font-medium text-foreground">
             {EVENT_LABELS[event]} · {groupLabel}
           </p>
         </div>
@@ -334,94 +362,91 @@ function AttendanceView({ site }: { site: Site }) {
 
       {step === 1 ? (
         <div className="grid gap-5">
-          <section aria-live="polite" className="rounded-lg border bg-card p-4">
-            <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Clock className="size-4 text-primary" aria-hidden="true" />
-              {override ? "Exceptional recording" : "Current session · changes automatically"}
-            </p>
-            <p className="mt-1 text-2xl font-semibold tracking-tight text-foreground">
-              {EVENT_LABELS[event]}
-            </p>
-            <dl className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+          <section aria-live="polite" className="border-l-4 border-primary bg-brand-soft px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
               <div>
-                <dt className="text-xs text-muted-foreground">Working hours</dt>
-                <dd className="font-medium text-foreground">{session.hours}</dd>
+                <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                  <Clock className="size-4" aria-hidden="true" />{" "}
+                  {override ? "Exceptional recording" : "Current session"}
+                </p>
+                <p className="mt-1 text-xl font-semibold text-foreground">{EVENT_LABELS[event]}</p>
               </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Next</dt>
-                <dd className="font-medium text-foreground">
-                  {session.next.label} at {formatClock(session.next.at)}
-                  {session.next.tomorrow ? " tomorrow" : ""}
-                </dd>
-              </div>
-            </dl>
-            <p className="mt-3 text-sm leading-6 text-muted-foreground">
-              {override
-                ? `The current session is ${EVENT_LABELS[session.event]}. You are recording ${EVENT_LABELS[event]} as an exception; the real time is still saved.`
-                : session.note}
-            </p>
+              <p className="text-xs leading-5 text-muted-foreground">
+                Next: {session.next.label}
+                <br />
+                {formatClock(session.next.at)}
+                {session.next.tomorrow ? " tomorrow" : ""}
+              </p>
+            </div>
             {notOpen ? (
               <p className="mt-2 flex items-center gap-2 text-sm font-medium text-warning">
-                <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-                {EVENT_LABELS[event]} opens at {formatClock(opening)}.
+                <TriangleAlert className="size-4 shrink-0" aria-hidden="true" /> Opens at{" "}
+                {formatClock(opening)}
               </p>
             ) : null}
-            <div className="mt-3 border-t pt-3">
-              {exceptional || override ? (
-                <Field
-                  label="Record a different event"
-                  htmlFor="exception-event"
-                  hint="For early departures, missed checkouts and other exceptional situations only."
+            {exceptional || override ? (
+              <Field label="Record a different event" htmlFor="exception-event" className="mt-3">
+                <select
+                  id="exception-event"
+                  className={inputClass}
+                  value={override ?? "auto"}
+                  onChange={(e) => {
+                    const v = EVENTS.find((x) => x === e.target.value) ?? null;
+                    setOverride(v === session.event ? null : v);
+                    if (v === null) setExceptional(false);
+                  }}
                 >
-                  <select
-                    id="exception-event"
-                    className={inputClass}
-                    value={override ?? "auto"}
-                    onChange={(e) => {
-                      const v = EVENTS.find((x) => x === e.target.value) ?? null;
-                      setOverride(v === session.event ? null : v);
-                      if (v === null) setExceptional(false);
-                    }}
-                  >
-                    <option value="auto">Automatic — {EVENT_LABELS[session.event]}</option>
-                    {EVENTS.filter((x) => x !== session.event).map((x) => (
-                      <option key={x} value={x}>
-                        {EVENT_LABELS[x]}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setExceptional(true)}
-                  className="inline-flex min-h-11 items-center text-left text-sm font-medium text-primary underline-offset-4 hover:underline"
-                >
-                  Early departure or missed checkout?
-                </button>
-              )}
-            </div>
+                  <option value="auto">Automatic — {EVENT_LABELS[session.event]}</option>
+                  {EVENTS.filter((x) => x !== session.event).map((x) => (
+                    <option key={x} value={x}>
+                      {EVENT_LABELS[x]}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">
+                  The actual recording time is still saved.
+                </p>
+              </Field>
+            ) : (
+              <Button
+                type="button"
+                variant="link"
+                onClick={() => setExceptional(true)}
+                className="mt-1 h-9 px-0 text-xs"
+              >
+                Early departure or missed checkout?
+              </Button>
+            )}
           </section>
+          <LocationCard site={site} state={gps.state} boundary={boundary} onLocate={locate} />
           <fieldset>
-            <legend className="mb-2 text-sm font-medium">Who are you recording?</legend>
-            <div className="grid grid-cols-3 gap-2">
-              {(Object.keys(MODE_TEXT) as Mode[]).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={mode === m}
-                  disabled={notOpen && m !== "team"}
-                  onClick={() => chooseMode(m)}
-                  className={cn(
-                    "min-h-12 rounded-md border px-2 text-sm font-medium disabled:opacity-60",
-                    mode === m
-                      ? "border-primary bg-brand-soft text-primary"
-                      : "bg-card text-foreground",
-                  )}
-                >
-                  {MODE_TEXT[m]}
-                </button>
-              ))}
+            <legend className="mb-3 text-lg font-semibold">Who are you recording?</legend>
+            <div
+              className="grid grid-cols-3 gap-2 rounded-md bg-muted p-1"
+              role="group"
+              aria-label="Attendance method"
+            >
+              {(Object.keys(MODE_TEXT) as Mode[]).map((m) => {
+                const Icon = m === "team" ? Users : m === "custom" ? ListChecks : UserRound;
+                return (
+                  <Button
+                    key={m}
+                    type="button"
+                    variant="ghost"
+                    aria-pressed={mode === m}
+                    onClick={() => chooseMode(m)}
+                    className={cn(
+                      "h-auto min-h-14 flex-col gap-1 whitespace-normal px-1 py-2 sm:flex-row sm:gap-2",
+                      mode === m
+                        ? "bg-card text-primary shadow-sm hover:bg-card"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    <Icon aria-hidden="true" />
+                    {MODE_TEXT[m]}
+                  </Button>
+                );
+              })}
             </div>
           </fieldset>
           {mode === "team" ? (
@@ -433,42 +458,106 @@ function AttendanceView({ site }: { site: Site }) {
                 </Button>
               </Empty>
             ) : (
-              <ul className="grid gap-2 sm:grid-cols-2">
-                {teamStats.map(({ team, members, waiting }) => (
-                  <li key={team.id}>
-                    <button
-                      type="button"
-                      disabled={waiting === 0 || notOpen}
-                      onClick={() => chooseTeam(team)}
-                      className="grid min-h-16 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg border bg-card px-4 text-left transition-colors hover:border-primary disabled:opacity-60 disabled:hover:border-border"
-                    >
-                      <span className="min-w-0">
-                        <span className="block truncate font-medium text-foreground">
-                          {team.name}
-                        </span>
-                        <span className="block text-xs text-muted-foreground">
-                          {members} workers
-                        </span>
-                      </span>
-                      <Pill tone={waiting === 0 ? "good" : "warn"}>
-                        {waiting === 0 ? "Nothing to record" : `${waiting} to record`}
-                      </Pill>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div className="grid gap-3">
+                {teamStats.length > 6 ? (
+                  <Input
+                    aria-label="Search teams"
+                    placeholder="Search teams"
+                    className="h-11 bg-card"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                ) : null}
+                <ul className="grid gap-2 sm:grid-cols-2">
+                  {teamStats
+                    .filter(({ team }) => team.name.toLowerCase().includes(query))
+                    .map(({ team, members, waiting }) => (
+                      <li key={team.id}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          aria-pressed={teamId === team.id}
+                          disabled={waiting === 0 || notOpen}
+                          onClick={() => setTeamId(team.id)}
+                          className={cn(
+                            "grid min-h-20 h-auto w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 whitespace-normal rounded-lg bg-card px-4 py-3 text-left",
+                            teamId === team.id
+                              ? "border-primary bg-brand-soft hover:bg-brand-soft"
+                              : "",
+                          )}
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium text-foreground">
+                              {team.name}
+                            </span>
+                            <span className="block text-xs text-muted-foreground">
+                              {members} workers
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-2">
+                            <Pill tone={waiting === 0 ? "good" : "neutral"}>
+                              {waiting === 0 ? "All done" : `${waiting} ready`}
+                            </Pill>
+                            {teamId === team.id ? (
+                              <CheckCircle2 className="size-5 text-primary" aria-hidden="true" />
+                            ) : null}
+                          </span>
+                        </Button>
+                      </li>
+                    ))}
+                </ul>
+                {teamStats.every(({ team }) => !team.name.toLowerCase().includes(query)) ? (
+                  <p className="text-sm text-muted-foreground">No teams match.</p>
+                ) : null}
+              </div>
             )
-          ) : null}
-          <TodayBatches site={site} teams={teams.data} isAdmin={isAdmin} userId={access.userId} />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {mode === "custom" ? "Workers from any team" : "One worker"} ·{" "}
+              {active.filter(canRecord).length} ready for {EVENT_LABELS[event].toLowerCase()}
+            </p>
+          )}
+          <div className="sticky bottom-20 z-10 border-t bg-background py-3 lg:bottom-0">
+            <Button
+              type="button"
+              className="h-12 w-full text-base"
+              disabled={notOpen || (mode === "team" ? !teamId : !active.some(canRecord))}
+              onClick={start}
+            >
+              {mode === "team"
+                ? teamId
+                  ? `Continue with ${groupLabel}`
+                  : "Choose a team to continue"
+                : mode === "custom"
+                  ? "Choose workers"
+                  : "Choose a worker"}
+              <ArrowRight aria-hidden="true" />
+            </Button>
+          </div>
+          <details className="border-t pt-3">
+            <summary className="cursor-pointer py-2 text-sm font-medium text-muted-foreground">
+              Submitted today
+            </summary>
+            <div className="pt-3">
+              <TodayBatches
+                site={site}
+                teams={teams.data}
+                isAdmin={isAdmin}
+                userId={access.userId}
+              />
+            </div>
+          </details>
         </div>
       ) : null}
 
       {step === 2 ? (
         <div className="grid gap-3">
-          <p className="text-sm text-muted-foreground">
-            Tick only the workers who are physically here. Workers who cannot be recorded for this
-            event are greyed out.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">
+              {mode === "individual" ? "Choose the worker" : "Confirm who is present"}
+            </h2>
+            <Pill tone="brand">{selected.size} selected</Pill>
+          </div>
           {mode !== "team" || pool.length > 12 || search ? (
             <div className="relative">
               <Search
@@ -552,14 +641,15 @@ function AttendanceView({ site }: { site: Site }) {
           {pool.length === 0 ? (
             <p className="text-sm text-muted-foreground">No workers match.</p>
           ) : null}
-          <div className="sticky bottom-20 lg:bottom-4">
+          <div className="sticky bottom-20 z-10 border-t bg-background py-3 lg:bottom-0">
             <Button
               type="button"
               className="h-12 w-full text-base shadow-md"
               disabled={selected.size === 0}
               onClick={() => setStep(3)}
             >
-              Continue with {selected.size} {selected.size === 1 ? "worker" : "workers"}
+              <Camera aria-hidden="true" /> Take photo · {selected.size}{" "}
+              {selected.size === 1 ? "worker" : "workers"}
             </Button>
           </div>
         </div>
@@ -567,6 +657,9 @@ function AttendanceView({ site }: { site: Site }) {
 
       {step === 3 ? (
         <div className="grid gap-3">
+          <h2 className="text-lg font-semibold">
+            {mode === "individual" ? "Worker photo" : "Group photo"}
+          </h2>
           <p className="text-sm text-muted-foreground">
             {mode === "individual"
               ? "Take a live photograph of the worker."
@@ -592,21 +685,23 @@ function AttendanceView({ site }: { site: Site }) {
             disabled={photos.length === 0}
             onClick={() => setStep(4)}
           >
-            Review
+            Confirm attendance <ArrowRight aria-hidden="true" />
           </Button>
         </div>
       ) : null}
 
       {step === 4 ? (
         <div className="grid gap-4">
-          <div className="rounded-lg border bg-card p-4 text-sm">
+          <h2 className="text-lg font-semibold">Ready to submit</h2>
+          <LocationCard site={site} state={gps.state} boundary={boundary} onLocate={locate} />
+          <div className="border-y py-4 text-sm">
             <p className="font-medium text-foreground">
               {EVENT_LABELS[event]} · {selectedList.length}{" "}
               {selectedList.length === 1 ? "worker" : "workers"} · {photos.length}{" "}
               {photos.length === 1 ? "photograph" : "photographs"}
             </p>
             <p className="mt-1 text-muted-foreground">
-              {groupLabel} · the time is set by the server when you submit.
+              {groupLabel} · actual submission time will be saved.
             </p>
             <ul className="mt-3 grid max-h-56 gap-1 overflow-y-auto sm:grid-cols-2">
               {selectedList.map((e) => (
@@ -615,6 +710,14 @@ function AttendanceView({ site }: { site: Site }) {
                 </li>
               ))}
             </ul>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => setStep(2)}>
+              <Users aria-hidden="true" /> Edit workers
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setStep(3)}>
+              <Camera aria-hidden="true" /> Edit photo
+            </Button>
           </div>
           <ul className="grid grid-cols-4 gap-2">
             {photos.map((p, i) => (
@@ -661,7 +764,8 @@ function AttendanceView({ site }: { site: Site }) {
             disabled={!online || !reading}
             onClick={submit}
           >
-            {boundary?.ok ? "Submit attendance" : "Submit exception request"}
+            <CheckCircle2 aria-hidden="true" />{" "}
+            {boundary?.ok ? `Submit attendance · ${selected.size}` : "Submit exception request"}
           </Button>
           <p className="text-center text-xs text-muted-foreground">
             Photographs upload in the background, so you can start the next group straight away.
@@ -782,7 +886,7 @@ function LocationCard({
         ? "neutral"
         : "bad";
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg border bg-card p-4">
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b pb-3">
       <div className="min-w-0">
         <p className="flex items-center gap-2 text-sm font-medium text-foreground">
           <MapPin className="size-4 shrink-0 text-primary" aria-hidden="true" /> Location
@@ -809,6 +913,8 @@ function LocationCard({
         variant="outline"
         className="h-11"
         disabled={state.status === "locating"}
+        aria-label="Check location again"
+        title="Check location again"
         onClick={onLocate}
       >
         <LocateFixed className="size-4" aria-hidden="true" />

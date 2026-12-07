@@ -5,7 +5,15 @@ import { MODULE_LABELS, canOpenDeveloperPanel, visibleModules, type ModuleId } f
 
 export const Route = createFileRoute("/_authenticated/modules")({
   head: () => ({
-    meta: [{ title: "Modules — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Modules — SIMEX Attendance System" },
+      { name: "description", content: "Choose an authorised SIMEX workspace." },
+      { property: "og:title", content: "Modules — SIMEX Attendance System" },
+      { property: "og:description", content: "Choose an authorised SIMEX workspace." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "robots", content: "noindex" },
+    ],
   }),
   component: ModulesPage,
 });

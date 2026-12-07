@@ -46,3 +46,5 @@ use the editor.
 - Per-worker day facts and list filters live in `src/lib/day-breakdown.ts` and reach screens through `useDayBoard`; dashboard numbers and the Daily attendance lists both use them. Why: a number and the list behind it must match.
 - Shared Site Office lists are read with the hooks in `src/components/site-office/queries.ts`; after attendance changes call `refreshAttendance`, not a full invalidation. Why: avoids re-reading workers and teams on every submission.
 - Signed-in screens are checked with a Playwright script that stubs the backend with made-up workers; never insert test workers into the real database. Why: the owner forbade fake employees in production.
+
+- Attendance method and team controls only select; the explicit Continue action starts the capture and locks the event. Why: changing a selection must not unexpectedly advance the workflow.

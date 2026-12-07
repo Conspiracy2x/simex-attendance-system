@@ -12,7 +12,15 @@ export const Route = createFileRoute("/_authenticated/module/$moduleId")({
     return { moduleId: id };
   },
   head: () => ({
-    meta: [{ title: "Module — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Module — SIMEX Attendance System" },
+      { name: "description", content: "View your authorised SIMEX office workspace." },
+      { property: "og:title", content: "Module — SIMEX Attendance System" },
+      { property: "og:description", content: "View your authorised SIMEX office workspace." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "robots", content: "noindex" },
+    ],
   }),
   notFoundComponent: () => (
     <p className="rounded-lg border bg-card p-5 text-sm text-muted-foreground">

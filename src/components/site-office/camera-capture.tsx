@@ -1,4 +1,4 @@
-import { Camera, RefreshCw, SwitchCamera, Trash2 } from "lucide-react";
+import { Camera, RefreshCw, SwitchCamera, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -102,7 +102,7 @@ export function CameraCapture({
           playsInline
           muted
           onLoadedData={() => setLive(true)}
-          className="aspect-[4/3] w-full object-cover"
+          className="aspect-[4/3] max-h-[45dvh] w-full object-cover"
         />
         {error ? (
           <div
@@ -137,6 +137,7 @@ export function CameraCapture({
           className="h-12"
           onClick={() => setFacing((f) => (f === "environment" ? "user" : "environment"))}
           aria-label="Switch camera"
+          title="Switch camera"
         >
           <SwitchCamera className="size-5" aria-hidden="true" />
         </Button>
@@ -152,13 +153,17 @@ export function CameraCapture({
               />
               <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground">
                 <span>{Math.round(p.blob.size / 1024)} KB</span>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon"
                   onClick={() => onRemove(p.id)}
-                  className="inline-flex h-8 items-center gap-1 font-medium text-destructive"
+                  aria-label={`Remove photograph ${i + 1}`}
+                  title="Remove photo"
+                  className="size-9 text-destructive"
                 >
-                  <Trash2 className="size-3.5" aria-hidden="true" /> Retake
-                </button>
+                  <X className="size-4" aria-hidden="true" />
+                </Button>
               </div>
             </li>
           ))}

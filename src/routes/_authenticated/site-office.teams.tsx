@@ -33,7 +33,15 @@ import {
 
 export const Route = createFileRoute("/_authenticated/site-office/teams")({
   head: () => ({
-    meta: [{ title: "Teams — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Teams — SIMEX Attendance System" },
+      { name: "description", content: "Manage worker teams and rosters at SIMEX sites." },
+      { property: "og:title", content: "Teams — SIMEX Attendance System" },
+      { property: "og:description", content: "Manage worker teams and rosters at SIMEX sites." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "robots", content: "noindex" },
+    ],
   }),
   component: () => <WithSite>{(site) => <TeamsView key={site.id} site={site} />}</WithSite>,
 });

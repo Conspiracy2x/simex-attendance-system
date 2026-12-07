@@ -12,6 +12,10 @@ export const Route = createFileRoute("/forgot-password")({
   head: () => ({
     meta: [
       { title: "Forgot password — SIMEX Attendance System" },
+      { property: "og:title", content: "Forgot password — SIMEX Attendance System" },
+      { property: "og:description", content: "Request a secure password reset link." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       { name: "description", content: "Request a secure password reset link." },
       { name: "robots", content: "noindex" },
     ],
@@ -48,14 +52,26 @@ function ForgotPasswordPage() {
       }
     >
       {sent ? (
-        <p role="status" className="rounded-lg border bg-card p-4 text-sm leading-6 text-foreground">
-          If an account exists for <span className="font-medium">{email.trim()}</span>, a reset link has been sent. Check your inbox and spam folder.
+        <p
+          role="status"
+          className="rounded-lg border bg-card p-4 text-sm leading-6 text-foreground"
+        >
+          If an account exists for <span className="font-medium">{email.trim()}</span>, a reset link
+          has been sent. Check your inbox and spam folder.
         </p>
       ) : (
         <form onSubmit={submit} className="grid gap-4" noValidate>
           <div className="grid gap-2">
             <Label htmlFor="email">Email address</Label>
-            <Input id="email" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className="h-12" />
+            <Input
+              id="email"
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="h-12"
+            />
           </div>
           <FormError message={error} />
           <Button type="submit" disabled={busy || !email} className="h-12 w-full text-base">

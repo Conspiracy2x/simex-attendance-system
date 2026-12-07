@@ -12,6 +12,10 @@ export const Route = createFileRoute("/reset-password")({
   head: () => ({
     meta: [
       { title: "Choose a new password — SIMEX Attendance System" },
+      { property: "og:title", content: "Choose a new password — SIMEX Attendance System" },
+      { property: "og:description", content: "Set a new password for your account." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       { name: "description", content: "Set a new password for your account." },
       { name: "robots", content: "noindex" },
     ],
@@ -34,7 +38,9 @@ function ResetPasswordPage() {
       if (event === "PASSWORD_RECOVERY" || (session && isRecoveryLink)) setReady("yes");
     });
     const timer = setTimeout(() => {
-      void supabase.auth.getSession().then(({ data: s }) => setReady((r) => (r === "yes" ? r : s.session ? "yes" : "no")));
+      void supabase.auth
+        .getSession()
+        .then(({ data: s }) => setReady((r) => (r === "yes" ? r : s.session ? "yes" : "no")));
     }, 1500);
     return () => {
       clearTimeout(timer);
@@ -77,11 +83,25 @@ function ResetPasswordPage() {
         <form onSubmit={submit} className="grid gap-4" noValidate>
           <div className="grid gap-2">
             <Label htmlFor="password">New password</Label>
-            <Input id="password" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="h-12" />
+            <Input
+              id="password"
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="h-12"
+            />
           </div>
           <div className="grid gap-2">
             <Label htmlFor="confirm">Confirm new password</Label>
-            <Input id="confirm" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className="h-12" />
+            <Input
+              id="confirm"
+              type="password"
+              autoComplete="new-password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              className="h-12"
+            />
           </div>
           <FormError message={error} />
           <Button type="submit" disabled={busy} className="h-12 w-full text-base">

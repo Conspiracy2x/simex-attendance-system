@@ -36,7 +36,18 @@ import {
 
 export const Route = createFileRoute("/_authenticated/site-office/overtime")({
   head: () => ({
-    meta: [{ title: "Overtime — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Overtime — SIMEX Attendance System" },
+      { name: "description", content: "Review SIMEX worker overtime and approval decisions." },
+      { property: "og:title", content: "Overtime — SIMEX Attendance System" },
+      {
+        property: "og:description",
+        content: "Review SIMEX worker overtime and approval decisions.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "robots", content: "noindex" },
+    ],
   }),
   component: () => <WithSite>{(site) => <OvertimeView key={site.id} site={site} />}</WithSite>,
 });

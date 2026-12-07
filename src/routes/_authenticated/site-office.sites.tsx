@@ -34,7 +34,18 @@ import { fetchStaff, friendlyError, soKeys, type Site } from "@/lib/site-office"
 
 export const Route = createFileRoute("/_authenticated/site-office/sites")({
   head: () => ({
-    meta: [{ title: "Sites — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Sites — SIMEX Attendance System" },
+      { name: "description", content: "Manage SIMEX project sites and attendance boundaries." },
+      { property: "og:title", content: "Sites — SIMEX Attendance System" },
+      {
+        property: "og:description",
+        content: "Manage SIMEX project sites and attendance boundaries.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "robots", content: "noindex" },
+    ],
   }),
   component: SitesPage,
 });

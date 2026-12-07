@@ -36,7 +36,18 @@ import {
 
 export const Route = createFileRoute("/_authenticated/site-office/reports")({
   head: () => ({
-    meta: [{ title: "Reports — SIMEX Attendance System" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Reports — SIMEX Attendance System" },
+      { name: "description", content: "Review and export SIMEX workforce attendance reports." },
+      { property: "og:title", content: "Reports — SIMEX Attendance System" },
+      {
+        property: "og:description",
+        content: "Review and export SIMEX workforce attendance reports.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "robots", content: "noindex" },
+    ],
   }),
   component: () => <WithSite>{(site) => <ReportsView key={site.id} site={site} />}</WithSite>,
 });

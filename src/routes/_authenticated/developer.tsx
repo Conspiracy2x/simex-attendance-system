@@ -14,6 +14,17 @@ export const Route = createFileRoute("/_authenticated/developer")({
   head: () => ({
     meta: [
       { title: "Developer control panel — SIMEX Attendance System" },
+      {
+        name: "description",
+        content: "Manage SIMEX account access, invitations and activity history.",
+      },
+      { property: "og:title", content: "Developer control panel — SIMEX Attendance System" },
+      {
+        property: "og:description",
+        content: "Manage SIMEX account access, invitations and activity history.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex" },
     ],
   }),
