@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
+import { EmployeeImportDialog } from "@/components/site-office/employee-import-dialog";
 import { useSiteOffice } from "@/components/site-office/context";
 import { Empty, Field, PageTitle, Pill, WithSite, inputClass } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
@@ -26,17 +27,9 @@ import {
   formatDate,
   formatDuration,
 } from "@/lib/attendance-rules";
-import {
-  EMPLOYMENT_TYPES,
-  IMPORT_HEADERS,
-  parseCsv,
-  toCsv,
-  validateImport,
-  type ImportResult,
-} from "@/lib/employee-import";
+import { EMPLOYMENT_TYPES } from "@/lib/employee-import";
 import { printQrCards, qrPng } from "@/lib/qr-print";
 import {
-  downloadBlob,
   fetchCalendar,
   fetchDays,
   fetchEmployees,
@@ -256,7 +249,7 @@ function EmployeesView({ site }: { site: Site }) {
         />
       ) : null}
       {importing ? (
-        <ImportDialog
+        <EmployeeImportDialog
           site={site}
           teams={teams.data}
           existing={employees.data}
@@ -628,238 +621,6 @@ function ProfileDialog({
             )}
           </>
         )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-async function readTable(file: File): Promise<string[][]> {
-  if (/\.csv$/i.test(file.name)) return parseCsv(await file.text());
-  const { readSheet } = await import("read-excel-file/browser");
-  const sheet = await readSheet(file);
-  return sheet.map((row) =>
-    row.map((c) =>
-      c === null ? "" : c instanceof Date ? c.toISOString().slice(0, 10) : String(c),
-    ),
-  );
-}
-const TEMPLATE_ROWS: string[][] = [
-  [...IMPORT_HEADERS],
-  ["EMP-0001", "Example Worker", "Mason", "Civil", "daily", "01700000000", "2026-01-15", ""],
-];
-
-function ImportDialog({
-  site,
-  teams,
-  existing,
-  onClose,
-}: {
-  site: Site;
-  teams: Team[];
-  existing: Employee[];
-  onClose: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const [result, setResult] = useState<ImportResult | null>(null);
-  const [fileName, setFileName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<{ added: number; failed: string[] } | null>(null);
-
-  const choose = async (file: File | undefined) => {
-    if (!file) return;
-    setFileName(file.name);
-    setDone(null);
-    try {
-      // Employee IDs are unique across all sites, so every existing ID is checked, not only this site's.
-      const codes = new Set(existing.map((e) => e.employee_code.toLowerCase()));
-      const table = await readTable(file);
-      const firstPass = validateImport(table, codes, teams);
-      const wanted = firstPass.rows.map((r) => r.employee_code);
-      const taken = new Set<string>();
-      for (let i = 0; i < wanted.length; i += 200)
-        for (const row of unwrap(
-          await supabase
-            .from("employees")
-            .select("employee_code")
-            .in("employee_code", wanted.slice(i, i + 200)),
-        ))
-          taken.add(row.employee_code.toLowerCase());
-      setResult(
-        taken.size ? validateImport(table, new Set([...codes, ...taken]), teams) : firstPass,
-      );
-    } catch {
-      setResult({
-        rows: [],
-        issues: [
-          { line: 0, message: "This file could not be read. Use the Excel or CSV template." },
-        ],
-      });
-    }
-  };
-  const template = async (kind: "csv" | "xlsx") => {
-    if (kind === "csv")
-      return downloadBlob(
-        new Blob([toCsv(TEMPLATE_ROWS)], { type: "text/csv" }),
-        "simex-employees-template.csv",
-      );
-    const { default: writeExcelFile } = await import("write-excel-file/browser");
-    downloadBlob(await writeExcelFile(TEMPLATE_ROWS).toBlob(), "simex-employees-template.xlsx");
-  };
-  const confirm = async () => {
-    if (!result) return;
-    setBusy(true);
-    let added = 0;
-    const failed: string[] = [];
-    for (let i = 0; i < result.rows.length; i += 200) {
-      const chunk = result.rows.slice(i, i + 200);
-      const { error } = await supabase
-        .from("employees")
-        .insert(chunk.map((r) => ({ ...r, site_id: site.id })));
-      if (error)
-        failed.push(
-          `Rows ${chunk[0]?.employee_code} to ${chunk[chunk.length - 1]?.employee_code}: ${friendlyError(error)}`,
-        );
-      else added += chunk.length;
-    }
-    setBusy(false);
-    setDone({ added, failed });
-    await queryClient.invalidateQueries({ queryKey: soKeys.all });
-  };
-  const errorReport = () =>
-    result &&
-    downloadBlob(
-      new Blob([toCsv([["Line", "Problem"], ...result.issues.map((i) => [i.line, i.message])])], {
-        type: "text/csv",
-      }),
-      "simex-import-problems.csv",
-    );
-
-  return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Import employees to {site.name}</DialogTitle>
-          <DialogDescription>
-            Use the template, fill one worker per row, then choose the file. Nothing is saved until
-            you confirm.
-          </DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className="h-10"
-            onClick={() => void template("xlsx")}
-          >
-            <Download className="size-4" aria-hidden="true" /> Excel template
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-10"
-            onClick={() => void template("csv")}
-          >
-            <Download className="size-4" aria-hidden="true" /> CSV template
-          </Button>
-        </div>
-        <Field
-          label="Spreadsheet file"
-          htmlFor="import-file"
-          hint={fileName || "Excel (.xlsx) or CSV"}
-        >
-          <input
-            id="import-file"
-            type="file"
-            accept=".xlsx,.csv"
-            className="text-sm file:mr-3 file:h-11 file:rounded-md file:border file:bg-card file:px-4 file:text-sm file:font-medium"
-            onChange={(e) => void choose(e.target.files?.[0])}
-          />
-        </Field>
-        {done ? (
-          <div role="status" className="rounded-md border bg-muted p-3 text-sm">
-            <p className="font-medium text-foreground">{done.added} employees added.</p>
-            {done.failed.map((f) => (
-              <p key={f} className="text-destructive">
-                {f}
-              </p>
-            ))}
-          </div>
-        ) : result ? (
-          <div className="grid gap-3 text-sm">
-            <p>
-              <span className="font-medium text-success">{result.rows.length} ready to add</span> ·{" "}
-              <span
-                className={
-                  result.issues.length ? "font-medium text-destructive" : "text-muted-foreground"
-                }
-              >
-                {result.issues.length} with problems (will be skipped)
-              </span>
-            </p>
-            {result.issues.length > 0 ? (
-              <div className="max-h-40 overflow-y-auto rounded-md border p-2 text-xs">
-                {result.issues.slice(0, 100).map((i) => (
-                  <p key={`${i.line}-${i.message}`}>
-                    {i.line > 0 ? `Line ${i.line}: ` : ""}
-                    {i.message}
-                  </p>
-                ))}
-              </div>
-            ) : null}
-            {result.issues.length > 0 ? (
-              <Button
-                type="button"
-                variant="outline"
-                className="h-10 justify-self-start"
-                onClick={errorReport}
-              >
-                Download problem list
-              </Button>
-            ) : null}
-            {result.rows.length > 0 ? (
-              <div className="max-h-48 overflow-auto rounded-md border">
-                <table className="w-full min-w-[420px] text-xs">
-                  <tbody>
-                    {result.rows.slice(0, 50).map((r) => (
-                      <tr key={r.employee_code} className="border-b last:border-0">
-                        <td className="px-2 py-1.5 font-medium">{r.employee_code}</td>
-                        <td className="px-2 py-1.5">{r.full_name}</td>
-                        <td className="px-2 py-1.5">{r.designation}</td>
-                        <td className="px-2 py-1.5">{TYPE_TEXT[r.employment_type]}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : null}
-            {result.rows.length > 50 ? (
-              <p className="text-xs text-muted-foreground">
-                Showing the first 50 of {result.rows.length}.
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-11"
-            onClick={onClose}
-            disabled={busy}
-          >
-            {done ? "Close" : "Cancel"}
-          </Button>
-          {!done ? (
-            <Button
-              type="button"
-              className="h-11"
-              disabled={busy || !result || result.rows.length === 0}
-              onClick={() => void confirm()}
-            >
-              {busy ? "Adding…" : `Add ${result?.rows.length ?? 0} employees`}
-            </Button>
-          ) : null}
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

@@ -22,3 +22,9 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Import Site Office employees
+
+Open **Site Office → Employees → Import** and download the Excel template. Fill the **Employees** sheet and keep its header row. Employee ID and Name are required. Use text-format cells for IDs and mobile numbers with leading zeroes. Choose an employment type from the dropdown. The import also accepts common aliases with any capitalization and defaults a blank type to Daily Worker.
+
+Use the preview filters to find invalid records and select **Edit** to correct a row. Existing employees and any remaining invalid records are skipped. Team names match regardless of capitalization or repeated spaces. Leave Team blank or enter `Unassigned` to import a worker without a team. Review and confirm the list of missing teams before importing. Team creation and employee records use your existing site permissions. The import reports any failed batches, and already imported employee IDs are skipped on a retry.
