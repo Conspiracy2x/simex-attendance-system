@@ -47,11 +47,13 @@ async function createDecoder(): Promise<Decode> {
 export function QrScanner({
   active,
   onScan,
+  onStateChange,
   children,
 }: {
   /** When false the camera stays on but codes are ignored. */
   active: boolean;
   onScan: (text: string) => void;
+  onStateChange?: (state: "starting" | "ready" | "error") => void;
   /** Shown over the picture, for example why scanning is blocked. */
   children?: ReactNode;
 }) {
@@ -64,6 +66,10 @@ export function QrScanner({
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    onStateChange?.(error ? "error" : live ? "ready" : "starting");
+  }, [error, live, onStateChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -139,14 +145,14 @@ export function QrScanner({
       {live && !error && active ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-[14%] rounded-xl border-2 border-white/80"
+          className="pointer-events-none absolute inset-[14%] rounded-lg border-2 border-navy-foreground/80"
         />
       ) : null}
       {!error ? children : null}
       {error ? (
         <div
           role="alert"
-          className="absolute inset-0 grid place-content-center gap-3 bg-card p-5 text-center text-sm text-foreground"
+          className="relative grid gap-3 bg-card p-4 text-center text-sm text-foreground"
         >
           <p>{error}</p>
           <Button

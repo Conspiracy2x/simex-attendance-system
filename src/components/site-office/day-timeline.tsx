@@ -152,7 +152,7 @@ export function DayTimeline({
                               />
                             </a>
                           ) : (
-                            <p className="grid aspect-[4/3] place-content-center rounded-md border border-dashed p-2 text-center text-xs text-muted-foreground">
+                            <p className="grid min-h-20 place-content-center rounded-md border border-dashed p-2 text-center text-xs text-muted-foreground">
                               {p.removed
                                 ? "Removed under the photo retention policy"
                                 : "Not available right now"}

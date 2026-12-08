@@ -8,12 +8,13 @@
 - 12-hour AM/PM time everywhere; automatic attendance session with an exception option; clickable dashboard numbers; Daily attendance page with search, date, team and status filters; worker day timeline with photographs and recording manager; background sending of attendance; faster loading and search.
 
 - Mandatory location for every attendance method with continuous checking and no exception route; QR attendance with continuous scanning, printable QR cards (single and bulk); site map with search, my location, draggable and resizable boundaries, undo and redraw; tighter phone layouts.
+- Further phone layout improvements: readable navigation labels, bounded scrolling dialogs, larger close controls, camera warnings outside the picture, in-flow attendance actions and wrapping long labels.
+- Device-local provisional attendance: offline QR and photo captures are saved before the next capture starts; account-scoped pending jobs and photo blobs survive navigation/reloads and resume online. Expired location/photo evidence is refused, never refreshed or backdated. Sign-out warns about pending captures; old exception decisions remain available.
 
 ## Open
-- [ ] Try the Site Office with the real Developer account on a phone at a site (real GPS and camera); only checked so far with a stubbed backend and a test camera.
+- [ ] Verify GPS, camera, audible scan feedback and a real worker's confirmed scan on an on-site phone; verify signed-in address search on an authorized deployed origin. Requires the owner's real device/account, and no made-up workers may be inserted.
 - [ ] Photo retention: Developer-only Storage Management page, 90-day cleanup at 03:00 Bangladesh time, preview, history, retention holds. Needs Developer approval before destructive cleanup is switched on.
-- [ ] Attendance still being sent is lost if the manager leaves the Site Office or closes the tab before it finishes (a warning shows on closing); keep it across pages and restarts with the offline work.
-- [ ] Offline attendance (installable app, queued submissions, synchronisation, logout warning). Must carry location evidence and stay provisional until the server verifies it; today scanning and submitting pause while offline.
+- [ ] Fully offline reopening/installable app and accepting long-delayed offline attendance. Current device queue supports captures in an already-open, loaded app and reconnects safely; reopening needs internet for access checks and expired evidence requires recapture/correction. No delayed attendance timestamps are accepted or fabricated.
 - [ ] Notification centre and reminders (the dashboard "Needs attention" list covers pending decisions only).
 - [ ] Bengali interface.
 - [ ] Employee photograph, supporting evidence on corrections, company-wide (all sites) report, true PDF file export (print-to-PDF today).

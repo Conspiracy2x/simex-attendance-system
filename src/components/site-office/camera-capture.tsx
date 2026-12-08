@@ -107,7 +107,7 @@ export function CameraCapture({
         {error ? (
           <div
             role="alert"
-            className="absolute inset-0 grid place-content-center gap-3 bg-card p-5 text-center text-sm text-foreground"
+            className="relative grid gap-3 bg-card p-4 text-center text-sm text-foreground"
           >
             <p>{error}</p>
             <Button
@@ -124,7 +124,7 @@ export function CameraCapture({
       <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
         <Button
           type="button"
-          className="h-12 text-base"
+          className="h-auto min-h-12 whitespace-normal px-3 py-3 text-base"
           disabled={!live || busy || error !== null || photos.length >= max}
           onClick={() => void capture()}
         >

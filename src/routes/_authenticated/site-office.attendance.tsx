@@ -70,6 +70,7 @@ import {
   type Team,
 } from "@/lib/site-office";
 import { cn } from "@/lib/utils";
+import { enableScanSound } from "@/lib/scan-sound";
 
 export const Route = createFileRoute("/_authenticated/site-office/attendance")({
   head: () => ({
@@ -214,7 +215,10 @@ function AttendanceView({ site }: { site: Site }) {
   const start = () => {
     if (notOpen || !gate.ok) return;
     setSearch("");
-    if (mode === "qr") return setScanning(true);
+    if (mode === "qr") {
+      enableScanSound();
+      return setScanning(true);
+    }
     begin(
       mode === "team"
         ? active.filter((e) => e.team_id === teamId && canRecord(e)).map((e) => e.id)
@@ -240,10 +244,10 @@ function AttendanceView({ site }: { site: Site }) {
 
   const groupLabel =
     mode === "team" ? (activeTeams.find((t) => t.id === teamId)?.name ?? "Team") : MODE_TEXT[mode];
-  const submit = () => {
+  const submit = async () => {
     if (!gate.ok || !gate.reading)
       return void toast.error("Attendance cannot be recorded.", { description: gate.message });
-    queue.enqueue({
+    const saved = await queue.enqueue({
       id: clientRef,
       siteId: site.id,
       date: now.date,
@@ -256,9 +260,15 @@ function AttendanceView({ site }: { site: Site }) {
       longitude: gate.reading.longitude,
       accuracy: gate.reading.accuracy,
       gpsTakenAt: gate.reading.takenAt,
+      photoWindowMin: policy.photoWindowMin,
       photos,
     });
-    toast.message("Sending in the background. You can record the next group now.");
+    if (!saved) return;
+    toast.message(
+      online
+        ? "Sending in the background. You can record the next group now."
+        : "Saved on this device. Pending, not recorded until verified online.",
+    );
     startOver();
   };
 
@@ -347,11 +357,11 @@ function AttendanceView({ site }: { site: Site }) {
         ))}
       </ol>
       {step > 1 ? (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-4 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
           <Button type="button" variant="ghost" onClick={back} className="h-11 px-2">
             <ChevronLeft aria-hidden="true" /> Back
           </Button>
-          <p className="text-sm font-medium text-foreground">
+          <p className="min-w-0 break-words text-right text-sm font-medium text-foreground">
             {EVENT_LABELS[event]} · {groupLabel}
           </p>
         </div>
@@ -372,13 +382,15 @@ function AttendanceView({ site }: { site: Site }) {
       {step === 1 ? (
         <div className="grid gap-5">
           <section aria-live="polite" className="border-l-4 border-primary bg-brand-soft px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
-              <div>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+              <div className="min-w-0">
                 <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                   <Clock className="size-4" aria-hidden="true" />{" "}
                   {override ? "Exceptional recording" : "Current session"}
                 </p>
-                <p className="mt-1 text-xl font-semibold text-foreground">{EVENT_LABELS[event]}</p>
+                <p className="mt-1 break-words text-lg font-semibold text-foreground">
+                  {EVENT_LABELS[event]}
+                </p>
               </div>
               <p className="text-xs leading-5 text-muted-foreground">
                 Next: {session.next.label}
@@ -530,12 +542,15 @@ function AttendanceView({ site }: { site: Site }) {
               · {active.filter(canRecord).length} ready for {EVENT_LABELS[event].toLowerCase()}
             </p>
           )}
-          <div className="sticky bottom-20 z-10 border-t bg-background py-3 lg:bottom-0">
+          <div className="attendance-action">
             <Button
               type="button"
               className="h-12 w-full text-base"
               disabled={
-                notOpen || !gate.ok || (mode === "team" ? !teamId : !active.some(canRecord))
+                !queue.ready ||
+                notOpen ||
+                !gate.ok ||
+                (mode === "team" ? !teamId : !active.some(canRecord))
               }
               onClick={start}
             >
@@ -543,7 +558,7 @@ function AttendanceView({ site }: { site: Site }) {
                 ? "Location must be verified first"
                 : mode === "team"
                   ? teamId
-                    ? `Continue with ${groupLabel}`
+                    ? "Continue with selected team"
                     : "Choose a team to continue"
                   : mode === "custom"
                     ? "Choose workers"
@@ -571,8 +586,8 @@ function AttendanceView({ site }: { site: Site }) {
 
       {step === 2 ? (
         <div className="grid gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+            <h2 className="min-w-0 text-lg font-semibold">
               {mode === "individual" ? "Choose the worker" : "Confirm who is present"}
             </h2>
             <Pill tone="brand">{selected.size} selected</Pill>
@@ -660,7 +675,7 @@ function AttendanceView({ site }: { site: Site }) {
           {pool.length === 0 ? (
             <p className="text-sm text-muted-foreground">No workers match.</p>
           ) : null}
-          <div className="sticky bottom-20 z-10 border-t bg-background py-3 lg:bottom-0">
+          <div className="attendance-action">
             <Button
               type="button"
               className="h-12 w-full text-base shadow-md"
@@ -751,18 +766,20 @@ function AttendanceView({ site }: { site: Site }) {
           </ul>
           {!online ? (
             <p role="alert" className="text-sm font-medium text-destructive">
-              No internet connection. Attendance cannot be sent until you are back online; your
-              selection and photographs are kept on this screen.
+              Offline · this capture will be saved on this device as pending, not recorded.
+              Reconnect soon: expired location or photographs require a new capture.
             </p>
           ) : null}
           <Button
             type="button"
-            className="h-14 text-base"
-            disabled={!online || !gate.ok}
-            onClick={submit}
+            className="h-auto min-h-14 whitespace-normal px-3 py-3 text-base"
+            disabled={!queue.ready || !gate.ok}
+            onClick={() => void submit()}
           >
             <CheckCircle2 aria-hidden="true" />{" "}
-            {gate.ok ? `Submit attendance · ${selected.size}` : "Location must be verified first"}
+            {gate.ok
+              ? `${online ? "Submit attendance" : "Save pending capture"} · ${selected.size}`
+              : "Location must be verified first"}
           </Button>
           <p className="text-center text-xs text-muted-foreground">
             Photographs upload in the background, so you can start the next group straight away.
@@ -798,6 +815,8 @@ function SendingList({
             <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-3">
               {j.status === "sending" ? (
                 <Loader2 className="mt-0.5 size-5 animate-spin text-primary" aria-hidden="true" />
+              ) : j.status === "waiting" ? (
+                <Clock className="mt-0.5 size-5 text-warning" aria-hidden="true" />
               ) : j.status === "done" ? (
                 <CheckCircle2 className="mt-0.5 size-5 text-success" aria-hidden="true" />
               ) : (
@@ -815,17 +834,17 @@ function SendingList({
                     j.status === "failed" ? "text-destructive" : "text-muted-foreground",
                   )}
                 >
-                  {j.status === "sending"
-                    ? j.uploaded < j.photos.length
-                      ? `Uploading photographs… ${j.uploaded} of ${j.photos.length} sent`
-                      : "Recording attendance…"
-                    : j.status === "failed"
-                      ? `Not recorded. ${j.error ?? ""}`
-                      : `${j.result?.recorded ?? 0} recorded · ${
-                          j.result?.gps_verified
-                            ? "location verified"
-                            : "sent to an Admin for approval because the location was not verified"
-                        }`}
+                  {j.status === "waiting"
+                    ? "Saved on this device · pending, not recorded. Waiting for connection and verification."
+                    : j.status === "sending"
+                      ? j.uploaded < j.photos.length
+                        ? `Uploading photographs… ${j.uploaded} of ${j.photos.length} sent`
+                        : "Recording attendance…"
+                      : j.status === "failed"
+                        ? `Not recorded. ${j.error ?? ""}`
+                        : `${j.result?.recorded ?? 0} recorded · ${
+                            j.result?.gps_verified ? "location verified" : "location not verified"
+                          }`}
                 </p>
                 {j.result && j.result.skipped.length > 0 ? (
                   <div className="mt-1 text-xs leading-5 text-muted-foreground">
@@ -844,17 +863,17 @@ function SendingList({
             {j.status !== "sending" ? (
               <div className="flex flex-wrap gap-2">
                 {j.status === "failed" ? (
-                  <Button type="button" className="h-10" onClick={() => onRetry(j.id)}>
+                  <Button type="button" className="h-11" onClick={() => onRetry(j.id)}>
                     Retry
                   </Button>
                 ) : null}
                 <Button
                   type="button"
                   variant="outline"
-                  className="h-10"
+                  className="h-11"
                   onClick={() => onDismiss(j.id)}
                 >
-                  {j.status === "failed" ? "Discard" : "Dismiss"}
+                  {j.status === "done" ? "Dismiss" : "Discard"}
                 </Button>
               </div>
             ) : null}

@@ -21,12 +21,16 @@ export function PageTitle({
   return (
     <div className="mb-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
       <div className="min-w-0">
-        <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
+        <h1 className="break-words text-xl font-semibold text-foreground">{title}</h1>
         {description ? (
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">{description}</p>
+          <p className="mt-1 break-words text-sm leading-6 text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      {children ? <div className="flex flex-wrap gap-2">{children}</div> : null}
+      {children ? (
+        <div className="flex min-w-0 flex-wrap gap-2 [&>button]:min-h-11 [&>button]:whitespace-normal">
+          {children}
+        </div>
+      ) : null}
     </div>
   );
 }

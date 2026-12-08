@@ -19,14 +19,14 @@ export function AuthShell({
   return (
     <div className="grid min-h-dvh bg-background lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <main className="flex min-w-0 flex-col px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-6 sm:px-10">
-        <header className="flex items-center justify-between">
+        <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
           <Wordmark />
           <span className="text-xs font-medium text-muted-foreground">Attendance System</span>
         </header>
         <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
+          <h1 className="break-words text-2xl font-semibold text-foreground">{title}</h1>
           {description ? (
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">{description}</p>
+            <p className="mt-2 break-words text-sm leading-6 text-muted-foreground">{description}</p>
           ) : null}
           <div className="mt-7">{children}</div>
           {footer ? <div className="mt-6 text-sm text-muted-foreground">{footer}</div> : null}

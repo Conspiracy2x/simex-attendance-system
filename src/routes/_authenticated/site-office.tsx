@@ -20,7 +20,7 @@ import {
 import { useState } from "react";
 
 import { SiteOfficeProvider, useSiteOffice } from "@/components/site-office/context";
-import { SubmitQueueProvider } from "@/components/site-office/submit-queue";
+import { useSubmitQueue } from "@/components/site-office/submit-queue";
 import { Pill } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
 import {
@@ -66,6 +66,11 @@ const NAV = {
   settings: { to: "/site-office/settings", label: "Settings", icon: Settings },
 } as const satisfies Record<SiteOfficePage, { to: string; label: string; icon: typeof Menu }>;
 const MOBILE_PRIMARY: readonly SiteOfficePage[] = ["dashboard", "attendance", "employees", "teams"];
+const MOBILE_LABELS: Partial<Record<SiteOfficePage, string>> = {
+  dashboard: "Home",
+  attendance: "Record",
+  employees: "Workers",
+};
 
 function SiteOfficeLayout() {
   const { access } = Route.useRouteContext();
@@ -98,8 +103,9 @@ function SiteOfficeLayout() {
                 </Link>
               );
             })}
-            <button
+            <Button
               type="button"
+              variant="ghost"
               onClick={() => setCollapsed((c) => !c)}
               className="mt-2 flex h-11 items-center gap-3 rounded-md px-3 text-sm text-muted-foreground hover:bg-muted"
             >
@@ -111,14 +117,12 @@ function SiteOfficeLayout() {
               <span className={collapsed ? "sr-only" : ""}>
                 {collapsed ? "Expand menu" : "Collapse menu"}
               </span>
-            </button>
+            </Button>
           </nav>
         </aside>
-        <div className="min-w-0 pb-24 lg:pb-0">
+        <div className="min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0">
           <SiteBar />
-          <SubmitQueueProvider>
-            <Outlet />
-          </SubmitQueueProvider>
+          <Outlet />
         </div>
       </div>
       <nav
@@ -132,28 +136,33 @@ function SiteOfficeLayout() {
               key={p}
               to={item.to}
               activeOptions={{ exact: p === "dashboard" }}
+              aria-label={item.label}
               className="flex h-16 min-w-0 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground data-[status=active]:text-primary"
             >
               <item.icon className="size-5" aria-hidden="true" />
-              <span className="max-w-full truncate px-1">{item.label}</span>
+              <span className="max-w-full px-1">{MOBILE_LABELS[p] ?? item.label}</span>
             </Link>
           );
         })}
         <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
           <SheetTrigger asChild>
-            <button
+            <Button
               type="button"
-              className="flex h-16 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground"
+              variant="ghost"
+              className="flex h-16 min-w-0 flex-col items-center justify-center gap-1 rounded-none px-1 text-[11px] font-medium text-muted-foreground"
             >
               <Menu className="size-5" aria-hidden="true" />
               More
-            </button>
+            </Button>
           </SheetTrigger>
-          <SheetContent side="bottom" className="pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <SheetContent
+            side="bottom"
+            className="rounded-t-lg pb-[max(1rem,env(safe-area-inset-bottom))]"
+          >
             <SheetHeader>
               <SheetTitle>More</SheetTitle>
             </SheetHeader>
-            <div className="grid grid-cols-2 gap-2 px-4">
+            <div className="grid grid-cols-2 gap-2">
               {more.map((p) => {
                 const item = NAV[p];
                 return (
@@ -161,10 +170,10 @@ function SiteOfficeLayout() {
                     key={p}
                     to={item.to}
                     onClick={() => setMoreOpen(false)}
-                    className="flex h-14 items-center gap-3 rounded-md border px-3 text-sm font-medium text-foreground data-[status=active]:border-primary data-[status=active]:text-primary"
+                    className="flex min-h-14 min-w-0 items-center gap-2 rounded-md border px-2 py-2 text-sm font-medium text-foreground data-[status=active]:border-primary data-[status=active]:text-primary"
                   >
                     <item.icon className="size-5 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span className="min-w-0 break-words">{item.label}</span>
                   </Link>
                 );
               })}
@@ -178,12 +187,17 @@ function SiteOfficeLayout() {
 
 function SiteBar() {
   const { sites, site, setSiteId, online } = useSiteOffice();
+  const queue = useSubmitQueue();
+  const pending = queue.jobs.filter((j) => j.siteId === site?.id && j.status !== "done").length;
   const usable = sites.filter((s) => s.status !== "archived");
   return (
-    <div className="mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 print:hidden">
+    <div className="mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 print:hidden">
       {site ? (
         <Select value={site.id} onValueChange={setSiteId}>
-          <SelectTrigger aria-label="Site" className="h-11 w-full max-w-sm bg-card">
+          <SelectTrigger
+            aria-label="Site"
+            className="h-11 min-w-0 w-full max-w-sm bg-card [&>span]:truncate"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -210,6 +224,17 @@ function SiteBar() {
           <Link to="/modules">Modules</Link>
         </Button>
       </div>
+      {pending > 0 ? (
+        <Link
+          to="/site-office/attendance"
+          className="col-span-2 flex min-h-11 items-center gap-2 border-l-4 border-warning bg-warning/10 px-3 py-2 text-sm text-warning"
+        >
+          <Clock className="size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {pending} pending · {online ? "View captures" : "Saved on this device, not recorded"}
+          </span>
+        </Link>
+      ) : null}
     </div>
   );
 }
