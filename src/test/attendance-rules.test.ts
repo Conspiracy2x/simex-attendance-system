@@ -23,7 +23,7 @@ import {
   type Policy,
 } from "@/lib/attendance-rules";
 import { dayFacts, matchesFilter } from "@/lib/day-breakdown";
-import { validateImport } from "@/lib/employee-import";
+import { readImportDrafts, validateImport } from "@/lib/employee-import";
 import {
   GPS_FRESH_MS,
   checkBoundary,
@@ -269,10 +269,14 @@ describe("photographs and imports", () => {
       ["E3", "Selim", "boss", ""],
       ["E4", "Jamal", "", "Nowhere"],
     ];
-    const r = validateImport(table, new Set(["e9"]), [{ id: "t1", name: "Alpha" }]);
-    expect(r.rows.map((x) => x.employee_code)).toEqual(["E1"]);
-    expect(r.rows[0]?.team_id).toBe("t1");
-    expect(r.issues.map((x) => x.line)).toEqual([3, 4, 5, 6, 7]);
+    const r = validateImport(readImportDrafts(table), new Set(["e9"]), [
+      { id: "t1", name: "Alpha" },
+    ]);
+    expect(r.newEmployees.map((x) => x.employee?.employee_code)).toEqual(["E1", "E4"]);
+    expect(r.newEmployees[0]?.employee?.team_id).toBe("t1");
+    expect(r.entries.filter((x) => x.status === "invalid").map((x) => x.line)).toEqual([3, 4, 6]);
+    expect(r.existingCount).toBe(1);
+    expect([...r.missingTeams.values()]).toEqual(["Nowhere"]);
   });
 });
 

@@ -98,8 +98,16 @@ export const fetchEmployees = (siteId: string): Promise<Employee[]> =>
       .order("id")
       .range(a, b),
   );
-export const fetchTeams = async (siteId: string): Promise<Team[]> =>
-  unwrap(await supabase.from("teams").select("*").eq("site_id", siteId).order("name"));
+export const fetchTeams = (siteId: string): Promise<Team[]> =>
+  allRows((from, to) =>
+    supabase
+      .from("teams")
+      .select("*")
+      .eq("site_id", siteId)
+      .order("name")
+      .order("id")
+      .range(from, to),
+  );
 export const fetchStaff = async (): Promise<StaffMember[]> =>
   unwrap(await supabase.rpc("staff_directory"));
 export const fetchHolidays = async (): Promise<Holiday[]> =>
