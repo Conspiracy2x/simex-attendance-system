@@ -886,6 +886,7 @@ export type Database = {
         Args: { _days?: number; _email: string }
         Returns: string
       }
+      delete_site: { Args: { _site_id: string }; Returns: undefined }
       geo_distance_m: {
         Args: { lat1: number; lat2: number; lng1: number; lng2: number }
         Returns: number

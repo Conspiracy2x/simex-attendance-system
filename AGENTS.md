@@ -54,3 +54,4 @@ use the editor.
 - Worker QR images and printable cards come from `src/lib/qr-print.ts` and encode only `qr_token`. Why: codes must stay stable and hold no personal details.
 - Scan audio lives in `src/lib/scan-sound.ts` and is unlocked by the Start scanning or sound-toggle tap. Why: phones block audio started only by camera callbacks.
 - Phone dialogs and sheets share viewport-bounded scrolling and touch-sized close controls; attendance actions stay in document flow. Why: long labels, warnings and safe areas must not obscure controls or lists.
+- Site deletion uses `delete_site`; it refuses operational history, cleans unused setup and assignments, and audits the deletion. Why: deleting a site must never erase attendance or orphan manager assignments.

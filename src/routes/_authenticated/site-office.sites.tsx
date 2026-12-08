@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { LocateFixed, MapPin, Plus, RotateCcw, Search, Undo2 } from "lucide-react";
+import { LocateFixed, MapPin, Plus, RotateCcw, Search, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useSiteOffice } from "@/components/site-office/context";
+import { DeleteSiteDialog } from "@/components/site-office/delete-site-dialog";
 import { MAX_RADIUS, MIN_RADIUS, MapPicker } from "@/components/site-office/map-picker";
 import { Empty, Field, PageTitle, Pill, decisionTone } from "@/components/site-office/ui";
 import { useGps } from "@/components/site-office/use-gps";
@@ -62,7 +63,9 @@ const STATUS_TEXT: Record<string, string> = {
 
 function SitesPage() {
   const { sites, loading, failed, retry, isAdmin, setSiteId } = useSiteOffice();
+  const navigate = useNavigate();
   const [editing, setEditing] = useState<Site | "new" | null>(null);
+  const [deleting, setDeleting] = useState<Site | null>(null);
   if (loading) return <PanelLoading />;
   if (failed) return <PanelError onRetry={retry} />;
   return (
@@ -128,7 +131,10 @@ function SitesPage() {
                     type="button"
                     variant="outline"
                     className="h-10"
-                    onClick={() => setSiteId(s.id)}
+                    onClick={() => {
+                      setSiteId(s.id);
+                      void navigate({ to: "/site-office" });
+                    }}
                   >
                     Work on this site
                   </Button>
@@ -141,6 +147,16 @@ function SitesPage() {
                     onClick={() => setEditing(s)}
                   >
                     Edit
+                  </Button>
+                ) : null}
+                {isAdmin ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-10 text-destructive"
+                    onClick={() => setDeleting(s)}
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" /> Delete
                   </Button>
                 ) : null}
               </div>
@@ -164,6 +180,7 @@ function SitesPage() {
           onClose={() => setEditing(null)}
         />
       ) : null}
+      {deleting ? <DeleteSiteDialog site={deleting} onClose={() => setDeleting(null)} /> : null}
     </div>
   );
 }

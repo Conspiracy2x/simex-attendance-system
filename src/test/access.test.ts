@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { SIGNED_OUT, canOpenDeveloperPanel, destinationFor, visibleModules, type AccessState } from "@/lib/access";
+import {
+  SIGNED_OUT,
+  canAdministerSites,
+  canOpenDeveloperPanel,
+  destinationFor,
+  visibleModules,
+  type AccessState,
+} from "@/lib/access";
 
 const account = (over: Partial<AccessState>): AccessState => ({
   ...SIGNED_OUT,
@@ -11,6 +18,12 @@ const account = (over: Partial<AccessState>): AccessState => ({
 });
 
 describe("account access rules", () => {
+  it("allows site management only for active Developers and Admins", () => {
+    expect(canAdministerSites(account({ status: "active", role: "developer" }))).toBe(true);
+    expect(canAdministerSites(account({ status: "active", role: "admin" }))).toBe(true);
+    expect(canAdministerSites(account({ status: "active", role: "manager" }))).toBe(false);
+    expect(canAdministerSites(account({ status: "suspended", role: "admin" }))).toBe(false);
+  });
   it("sends signed-out visitors to sign-in", () => {
     expect(destinationFor(SIGNED_OUT)).toBe("/");
   });
@@ -45,7 +58,9 @@ describe("account access rules", () => {
   });
 
   it("shows Managers only the modules assigned to them", () => {
-    expect(visibleModules(account({ status: "active", role: "manager", modules: ["site_office"] }))).toEqual(["site_office"]);
+    expect(
+      visibleModules(account({ status: "active", role: "manager", modules: ["site_office"] })),
+    ).toEqual(["site_office"]);
     expect(visibleModules(account({ status: "active", role: "manager", modules: [] }))).toEqual([]);
   });
 

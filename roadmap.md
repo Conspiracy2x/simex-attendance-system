@@ -1,6 +1,7 @@
 # SIMEX implementation roadmap
 
 ## Done
+- “Work on this site” opens the chosen site's dashboard; confirmed deletion is available to Developers/Admins for unused sites only, with history and pending-capture safeguards.
 - Attendance usability: explicit method and team selection, clear step progress, one primary next action, compact session/location, editable review and labelled camera controls.
 - Foundation: secure entry, invitations, Developer approvals, roles, audit history.
 - Site Office: layout and navigation, dashboard, sites with map boundary, employees (with Excel/CSV import, QR identifier, transfers), teams, GPS-verified group attendance with live shared photographs, smart checkout, overtime decisions, corrections, leave and holidays, reports with CSV/Excel/print, per-site attendance rules with history.
