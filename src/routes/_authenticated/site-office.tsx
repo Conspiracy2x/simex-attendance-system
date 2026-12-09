@@ -2,6 +2,7 @@ import { createFileRoute, Link, Outlet, redirect } from "@tanstack/react-router"
 import {
   BarChart3,
   CalendarDays,
+  Banknote,
   ClipboardCheck,
   Clock,
   FilePenLine,
@@ -32,6 +33,7 @@ import {
 } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { siteOfficePages, type SiteOfficePage } from "@/lib/access";
+import { usePayrollAccess } from "@/lib/payroll/api";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/site-office")({
@@ -63,10 +65,14 @@ const NAV = {
   corrections: { to: "/site-office/corrections", label: "Corrections", icon: FilePenLine },
   leave: { to: "/site-office/leave", label: "Leave & Holidays", icon: CalendarDays },
   reports: { to: "/site-office/reports", label: "Reports", icon: BarChart3 },
+  salary: { to: "/site-office/salary", label: "Salary & Payroll", icon: Banknote },
   settings: { to: "/site-office/settings", label: "Settings", icon: Settings },
-} as const satisfies Record<SiteOfficePage, { to: string; label: string; icon: typeof Menu }>;
+} as const satisfies Record<
+  SiteOfficePage | "salary",
+  { to: string; label: string; icon: typeof Menu }
+>;
 const MOBILE_PRIMARY: readonly SiteOfficePage[] = ["dashboard", "attendance", "employees", "teams"];
-const MOBILE_LABELS: Partial<Record<SiteOfficePage, string>> = {
+const MOBILE_LABELS: Partial<Record<SiteOfficePage | "salary", string>> = {
   dashboard: "Home",
   attendance: "Record",
   employees: "Workers",
@@ -74,12 +80,23 @@ const MOBILE_LABELS: Partial<Record<SiteOfficePage, string>> = {
 
 function SiteOfficeLayout() {
   const { access } = Route.useRouteContext();
-  const pages = siteOfficePages(access);
-  const [collapsed, setCollapsed] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const more = pages.filter((p) => !MOBILE_PRIMARY.includes(p));
   return (
     <SiteOfficeProvider access={access}>
+      <SiteOfficeNavigation />
+    </SiteOfficeProvider>
+  );
+}
+
+function SiteOfficeNavigation() {
+  const { access } = useSiteOffice();
+  const payroll = usePayrollAccess();
+  const pages: (SiteOfficePage | "salary")[] = [...siteOfficePages(access)];
+  if (!payroll.isError && payroll.data?.capabilities.includes("view")) pages.push("salary");
+  const [collapsed, setCollapsed] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const more = pages.filter((p) => p === "salary" || !MOBILE_PRIMARY.includes(p));
+  return (
+    <>
       <div className="lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:gap-6">
         <aside
           className={cn(
@@ -94,6 +111,7 @@ function SiteOfficeLayout() {
                 <Link
                   key={p}
                   to={item.to}
+                  search={{}}
                   activeOptions={{ exact: p === "dashboard" }}
                   title={item.label}
                   className="flex h-11 items-center gap-3 rounded-md px-3 text-sm font-medium text-muted-foreground hover:bg-muted data-[status=active]:bg-brand-soft data-[status=active]:text-primary"
@@ -135,6 +153,7 @@ function SiteOfficeLayout() {
             <Link
               key={p}
               to={item.to}
+              search={{}}
               activeOptions={{ exact: p === "dashboard" }}
               aria-label={item.label}
               className="flex h-16 min-w-0 flex-col items-center justify-center gap-1 text-[11px] font-medium text-muted-foreground data-[status=active]:text-primary"
@@ -169,6 +188,7 @@ function SiteOfficeLayout() {
                   <Link
                     key={p}
                     to={item.to}
+                    search={{}}
                     onClick={() => setMoreOpen(false)}
                     className="flex min-h-14 min-w-0 items-center gap-2 rounded-md border px-2 py-2 text-sm font-medium text-foreground data-[status=active]:border-primary data-[status=active]:text-primary"
                   >
@@ -181,7 +201,7 @@ function SiteOfficeLayout() {
           </SheetContent>
         </Sheet>
       </nav>
-    </SiteOfficeProvider>
+    </>
   );
 }
 

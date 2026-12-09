@@ -1,0 +1,546 @@
+// @vitest-environment node
+import { readFileSync, readdirSync } from "node:fs";
+
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { evaluatePayroll, type PayrollEvidence } from "@/lib/payroll/evaluate";
+
+const db = new PGlite();
+const developer = "00000000-0000-4000-8000-000000000001";
+const manager = "00000000-0000-4000-8000-000000000002";
+const admin = "00000000-0000-4000-8000-000000000003";
+const site = "00000000-0000-4000-8000-000000000010";
+const otherSite = "00000000-0000-4000-8000-000000000020";
+const worker = "00000000-0000-4000-8000-000000000100";
+const importedWorker = "00000000-0000-4000-8000-000000000110";
+const month = "2020-11-01";
+const date = "2020-11-30";
+
+async function query<T>(sql: string, params: unknown[] = []) {
+  return (await db.query<{ value: T }>(sql, params)).rows[0]?.value as T;
+}
+
+async function role(user: string, name = "authenticated") {
+  await db.exec(`reset role; set role ${name}`);
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [user]);
+}
+
+function request<T>(operation: string, payload: unknown = {}, targetSite = site) {
+  return query<T>("select public.payroll_request($1,$2,$3) as value", [
+    targetSite,
+    operation,
+    JSON.stringify(payload),
+  ]);
+}
+
+async function store(
+  approve: boolean,
+  expected: number | null = null,
+  inputs?: { evidence: PayrollEvidence; fingerprint: string },
+  selection = { worker, site, month },
+) {
+  await role(developer);
+  const source =
+    inputs ??
+    (await request<{ evidence: PayrollEvidence; fingerprint: string }>(
+      "inputs",
+      {
+        employeeId: selection.worker,
+        month: selection.month,
+        approve,
+      },
+      selection.site,
+    ));
+  const calculation = evaluatePayroll(source.evidence);
+  const result = JSON.stringify(calculation, (_name, value: unknown) =>
+    typeof value === "bigint" ? value.toString() : value,
+  );
+  await role("", "service_role");
+  const stored = await query<{ id: string; revision: number }>(
+    "select public.payroll_store($1,$2,$3,$4,$5,$6,$7,$8) as value",
+    [
+      selection.site,
+      selection.worker,
+      selection.month,
+      source.fingerprint,
+      result,
+      approve,
+      expected,
+      developer,
+    ],
+  );
+  return { ...stored, calculation };
+}
+
+beforeAll(async () => {
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role;
+    create schema auth;
+    create function auth.uid() returns uuid language sql stable as $$
+      select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+    create table auth.users (
+      id uuid primary key,email text,email_confirmed_at timestamptz,
+      raw_user_meta_data jsonb default '{}',raw_app_meta_data jsonb default '{}'
+    );
+    grant usage on schema auth to anon,authenticated,service_role;
+    create schema storage;
+    create table storage.objects (
+      id uuid primary key default gen_random_uuid(),bucket_id text,name text,owner_id text,
+      created_at timestamptz default now(),metadata jsonb default '{}'
+    );
+    alter table storage.objects enable row level security;
+  `);
+  for (const directory of ["drizzle/migrations", "supabase/migrations"]) {
+    for (const file of readdirSync(directory)
+      .filter((file) => file.endsWith(".sql"))
+      .sort()) {
+      await db.exec(readFileSync(`${directory}/${file}`, "utf8"));
+    }
+  }
+
+  await db.exec(`
+    alter table auth.users disable trigger simex_user_created;
+    insert into auth.users(id,email,email_confirmed_at)
+    values ('${developer}','developer@example.test',now()),('${manager}','manager@example.test',now()),('${admin}','admin@example.test',now());
+    alter table auth.users enable trigger simex_user_created;
+    insert into public.account_access(user_id,status,modules,site_ids)
+    values ('${developer}','active','{site_office}','{}'),('${manager}','active','{site_office}','{${site}}'),('${admin}','active','{site_office}','{}');
+    insert into public.user_roles(user_id,role) values ('${developer}','developer'),('${manager}','manager'),('${admin}','admin');
+    insert into public.sites(id,name,code,working_days)
+    values ('${site}','Payroll test site','PAY','{0,1,2,3,4,5,6}'),('${otherSite}','Other project','OTHER','{0,1,2,3,4,5,6}');
+    insert into public.employees(id,employee_code,full_name,site_id,joining_date)
+    values ('${worker}','T-1','Synthetic Employee','${site}','${date}'),('${importedWorker}','T-2','Synthetic Import','${site}','${date}');
+    with batch as (
+      insert into public.attendance_batches(client_ref,site_id,mode,event,work_date,submitted_by,latitude,longitude,gps_verified)
+      select gen_random_uuid(),'${site}','qr',event,'${date}','${developer}',0,0,true
+      from unnest(array['morning_in','morning_out','afternoon_in','final_out']) event
+      returning id,event
+    )
+    insert into public.attendance_records(batch_id,employee_id,site_id,work_date,event,recorded_at,recorded_by)
+      select id,'${worker}','${site}','${date}',event,
+        ('${date} '|| case event when 'morning_in' then '07:00' when 'morning_out' then '12:00'
+          when 'afternoon_in' then '14:00' else '17:50' end || '+06')::timestamptz,'${developer}' from batch;
+    select set_config('request.jwt.claim.sub','${developer}',false);
+    insert into public.attendance_corrections(id,employee_id,site_id,work_date,event,proposed_time,reason,requested_by)
+      values ('00000000-0000-4000-8000-000000000901','${worker}','${site}','${date}','final_out','${date} 18:00+06',
+        'Synthetic verified checkout correction','${developer}');
+    update public.attendance_corrections set status='approved' where id='00000000-0000-4000-8000-000000000901';
+    insert into public.overtime_approvals(employee_id,site_id,work_date,minutes,status,decided_by)
+      values ('${worker}','${site}','${date}',20,'approved','${developer}');
+  `);
+}, 30_000);
+afterAll(async () => {
+  await db.close();
+});
+
+describe.sequential("isolated payroll database lifecycle", () => {
+  it("denies anonymous, raw table access, forged server writes, and ungranted Admin access", async () => {
+    await role("", "anon");
+    await expect(request("list", { month })).rejects.toThrow(/permission denied/);
+    await role(admin);
+    await expect(request("list", { month })).rejects.toThrow(/Payroll access denied/);
+    await expect(db.query("select * from payroll_private.structures")).rejects.toThrow(
+      /permission denied/,
+    );
+    await expect(
+      db.query("select public.payroll_store(null,null,null,null,null,false,null,null)"),
+    ).rejects.toThrow(/permission denied/);
+    await role(developer);
+    await request("grant", { userId: manager, capability: "view", enabled: true });
+    await role(manager);
+    expect((await request<{ workers: unknown[] }>("list", { month })).workers).toHaveLength(2);
+    await expect(request("list", { month }, otherSite)).rejects.toThrow(/Payroll access denied/);
+    await expect(request("adjustment", { employeeId: worker, month })).rejects.toThrow(
+      /Payroll access denied/,
+    );
+  });
+
+  it("imports salary structures and historical evidence atomically and prevents duplicate liabilities", async () => {
+    await role(developer);
+    await request("import", {
+      mode: "structures",
+      fingerprint: "a".repeat(64),
+      reviewed: true,
+      rows: [
+        {
+          employeeId: worker,
+          code: "T-1",
+          effectiveFrom: month,
+          category: "worker",
+          method: "hourly",
+          monthlyBasic: "2400000",
+          monthlyMinutes: 14400,
+          salaryDays: 30,
+          standardDailyMinutes: 480,
+          allowances: [{ id: "Site", basis: "daily", amount: "5000" }],
+        },
+      ],
+    });
+    const history = {
+      mode: "historical",
+      fingerprint: "b".repeat(64),
+      reviewed: true,
+      month,
+      rows: [
+        {
+          employeeId: importedWorker,
+          code: "",
+          matchConfirmed: true,
+          gross: "200000",
+          net: "180000",
+          sourceLine: 7,
+        },
+      ],
+    };
+    await request("import", history);
+    await expect(request("import", { ...history, fingerprint: "c".repeat(64) })).rejects.toThrow(
+      /duplicate key/,
+    );
+    const recorded = await request<{ liabilities: { status: string }[] }>("employee", {
+      employeeId: importedWorker,
+      month,
+    });
+    expect(recorded.liabilities[0]?.status).toBe("historical");
+  });
+
+  it("calculates attendance-based earnings, posts advances once and locks approval", async () => {
+    await role(developer);
+    const policy = await request<{ id: string }>("policy", {
+      effectiveFrom: month,
+      payLeave: true,
+      payHolidays: true,
+      payAdditional: true,
+      overtimeBasis: "attendance_policy",
+      approvalRequired: true,
+      bps: 20000,
+    });
+    const advance = "00000000-0000-4000-8000-000000000201";
+    await request("advance", {
+      employeeId: worker,
+      id: advance,
+      issuedOn: month,
+      amount: "5000",
+      reason: "Advance",
+    });
+    await request("repayment", {
+      employeeId: worker,
+      id: "00000000-0000-4000-8000-000000000202",
+      advanceId: advance,
+      month,
+      amount: "2500",
+    });
+    await request("adjustment", {
+      employeeId: worker,
+      id: "00000000-0000-4000-8000-000000000203",
+      month,
+      amount: "1000",
+      kind: "allowance",
+      reason: "Site travel",
+    });
+    const draft = await store(false);
+    expect(draft.calculation.issues).toContain("Payroll policy requires management confirmation.");
+    await expect(store(true, draft.revision)).rejects.toThrow(/Resolve payroll issues/);
+    await role(developer);
+    await request("policy", { id: policy.id });
+    await expect(store(true, draft.revision)).rejects.toThrow(/Recalculate/);
+    const current = await store(false);
+    expect(current.calculation.issues).toEqual([]);
+    expect(current.calculation).toMatchObject({
+      regular: 86667n,
+      overtime: 6667n,
+      allowances: 6000n,
+      deductions: 2500n,
+      net: 96834n,
+    });
+    await role(developer);
+    await request("allocate", {
+      employeeId: worker,
+      month,
+      method: "percentage",
+      rows: [
+        { projectId: site, weight: "5000" },
+        { projectId: otherSite, weight: "5000" },
+      ],
+    });
+    const allocated = await store(false);
+    expect(allocated.calculation.allocations).toHaveLength(2);
+    await store(true, allocated.revision);
+    await expect(store(false)).rejects.toThrow(/locked/);
+    await role(developer);
+    const detail = await request<{
+      advances: { balance: string; repayments: { posted_at: string }[] }[];
+      liabilities: { status: string }[];
+    }>("employee", { employeeId: worker, month });
+    expect(detail.liabilities[0]?.status).toBe("approved");
+    expect(detail.advances[0]?.balance).toBe("2500");
+    expect(detail.advances[0]?.repayments[0]?.posted_at).toBeTruthy();
+    expect(await request("overview", { month })).toMatchObject({
+      payable: "96834",
+      paid: "0",
+      projectExpense: "49667",
+    });
+    expect(await request("overview", { month }, otherSite)).toMatchObject({
+      payable: "0",
+      projectExpense: "49667",
+    });
+    expect(await request("report", { month, employeeId: worker })).toHaveLength(1);
+    expect(await request("export", { month })).toHaveLength(2);
+  });
+
+  it("consolidates a transfer month without leaking the liability to a single-site grant", async () => {
+    const transferred = "00000000-0000-4000-8000-000000000215";
+    await db.exec(`reset role;
+      insert into public.employees(id,employee_code,full_name,site_id,joining_date)
+        values ('${transferred}','TRANSFER-1','Synthetic Transfer','${otherSite}','2020-11-29');
+      insert into public.employee_transfers(employee_id,from_site_id,to_site_id,moved_at)
+        values ('${transferred}','${site}','${otherSite}','2020-11-30 00:00+06');
+      with batch as (
+        insert into public.attendance_batches(client_ref,site_id,mode,event,work_date,submitted_by,latitude,longitude,gps_verified)
+        select gen_random_uuid(),site_id,'qr',event,work_date,'${developer}',0,0,true
+        from (values ('${site}'::uuid,date '2020-11-29'),('${otherSite}'::uuid,date '2020-11-30')) work(site_id,work_date)
+          cross join unnest(array['morning_in','morning_out','afternoon_in','final_out']) event
+        returning id,event,site_id,work_date
+      )
+      insert into public.attendance_records(batch_id,employee_id,site_id,work_date,event,recorded_at,recorded_by)
+      select id,'${transferred}',site_id,work_date,event,
+        (work_date::text||' '||case event when 'morning_in' then '07:00' when 'morning_out' then '12:00'
+          when 'afternoon_in' then '14:00' else '17:00' end||'+06')::timestamptz,'${developer}' from batch;`);
+    await role(developer);
+    // Keep the local revision effective at the destination and the prior revision in place at source.
+    await db.exec(`reset role;
+      insert into payroll_private.structures(employee_id,site_id,effective_from,category,method,monthly_basic,
+        monthly_minutes,salary_days,daily_minutes,actor)
+      values ('${transferred}','${site}','2020-11-01','worker','monthly',300000,14400,30,480,'${developer}');`);
+    await role(developer);
+    await request(
+      "structure",
+      {
+        employeeId: transferred,
+        effectiveFrom: month,
+        category: "worker",
+        method: "monthly",
+        monthlyBasic: "600000",
+        monthlyMinutes: 14400,
+        salaryDays: 30,
+        standardDailyMinutes: 480,
+      },
+      otherSite,
+    );
+    const policy = await request<{ id: string }>(
+      "policy",
+      {
+        effectiveFrom: month,
+        payLeave: true,
+        payHolidays: true,
+        payAdditional: true,
+        overtimeBasis: "attendance_policy",
+        approvalRequired: true,
+        bps: 20000,
+      },
+      otherSite,
+    );
+    const selection = { worker: transferred, site: otherSite, month };
+    const unconfirmed = await store(false, null, undefined, selection);
+    expect(unconfirmed.calculation.issues).toContain(
+      "Payroll policy requires management confirmation.",
+    );
+    await role(developer);
+    await request("policy", { id: policy.id }, otherSite);
+    await db.exec(`reset role;
+      select set_config('request.jwt.claim.sub','${developer}',false);
+      insert into public.attendance_corrections(id,employee_id,site_id,work_date,event,proposed_time,reason,requested_by)
+        values ('00000000-0000-4000-8000-000000000902','${transferred}','${otherSite}','2020-11-29','final_out',
+          '2020-11-29 17:00+06','Synthetic conflicting checkout','${developer}');
+      update public.attendance_corrections set status='approved' where id='00000000-0000-4000-8000-000000000902';`);
+    const conflict = await store(false, null, undefined, selection);
+    expect(conflict.calculation.issues).toContain(
+      "2020-11-29: split-site attendance needs review before approval.",
+    );
+    await expect(store(true, conflict.revision, undefined, selection)).rejects.toThrow(
+      /Resolve payroll issues/,
+    );
+    await db.exec(
+      "reset role; delete from public.attendance_corrections where id='00000000-0000-4000-8000-000000000902'",
+    );
+    const draft = await store(false, null, undefined, selection);
+    expect(draft.calculation.issues).toEqual([]);
+    expect(draft.calculation.net).toBe(30000n);
+    expect(draft.calculation.allocations).toEqual([
+      { projectId: site, amount: 10000n },
+      { projectId: otherSite, amount: 20000n },
+    ]);
+    const replay = await store(false, null, undefined, { ...selection, site });
+    expect([replay.id, replay.revision]).toEqual([draft.id, draft.revision]);
+    await store(true, draft.revision, undefined, selection);
+    await role(manager);
+    const hidden = await request<{ liabilities: unknown[] }>("employee", {
+      employeeId: transferred,
+      month,
+    });
+    expect(hidden.liabilities).toEqual([]);
+    await role(developer);
+    const access = await request<{ liabilities: { id: string; site_id: string }[] }>(
+      "employee",
+      { employeeId: transferred, month },
+      otherSite,
+    );
+    expect(access.liabilities[0]).toMatchObject({ id: draft.id, site_id: site });
+  });
+
+  it("preserves the previous approval when an authorized amendment is posted", async () => {
+    const liability = "00000000-0000-4000-8000-000000000701";
+    await db.exec(`reset role;
+      insert into payroll_private.periods(site_id,month,actor) values ('${site}','2020-12-01','${developer}');
+      insert into payroll_private.liabilities(id,employee_id,site_id,month,status,input_hash,calculation,net,actor)
+        values ('${liability}','${importedWorker}','${site}','2020-12-01','approved','fixture',
+         '{"net":"12000","gross":"12000","allowances":"0","deductions":"0"}',12000,'${developer}');
+      insert into payroll_private.snapshots(liability_id,revision,evidence,calculation,approved_by)
+        select id,revision,'{}',calculation,'${developer}' from payroll_private.liabilities where id='${liability}';`);
+    await role(developer);
+    await request("amend", {
+      liabilityId: liability,
+      revision: 1,
+      id: "00000000-0000-4000-8000-000000000702",
+      kind: "deduction",
+      amount: "1000",
+      reason: "Authorized synthetic amendment",
+    });
+    await db.exec("reset role");
+    const revisions = await query<string[]>(
+      "select array_agg(calculation->>'net' order by revision) as value from payroll_private.snapshots where liability_id=$1",
+      [liability],
+    );
+    expect(revisions).toEqual(["12000", "11000"]);
+  });
+
+  it("handles partial payment, retries, balance checks, reversal and revocation", async () => {
+    await role(developer);
+    const detail = await request<{ liabilities: { id: string }[] }>("employee", {
+      employeeId: worker,
+      month,
+    });
+    const liabilityId = detail.liabilities[0]!.id;
+    const payment = "00000000-0000-4000-8000-000000000301";
+    const payload = {
+      liabilityId,
+      id: payment,
+      amount: "40000",
+      paidOn: date,
+      method: "cash",
+      reference: "receipt-1",
+    };
+    await request("payment", payload);
+    expect(await request("payment", payload)).toMatchObject({ duplicate: true });
+    await expect(
+      request("payment", {
+        ...payload,
+        id: "00000000-0000-4000-8000-000000000302",
+        amount: "70000",
+      }),
+    ).rejects.toThrow(/outstanding balance/);
+    await request("reverse_payment", {
+      liabilityId,
+      id: "00000000-0000-4000-8000-000000000303",
+      paymentId: payment,
+      notes: "Corrected payment record",
+    });
+    const after = await request<{ liabilities: { paid: string; status: string }[] }>("employee", {
+      employeeId: worker,
+      month,
+    });
+    expect(after.liabilities[0]).toMatchObject({ paid: "0", status: "approved" });
+    await request("payment", {
+      ...payload,
+      id: "00000000-0000-4000-8000-000000000304",
+      amount: "96834",
+      reference: "paid-in-full",
+    });
+    expect(await request("overview", { month })).toMatchObject({
+      paid: "96834",
+      outstanding: "30000",
+    });
+
+    await request("grant", { userId: manager, capability: "view", enabled: false });
+    await role(manager);
+    await expect(request("employee", { employeeId: worker, month })).rejects.toThrow(
+      /Payroll access denied/,
+    );
+  });
+
+  it("amends a weighted allocation without overwriting approval snapshots or payments", async () => {
+    await role(developer);
+    const current = (
+      await request<{ liabilities: { id: string; revision: number }[] }>("employee", {
+        employeeId: worker,
+        month,
+      })
+    ).liabilities[0]!;
+    const previousProjects = await request<{ amount: string }[]>("report", {
+      month,
+      kind: "projects",
+      employeeId: worker,
+    });
+    expect(previousProjects[0]?.amount).toBe("49667");
+    await request("amend", {
+      liabilityId: current.id,
+      revision: current.revision,
+      id: "00000000-0000-4000-8000-000000000305",
+      kind: "allowance",
+      amount: "1",
+      reason: "Synthetic rounding amendment",
+    });
+    const latest = (
+      await request<{
+        liabilities: {
+          net: string;
+          paid: string;
+          revision: number;
+          calculation: { allocations: { amount: string }[] };
+        }[];
+      }>("employee", { employeeId: worker, month })
+    ).liabilities[0]!;
+    expect(latest).toMatchObject({ net: "96835", paid: "96834", revision: current.revision + 1 });
+    expect(latest.calculation.allocations.map((item) => item.amount)).toEqual(["49668", "49667"]);
+    await db.exec("reset role");
+    expect(
+      await query<string[]>(
+        "select array_agg(calculation->>'net' order by revision) as value from payroll_private.snapshots where liability_id=$1",
+        [current.id],
+      ),
+    ).toEqual(["96834", "96835"]);
+    await role(developer);
+    for (const kind of [
+      "hours",
+      "overtime",
+      "advances",
+      "allowances",
+      "deductions",
+      "payments",
+      "projects",
+      "history",
+    ]) {
+      expect(
+        (await request<unknown[]>("export", { month, kind, employeeId: worker })).length,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("pages through every eligible employee in the selected bulk filters", async () => {
+    await db.exec(`reset role;
+      insert into public.employees(employee_code,full_name,site_id,joining_date)
+        select 'BULK-'||n,'Synthetic Bulk '||n,'${site}','2020-11-25' from generate_series(1,175) n;
+      insert into public.employees(employee_code,full_name,site_id,joining_date)
+        values ('BULK-OTHER','Synthetic Bulk other site','${otherSite}','2020-11-25');`);
+    await role(developer);
+    const first = await request<{ id: string }[]>("bulk_roster", { month, search: "BULK-" });
+    const last = await request<{ id: string }[]>("bulk_roster", {
+      month,
+      search: "BULK-",
+      after: first[99]?.id,
+    });
+    expect(first).toHaveLength(100);
+    expect(last).toHaveLength(75);
+    expect(new Set([...first, ...last].map((item) => item.id)).size).toBe(175);
+  });
+});
