@@ -10,13 +10,10 @@
 
 ## What Lovable manages
 
-Rules outside this block are the project's own. Change the pieces below in
-Lovable, not by hand. With the [Lovable MCP](https://mcp.lovable.dev)
-connected, `send_message` asks Lovable to do it; otherwise ask the user to
-use the editor.
+These notes preserve compatibility with the existing Lovable integration.
+Codex is the primary frontend and backend tool under the owner-authorized workflow below.
 
-- **Database.** Do not add or edit `supabase/migrations/` or `drizzle/`.
-  Ask Lovable to change the schema.
+- **Database.** The owner authorized Codex to prepare and maintain database migrations directly on December 9, 2026. This supersedes the previous Lovable-managed migration restriction. Use the version-controlled Supabase workflow below.
 - **Generated files.** Do not edit a file whose header says it is automatically
   generated.
 - **AI gateway.** Keep model calls on Lovable's gateway, and keep
@@ -67,7 +64,7 @@ use the editor.
 
 - The app uses React, TypeScript, TanStack Start and Router for file-based routes, TanStack Query for remote data, Tailwind and Radix UI for presentation, and Vite with the Lovable preset and Nitro for the build. Preserve the preset and generated route tree. Head Office and Factory are future modules. Site Office is the active module.
 - Supabase supplies authentication, PostgreSQL, RPCs, and Storage. Review `drizzle/migrations/`, its journal and schema, `supabase/config.toml`, and `src/integrations/supabase/` before proposing backend changes. Preserve the existing backend, Auth settings, bucket, grant boundaries, RLS, and production data.
-- Keep schema changes in a version-controlled migration through the project's existing Lovable-managed workflow. Coordinate generated types and schema metadata with the migration. Review existing SQL and constraints for overlap. Test changes against an isolated environment and get explicit authorization before applying anything to production. Never reset or replace the production database or delete existing records. Keep credentials, employee data, and production evidence out of Git.
+- Codex maintains additive SQL migrations in `supabase/migrations/`. Preserve the existing applied Drizzle history and never replay it against the established project. Coordinate generated types and schema metadata with migrations and reconcile the deployed migration ledger before deployment. Review existing SQL and constraints for overlap. Test changes against an isolated environment and get explicit authorization before applying anything to production. Never reset or replace the production database or delete existing records. Keep credentials, employee data, and production evidence out of Git.
 - For a reproducible install, use `bun install --frozen-lockfile` against `bun.lock`. Run `npm run build`, `npm run lint`, `npm exec -- tsc --noEmit`, and `npm test`. Report baseline failures separately. Use synthetic fixtures and a mocked or isolated backend for browser testing.
 - Design for phones first and verify tablet and desktop widths. Use existing SIMEX tokens, touch-sized controls, simple navigation, and bounded scrolling for overlays. Check waiting, error, reconnect, and empty states on unstable connections.
 
@@ -79,3 +76,13 @@ use the editor.
 - Require a valid, sufficiently accurate and recent location inside the active site's boundary for team, custom-group, individual and QR attendance, including provisional offline captures. Block recording when GPS is unavailable, invalid or outside the boundary. Preserve capture evidence and server-issued confirmation times on sync.
 - Use team-first photographic attendance for large crews. A shared group photo belongs to the batch, with a separate attendance record per worker. Compress photos on-device before upload. Any authorized retention workflow must delete only eligible photo objects while preserving attendance records, worked hours, overtime, audit history, and photo metadata. Keep retention configurable and preserve holds.
 - Employee imports are scoped to the selected site. Normalize employment type aliases to `permanent`, `contract`, `daily`, or `temporary`. Match team names by case and whitespace normalization. Require explicit confirmation before creating missing teams through the existing site-scoped permissions. Use the stable spelling and existing unique key for concurrent imports. Blank or Unassigned team values save a null team ID. Keep preview edits local until confirmation, preserve existing records, and report partial results.
+
+## Site Office payroll
+
+- Keep salary access action- and site-specific. Only active Developers have implicit payroll access. Enable salary routes, employee profile tabs, exports and writes only after backend authorization is in place.
+- Follow [payroll backend requirements](docs/payroll-backend.md) for database interfaces and staging verification. Keep the reference workbook and employee salary data outside Git. Use blank templates and synthetic fixtures in the repository.
+- Keep money in integer poisha and durations in minutes. Use the payroll calculation helpers and existing attendance rules. Preserve effective-dated salary and policy revisions, approved snapshots, and one liability per employee and month across sites.
+
+- Bulk payroll uses the full filtered server roster with a stable UUID cursor and bounded batches. Replaying identical inputs returns the same draft revision.
+- Resolve payroll days across sites using verified attendance and effective transfer history. Require the action capability at every contributing site; hold same-day multi-site evidence or unconfirmed policies for review. Keep one employee-month liability and report project expenses independently.
+- Preserve approved snapshots and payment history when amending a liability. Recompute allocations from approved weights or post the added expense to an authorized project. Apply report and export permissions independently.

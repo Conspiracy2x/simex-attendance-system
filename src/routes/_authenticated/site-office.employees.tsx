@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { EmployeeImportDialog } from "@/components/site-office/employee-import-dialog";
+import { PayrollProfile } from "@/components/site-office/payroll-profile";
 import { useSiteOffice } from "@/components/site-office/context";
 import { Empty, Field, PageTitle, Pill, WithSite, inputClass } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ import {
   formatDuration,
 } from "@/lib/attendance-rules";
 import { EMPLOYMENT_TYPES } from "@/lib/employee-import";
+import { usePayrollAccess } from "@/lib/payroll/api";
 import { printQrCards, qrPng } from "@/lib/qr-print";
 import {
   fetchCalendar,
@@ -444,6 +446,9 @@ function ProfileDialog({
   onClose: () => void;
 }) {
   const { now, sites } = useSiteOffice();
+  const payroll = usePayrollAccess();
+  const [salaryTab, setSalaryTab] = useState(false);
+  const canViewSalary = !payroll.isError && payroll.data?.capabilities.includes("view");
   const from = new Date(Date.parse(`${now.date}T00:00:00Z`) - 29 * 86400000)
     .toISOString()
     .slice(0, 10);
@@ -483,141 +488,169 @@ function ProfileDialog({
             {employee.employee_code} · {site.name} · {teamName ?? "No team"}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-            {(
-              [
-                ["Designation", employee.designation],
-                ["Department", employee.department],
-                [
-                  "Employment type",
-                  TYPE_TEXT[employee.employment_type] ?? employee.employment_type,
-                ],
-                ["Mobile", employee.mobile_number],
-                ["Joined", employee.joining_date ?? ""],
-                ["Status", employee.status === "active" ? "Active" : "Inactive"],
-              ] as const
-            ).map(([k, v]) => (
-              <div key={k} className="min-w-0">
-                <dt className="text-xs text-muted-foreground">{k}</dt>
-                <dd className="truncate font-medium text-foreground">{v || "—"}</dd>
-              </div>
-            ))}
-          </dl>
-          <div className="justify-self-center text-center">
-            {qr ? (
-              <img
-                src={qr}
-                alt={`QR code for ${employee.full_name}`}
-                className="size-36 rounded-md border"
-              />
-            ) : (
-              <div className="size-36 rounded-md border bg-muted" />
-            )}
-            {qr ? (
-              <div className="mt-2 flex flex-wrap justify-center gap-2">
-                <Button asChild variant="outline" className="h-10">
-                  <a href={qr} download={`${employee.employee_code}-qr.png`}>
-                    <Download className="size-4" aria-hidden="true" /> Download
-                  </a>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-10"
-                  onClick={() =>
-                    void printQrCards(
-                      [
-                        {
-                          name: employee.full_name,
-                          code: employee.employee_code,
-                          token: employee.qr_token,
-                        },
-                      ],
-                      `${employee.full_name} — QR code`,
-                    ).catch(() => toast.error("The QR code could not be prepared for printing."))
-                  }
-                >
-                  <Printer className="size-4" aria-hidden="true" /> Print
-                </Button>
-              </div>
-            ) : null}
-            <p className="mt-1 max-w-44 text-xs leading-5 text-muted-foreground">
-              {employee.status === "active"
-                ? "This code never changes and holds no personal details."
-                : "This worker is inactive, so the code cannot record attendance."}
-            </p>
+        {canViewSalary && (
+          <div className="flex gap-2" role="group" aria-label="Employee profile sections">
+            <Button
+              variant={salaryTab ? "outline" : "default"}
+              type="button"
+              aria-pressed={!salaryTab}
+              onClick={() => setSalaryTab(false)}
+            >
+              Attendance
+            </Button>
+            <Button
+              variant={salaryTab ? "default" : "outline"}
+              type="button"
+              aria-pressed={salaryTab}
+              onClick={() => setSalaryTab(true)}
+            >
+              Salary
+            </Button>
           </div>
-        </div>
-        <h3 className="mt-2 text-sm font-semibold">Last 30 days</h3>
-        {history.isPending ? (
-          <PanelLoading />
-        ) : history.isError ? (
-          <PanelError onRetry={() => void history.refetch()} />
+        )}
+        {canViewSalary && salaryTab ? (
+          <PayrollProfile employee={employee.id} site={site.id} />
         ) : (
           <>
-            <div className="overflow-x-auto rounded-md border">
-              <table className="w-full min-w-[560px] text-sm">
-                <thead className="bg-muted text-left text-xs text-muted-foreground">
-                  <tr>
-                    {["Date", "In", "Out", "In", "Out", "Status", "Worked", "Overtime"].map(
-                      (h, i) => (
-                        <th key={i} className="px-3 py-2 font-medium">
-                          {h}
-                        </th>
-                      ),
-                    )}
-                  </tr>
-                </thead>
-                <tbody>
-                  {datesBetween(from, now.date)
-                    .reverse()
-                    .map((d) => {
-                      const s = summarize(
-                        employee.id,
-                        site.id,
-                        d,
-                        history.data.days,
-                        history.data.cal,
-                        now,
-                      );
-                      return (
-                        <tr key={d} className="border-t">
-                          <td className="whitespace-nowrap px-3 py-2">{d}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatClock(s.events.mi)}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatClock(s.events.mo)}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatClock(s.events.ai)}</td>
-                          <td className="px-3 py-2 tabular-nums">{formatClock(s.events.fo)}</td>
-                          <td className="whitespace-nowrap px-3 py-2">
-                            {STATUS_TEXT[s.status]}
-                            {s.corrected ? " (corrected)" : ""}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                            {s.worked ? formatDuration(s.worked) : "—"}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                            {s.overtime ? formatDuration(s.overtime) : "—"}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-            <h3 className="mt-2 text-sm font-semibold">Transfers</h3>
-            {history.data.transfers.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No transfers recorded.</p>
-            ) : (
-              <ul className="grid gap-1 text-sm text-muted-foreground">
-                {history.data.transfers.map((t) => (
-                  <li key={t.id}>
-                    {formatDate(dhakaNow(new Date(t.moved_at)).date)} —{" "}
-                    {t.from_site_id !== t.to_site_id
-                      ? `moved from ${siteName(t.from_site_id)} to ${siteName(t.to_site_id)}`
-                      : "changed team"}
-                  </li>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                {(
+                  [
+                    ["Designation", employee.designation],
+                    ["Department", employee.department],
+                    [
+                      "Employment type",
+                      TYPE_TEXT[employee.employment_type] ?? employee.employment_type,
+                    ],
+                    ["Mobile", employee.mobile_number],
+                    ["Joined", employee.joining_date ?? ""],
+                    ["Status", employee.status === "active" ? "Active" : "Inactive"],
+                  ] as const
+                ).map(([k, v]) => (
+                  <div key={k} className="min-w-0">
+                    <dt className="text-xs text-muted-foreground">{k}</dt>
+                    <dd className="truncate font-medium text-foreground">{v || "—"}</dd>
+                  </div>
                 ))}
-              </ul>
+              </dl>
+              <div className="justify-self-center text-center">
+                {qr ? (
+                  <img
+                    src={qr}
+                    alt={`QR code for ${employee.full_name}`}
+                    className="size-36 rounded-md border"
+                  />
+                ) : (
+                  <div className="size-36 rounded-md border bg-muted" />
+                )}
+                {qr ? (
+                  <div className="mt-2 flex flex-wrap justify-center gap-2">
+                    <Button asChild variant="outline" className="h-10">
+                      <a href={qr} download={`${employee.employee_code}-qr.png`}>
+                        <Download className="size-4" aria-hidden="true" /> Download
+                      </a>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-10"
+                      onClick={() =>
+                        void printQrCards(
+                          [
+                            {
+                              name: employee.full_name,
+                              code: employee.employee_code,
+                              token: employee.qr_token,
+                            },
+                          ],
+                          `${employee.full_name} — QR code`,
+                        ).catch(() =>
+                          toast.error("The QR code could not be prepared for printing."),
+                        )
+                      }
+                    >
+                      <Printer className="size-4" aria-hidden="true" /> Print
+                    </Button>
+                  </div>
+                ) : null}
+                <p className="mt-1 max-w-44 text-xs leading-5 text-muted-foreground">
+                  {employee.status === "active"
+                    ? "This code never changes and holds no personal details."
+                    : "This worker is inactive, so the code cannot record attendance."}
+                </p>
+              </div>
+            </div>
+            <h3 className="mt-2 text-sm font-semibold">Last 30 days</h3>
+            {history.isPending ? (
+              <PanelLoading />
+            ) : history.isError ? (
+              <PanelError onRetry={() => void history.refetch()} />
+            ) : (
+              <>
+                <div className="overflow-x-auto rounded-md border">
+                  <table className="w-full min-w-[560px] text-sm">
+                    <thead className="bg-muted text-left text-xs text-muted-foreground">
+                      <tr>
+                        {["Date", "In", "Out", "In", "Out", "Status", "Worked", "Overtime"].map(
+                          (h, i) => (
+                            <th key={i} className="px-3 py-2 font-medium">
+                              {h}
+                            </th>
+                          ),
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {datesBetween(from, now.date)
+                        .reverse()
+                        .map((d) => {
+                          const s = summarize(
+                            employee.id,
+                            site.id,
+                            d,
+                            history.data.days,
+                            history.data.cal,
+                            now,
+                          );
+                          return (
+                            <tr key={d} className="border-t">
+                              <td className="whitespace-nowrap px-3 py-2">{d}</td>
+                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.mi)}</td>
+                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.mo)}</td>
+                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.ai)}</td>
+                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.fo)}</td>
+                              <td className="whitespace-nowrap px-3 py-2">
+                                {STATUS_TEXT[s.status]}
+                                {s.corrected ? " (corrected)" : ""}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                                {s.worked ? formatDuration(s.worked) : "—"}
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 tabular-nums">
+                                {s.overtime ? formatDuration(s.overtime) : "—"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+                <h3 className="mt-2 text-sm font-semibold">Transfers</h3>
+                {history.data.transfers.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No transfers recorded.</p>
+                ) : (
+                  <ul className="grid gap-1 text-sm text-muted-foreground">
+                    {history.data.transfers.map((t) => (
+                      <li key={t.id}>
+                        {formatDate(dhakaNow(new Date(t.moved_at)).date)} —{" "}
+                        {t.from_site_id !== t.to_site_id
+                          ? `moved from ${siteName(t.from_site_id)} to ${siteName(t.to_site_id)}`
+                          : "changed team"}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
             )}
           </>
         )}

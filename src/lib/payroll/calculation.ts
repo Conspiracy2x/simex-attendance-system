@@ -1,0 +1,326 @@
+import { summarizeDay, type DayContext, type DayEvents, type Policy } from "@/lib/attendance-rules";
+
+import { roundRatio, type Money } from "./money";
+
+export const PAYROLL_CATEGORIES = ["staff", "operator", "helper", "worker", "custom"] as const;
+export const PAYROLL_METHODS = ["monthly", "hourly", "daily", "custom"] as const;
+type Basis = Exclude<(typeof PAYROLL_METHODS)[number], "custom">;
+
+export interface SalaryVersion {
+  id: string;
+  effectiveFrom: string;
+  siteId?: string;
+  category: (typeof PAYROLL_CATEGORIES)[number];
+  method: (typeof PAYROLL_METHODS)[number];
+  customBasis?: Basis;
+  monthlyBasic: Money;
+  monthlyMinutes: number;
+  salaryDays: number;
+  standardDailyMinutes: number;
+  hourlyRate?: Money;
+  dailyRate?: Money;
+  overtimeHourlyRate?: Money;
+  allowances: readonly {
+    id: string;
+    basis: "monthly" | "daily" | "prorated";
+    amount: Money;
+  }[];
+}
+
+export interface PayrollPolicy {
+  versionId: string;
+  confirmed: boolean;
+  overtime: {
+    eligibility: "attendance_policy" | "approved_minutes";
+    approvalRequired: boolean;
+    rate: { kind: "fixed"; hourly: Money } | { kind: "multiplier"; basisPoints: number };
+  };
+  payAdditionalAtRegularRate: boolean;
+  payApprovedLeave: boolean;
+  payHolidays: boolean;
+}
+
+export interface PayrollDayInput {
+  date: string;
+  events: DayEvents;
+  siteId?: string;
+  payrollPolicy?: PayrollPolicy;
+  attendancePolicy: Policy;
+  context: DayContext;
+  unpaidLeave?: boolean;
+  overtimeApproval?: { status: "approved" | "rejected"; minutes: number };
+}
+
+export interface PayrollAdjustment {
+  id: string;
+  kind: "allowance" | "deduction" | "advance";
+  amount: Money;
+  reason: string;
+}
+
+function quantity(value: number, min: number, max: number): boolean {
+  return Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function validSalary(version: SalaryVersion): boolean {
+  return (
+    version.monthlyBasic >= 0n &&
+    quantity(version.monthlyMinutes, 1, 31 * 24 * 60) &&
+    quantity(version.salaryDays, 1, 31) &&
+    quantity(version.standardDailyMinutes, 1, 24 * 60) &&
+    (version.hourlyRate === undefined || version.hourlyRate >= 0n) &&
+    (version.dailyRate === undefined || version.dailyRate >= 0n) &&
+    (version.overtimeHourlyRate === undefined || version.overtimeHourlyRate >= 0n) &&
+    (version.method !== "custom" || version.customBasis !== undefined) &&
+    new Set(version.allowances.map((allowance) => allowance.id)).size ===
+      version.allowances.length &&
+    version.allowances.every((allowance) => allowance.amount >= 0n)
+  );
+}
+
+/** Allocates rounding remainders within each revision and component, in date order. */
+function cumulativeRound() {
+  const running = new Map<string, bigint>();
+  return (key: string, numerator: bigint, denominator: bigint): Money => {
+    const before = running.get(key) ?? 0n;
+    const after = before + numerator;
+    running.set(key, after);
+    return roundRatio(after, denominator) - roundRatio(before, denominator);
+  };
+}
+
+export function calculatePayroll(input: {
+  policy: PayrollPolicy;
+  versions: readonly SalaryVersion[];
+  days: readonly PayrollDayInput[];
+  calendarDays: number;
+  adjustments: readonly PayrollAdjustment[];
+}) {
+  const issues: string[] = [];
+  const calendarValid = quantity(input.calendarDays, 28, 31);
+  const versions = [...input.versions].sort((a, b) =>
+    b.effectiveFrom.localeCompare(a.effectiveFrom),
+  );
+  if (!calendarValid) issues.push("Invalid payroll calendar.");
+  if (
+    new Set(versions.map((version) => JSON.stringify([version.siteId, version.effectiveFrom])))
+      .size !== versions.length ||
+    new Set(versions.map((version) => version.id)).size !== versions.length
+  )
+    issues.push("Salary revisions contain duplicate IDs or effective dates.");
+  if (!input.days.length) issues.push("No payroll dates were supplied.");
+
+  const round = cumulativeRound();
+  const seenDates = new Set<string>();
+  let previousSalary: SalaryVersion | undefined;
+  const days = [...input.days]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .flatMap((day) => {
+      const { date, context, events } = day;
+      if (seenDates.has(date)) {
+        issues.push(`${date}: duplicate attendance inputs.`);
+        return [];
+      }
+      seenDates.add(date);
+      const policy = day.payrollPolicy ?? input.policy;
+      if (!policy.confirmed) issues.push("Payroll policy requires management confirmation.");
+      const rate = policy.overtime.rate;
+      const overtimeValid =
+        rate.kind === "fixed" ? rate.hourly >= 0n : quantity(rate.basisPoints, 1, 100_000);
+      if (!overtimeValid) issues.push("Invalid overtime rate.");
+      const salary =
+        versions.find(
+          (version) => version.siteId === day.siteId && version.effectiveFrom <= date,
+        ) ?? previousSalary;
+
+      if (!salary || !validSalary(salary)) {
+        issues.push(`${date}: missing or invalid salary structure.`);
+        return [];
+      }
+      previousSalary = salary;
+      const attendance = summarizeDay(events, day.attendancePolicy, context);
+      const validTimes = [events.mi, events.mo, events.ai, events.fo].filter(
+        (value): value is number => value !== null,
+      );
+      if (
+        validTimes.some((value) => !quantity(value, 0, 1_440)) ||
+        validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||
+        attendance.missing.length ||
+        attendance.exceedsMax ||
+        (context.leave === "full" && validTimes.length)
+      ) {
+        issues.push(`${date}: attendance requires review.`);
+        return [];
+      }
+      if (context.closed !== "past") {
+        issues.push(`${date}: attendance day is still open.`);
+        return [];
+      }
+
+      const actualMinutes = attendance.worked;
+      const eligibleOvertimeMinutes = Math.min(actualMinutes, attendance.overtime);
+      const approval = day.overtimeApproval;
+      const upper =
+        policy.overtime.eligibility === "attendance_policy"
+          ? eligibleOvertimeMinutes
+          : actualMinutes;
+      const approvedMinutes = approval?.status === "approved" ? approval.minutes : 0;
+      if (!quantity(approvedMinutes, 0, upper))
+        issues.push(`${date}: overtime approval exceeds eligible work.`);
+      if (policy.overtime.approvalRequired && eligibleOvertimeMinutes > 0 && !approval)
+        issues.push(`${date}: overtime approval is pending.`);
+      const payableOvertimeMinutes = !overtimeValid
+        ? 0
+        : policy.overtime.approvalRequired || policy.overtime.eligibility === "approved_minutes"
+          ? quantity(approvedMinutes, 0, upper)
+            ? approvedMinutes
+            : 0
+          : eligibleOvertimeMinutes;
+
+      const additionalMinutes = Math.max(eligibleOvertimeMinutes, payableOvertimeMinutes);
+      const regularMinutes = actualMinutes - additionalMinutes;
+      const leaveUnits = context.leave === "full" ? 2 : context.leave === "half" ? 1 : 0;
+      const workedUnits =
+        attendance.status === "present" ? 2 : attendance.status === "half_day" ? 1 : 0;
+      const leaveCredit =
+        policy.payApprovedLeave && !day.unpaidLeave ? Math.min(2 - workedUnits, leaveUnits) : 0;
+      const holidayCredit =
+        policy.payHolidays && context.holiday ? 2 - workedUnits - leaveCredit : 0;
+      const payableDayUnits = workedUnits + leaveCredit + holidayCredit;
+      const regularPayableMinutes =
+        regularMinutes +
+        (policy.payAdditionalAtRegularRate ? additionalMinutes - payableOvertimeMinutes : 0);
+      const creditMinutes = roundRatio(
+        BigInt((leaveCredit + holidayCredit) * salary.standardDailyMinutes),
+        2n,
+      );
+      const payableMinutes = BigInt(regularPayableMinutes) + creditMinutes;
+      const absentUnits = context.workingDay ? 2 - workedUnits - leaveCredit : 0;
+      const basis = salary.method === "custom" ? salary.customBasis : salary.method;
+      const hourlyNumerator = salary.hourlyRate ?? salary.monthlyBasic * 60n;
+      const hourlyDenominator =
+        salary.hourlyRate === undefined ? BigInt(salary.monthlyMinutes) : 1n;
+      const dailyNumerator = salary.dailyRate ?? salary.monthlyBasic;
+      const dailyDenominator = salary.dailyRate === undefined ? BigInt(salary.salaryDays) : 1n;
+      const key = JSON.stringify([salary.id]);
+      const overtimeKey = JSON.stringify([salary.id, policy.versionId]);
+      let regularEarnings: Money;
+      switch (basis) {
+        case "monthly":
+          regularEarnings = calendarValid
+            ? round(`${key}:monthly`, salary.monthlyBasic, BigInt(input.calendarDays))
+            : 0n;
+          break;
+        case "daily":
+          regularEarnings = round(
+            `${key}:daily`,
+            dailyNumerator * BigInt(payableDayUnits),
+            dailyDenominator * 2n,
+          );
+          break;
+        default:
+          regularEarnings = round(
+            `${key}:hourly`,
+            hourlyNumerator * payableMinutes,
+            hourlyDenominator * 60n,
+          );
+          break;
+      }
+      const absenceDeduction =
+        basis === "monthly"
+          ? round(`${key}:absence`, dailyNumerator * BigInt(absentUnits), dailyDenominator * 2n)
+          : 0n;
+      const overtimeOverride =
+        salary.overtimeHourlyRate ?? (rate.kind === "fixed" ? rate.hourly : undefined);
+      const overtimeEarnings = !overtimeValid
+        ? 0n
+        : overtimeOverride !== undefined
+          ? round(`${overtimeKey}:overtime`, overtimeOverride * BigInt(payableOvertimeMinutes), 60n)
+          : round(
+              `${overtimeKey}:overtime`,
+              hourlyNumerator *
+                BigInt(rate.kind === "multiplier" ? rate.basisPoints : 0) *
+                BigInt(payableOvertimeMinutes),
+              hourlyDenominator * 600_000n,
+            );
+      const allowances = salary.allowances.map((allowance) => {
+        const units = allowance.basis === "monthly" ? 1 : payableDayUnits;
+        const divisor =
+          allowance.basis === "monthly"
+            ? input.calendarDays
+            : allowance.basis === "prorated"
+              ? salary.salaryDays * 2
+              : 2;
+        return {
+          id: allowance.id,
+          amount: calendarValid
+            ? round(
+                `${key}:allowance:${allowance.id}`,
+                allowance.amount * BigInt(units),
+                BigInt(divisor),
+              )
+            : 0n,
+        };
+      });
+      return [
+        {
+          date,
+          salaryVersionId: salary.id,
+          siteId: day.siteId,
+          payrollPolicyId: policy.versionId,
+          status: attendance.status,
+          actualMinutes,
+          regularMinutes,
+          additionalMinutes,
+          eligibleOvertimeMinutes,
+          payableOvertimeMinutes,
+          payableMinutes: Number(payableMinutes) + payableOvertimeMinutes,
+          payableDayUnits,
+          lateMinutes: attendance.lateMorning + attendance.lateAfternoon,
+          earlyMinutes: attendance.earlyDeparture,
+          approvedLeaveUnits: leaveUnits,
+          holiday: context.holiday,
+          hourlyRate: roundRatio(hourlyNumerator, hourlyDenominator),
+          regularEarnings,
+          overtimeEarnings,
+          absenceDeduction,
+          allowances,
+          net:
+            regularEarnings +
+            overtimeEarnings -
+            absenceDeduction +
+            allowances.reduce((sum, item) => sum + item.amount, 0n),
+        },
+      ];
+    });
+  const regular = days.reduce((sum, day) => sum + day.regularEarnings, 0n);
+  const overtime = days.reduce((sum, day) => sum + day.overtimeEarnings, 0n);
+  let allowances = days.reduce(
+    (sum, day) => sum + day.allowances.reduce((subtotal, item) => subtotal + item.amount, 0n),
+    0n,
+  );
+  let deductions = days.reduce((sum, day) => sum + day.absenceDeduction, 0n);
+  const seenAdjustments = new Set<string>();
+  for (const item of input.adjustments) {
+    if (seenAdjustments.has(item.id) || item.amount <= 0n || !item.reason.trim()) {
+      issues.push("A payroll adjustment is invalid or duplicated.");
+      continue;
+    }
+    seenAdjustments.add(item.id);
+    if (item.kind === "allowance") allowances += item.amount;
+    else deductions += item.amount;
+  }
+  const gross = regular + overtime + allowances;
+  const net = gross - deductions;
+  if (net < 0n) issues.push("Deductions exceed gross earnings.");
+  return {
+    days,
+    regular,
+    overtime,
+    allowances,
+    deductions,
+    gross,
+    net,
+    issues: [...new Set(issues)],
+  };
+}

@@ -30,6 +30,7 @@ import { Route as AuthenticatedSiteOfficeEmployeesRouteImport } from './routes/_
 import { Route as AuthenticatedSiteOfficeLeaveRouteImport } from './routes/_authenticated/site-office.leave'
 import { Route as AuthenticatedSiteOfficeOvertimeRouteImport } from './routes/_authenticated/site-office.overtime'
 import { Route as AuthenticatedSiteOfficeReportsRouteImport } from './routes/_authenticated/site-office.reports'
+import { Route as AuthenticatedSiteOfficeSalaryRouteImport } from './routes/_authenticated/site-office.salary'
 import { Route as AuthenticatedSiteOfficeSettingsRouteImport } from './routes/_authenticated/site-office.settings'
 import { Route as AuthenticatedSiteOfficeSitesRouteImport } from './routes/_authenticated/site-office.sites'
 import { Route as AuthenticatedSiteOfficeTeamsRouteImport } from './routes/_authenticated/site-office.teams'
@@ -147,6 +148,12 @@ const AuthenticatedSiteOfficeReportsRoute =
     path: '/reports',
     getParentRoute: () => AuthenticatedSiteOfficeRoute,
   } as any)
+const AuthenticatedSiteOfficeSalaryRoute =
+  AuthenticatedSiteOfficeSalaryRouteImport.update({
+    id: '/salary',
+    path: '/salary',
+    getParentRoute: () => AuthenticatedSiteOfficeRoute,
+  } as any)
 const AuthenticatedSiteOfficeSettingsRoute =
   AuthenticatedSiteOfficeSettingsRouteImport.update({
     id: '/settings',
@@ -186,6 +193,7 @@ export interface FileRoutesByFullPath {
   '/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
   '/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
   '/site-office/reports': typeof AuthenticatedSiteOfficeReportsRoute
+  '/site-office/salary': typeof AuthenticatedSiteOfficeSalaryRoute
   '/site-office/settings': typeof AuthenticatedSiteOfficeSettingsRoute
   '/site-office/sites': typeof AuthenticatedSiteOfficeSitesRoute
   '/site-office/teams': typeof AuthenticatedSiteOfficeTeamsRoute
@@ -210,6 +218,7 @@ export interface FileRoutesByTo {
   '/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
   '/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
   '/site-office/reports': typeof AuthenticatedSiteOfficeReportsRoute
+  '/site-office/salary': typeof AuthenticatedSiteOfficeSalaryRoute
   '/site-office/settings': typeof AuthenticatedSiteOfficeSettingsRoute
   '/site-office/sites': typeof AuthenticatedSiteOfficeSitesRoute
   '/site-office/teams': typeof AuthenticatedSiteOfficeTeamsRoute
@@ -237,6 +246,7 @@ export interface FileRoutesById {
   '/_authenticated/site-office/leave': typeof AuthenticatedSiteOfficeLeaveRoute
   '/_authenticated/site-office/overtime': typeof AuthenticatedSiteOfficeOvertimeRoute
   '/_authenticated/site-office/reports': typeof AuthenticatedSiteOfficeReportsRoute
+  '/_authenticated/site-office/salary': typeof AuthenticatedSiteOfficeSalaryRoute
   '/_authenticated/site-office/settings': typeof AuthenticatedSiteOfficeSettingsRoute
   '/_authenticated/site-office/sites': typeof AuthenticatedSiteOfficeSitesRoute
   '/_authenticated/site-office/teams': typeof AuthenticatedSiteOfficeTeamsRoute
@@ -264,6 +274,7 @@ export interface FileRouteTypes {
     | '/site-office/leave'
     | '/site-office/overtime'
     | '/site-office/reports'
+    | '/site-office/salary'
     | '/site-office/settings'
     | '/site-office/sites'
     | '/site-office/teams'
@@ -288,6 +299,7 @@ export interface FileRouteTypes {
     | '/site-office/leave'
     | '/site-office/overtime'
     | '/site-office/reports'
+    | '/site-office/salary'
     | '/site-office/settings'
     | '/site-office/sites'
     | '/site-office/teams'
@@ -314,6 +326,7 @@ export interface FileRouteTypes {
     | '/_authenticated/site-office/leave'
     | '/_authenticated/site-office/overtime'
     | '/_authenticated/site-office/reports'
+    | '/_authenticated/site-office/salary'
     | '/_authenticated/site-office/settings'
     | '/_authenticated/site-office/sites'
     | '/_authenticated/site-office/teams'
@@ -481,6 +494,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSiteOfficeReportsRouteImport
       parentRoute: typeof AuthenticatedSiteOfficeRoute
     }
+    '/_authenticated/site-office/salary': {
+      id: '/_authenticated/site-office/salary'
+      path: '/salary'
+      fullPath: '/site-office/salary'
+      preLoaderRoute: typeof AuthenticatedSiteOfficeSalaryRouteImport
+      parentRoute: typeof AuthenticatedSiteOfficeRoute
+    }
     '/_authenticated/site-office/settings': {
       id: '/_authenticated/site-office/settings'
       path: '/settings'
@@ -513,6 +533,7 @@ interface AuthenticatedSiteOfficeRouteChildren {
   AuthenticatedSiteOfficeLeaveRoute: typeof AuthenticatedSiteOfficeLeaveRoute
   AuthenticatedSiteOfficeOvertimeRoute: typeof AuthenticatedSiteOfficeOvertimeRoute
   AuthenticatedSiteOfficeReportsRoute: typeof AuthenticatedSiteOfficeReportsRoute
+  AuthenticatedSiteOfficeSalaryRoute: typeof AuthenticatedSiteOfficeSalaryRoute
   AuthenticatedSiteOfficeSettingsRoute: typeof AuthenticatedSiteOfficeSettingsRoute
   AuthenticatedSiteOfficeSitesRoute: typeof AuthenticatedSiteOfficeSitesRoute
   AuthenticatedSiteOfficeTeamsRoute: typeof AuthenticatedSiteOfficeTeamsRoute
@@ -531,6 +552,7 @@ const AuthenticatedSiteOfficeRouteChildren: AuthenticatedSiteOfficeRouteChildren
     AuthenticatedSiteOfficeLeaveRoute: AuthenticatedSiteOfficeLeaveRoute,
     AuthenticatedSiteOfficeOvertimeRoute: AuthenticatedSiteOfficeOvertimeRoute,
     AuthenticatedSiteOfficeReportsRoute: AuthenticatedSiteOfficeReportsRoute,
+    AuthenticatedSiteOfficeSalaryRoute: AuthenticatedSiteOfficeSalaryRoute,
     AuthenticatedSiteOfficeSettingsRoute: AuthenticatedSiteOfficeSettingsRoute,
     AuthenticatedSiteOfficeSitesRoute: AuthenticatedSiteOfficeSitesRoute,
     AuthenticatedSiteOfficeTeamsRoute: AuthenticatedSiteOfficeTeamsRoute,
