@@ -1,1 +1,10 @@
-project_id = "xkahgaibcogyboqpxgdi"
+project_id = "cqbxzaglyayavlyjekny"
+
+[api]
+schemas = ["public", "graphql_public"]
+
+[db.seed]
+enabled = false
+
+[auth.email]
+enable_confirmations = true

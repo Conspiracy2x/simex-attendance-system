@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
 
 import { AuthShell, FormError } from "@/components/brand/auth-shell";
-import { OrDivider, ProviderButtons } from "@/components/brand/provider-buttons";
+import { ProviderButtons } from "@/components/brand/provider-buttons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -105,7 +105,6 @@ function LoginPage() {
           {busy ? "Signing in…" : "Sign in"}
         </Button>
       </form>
-      <OrDivider />
       <ProviderButtons onError={setError} />
     </AuthShell>
   );

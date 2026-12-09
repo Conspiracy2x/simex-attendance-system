@@ -34,3 +34,7 @@ Use the preview filters to find invalid records and select **Edit** to correct a
 After the payroll migration is approved and deployed, users with a site payroll grant can open **Site Office → Salary & Payroll**. Configure salary revisions and draft payroll policies before generating attendance-based drafts. Management confirmation is required before approvals. The workspace supports Excel import, advance deductions, payment records, project allocations, and payroll reports.
 
 Codex maintains the frontend and version-controlled Supabase migrations. Existing Lovable integration files are preserved. See the [payroll backend and deployment guide](docs/payroll-backend.md).
+
+## Backend migration planning
+
+The [fresh standalone deployment runbook](docs/supabase-migration.md) covers the Supabase baseline and payroll, native Auth and initial Developer, private Storage, Vercel, verification and rollback. Use `.env.example` for local settings. The Lovable Cloud demo remains independent.

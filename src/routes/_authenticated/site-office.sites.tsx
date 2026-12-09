@@ -455,6 +455,18 @@ function SiteDialog({ site, onClose }: { site: Site | null; onClose: () => void 
                 ))}
               </ul>
             ) : null}
+            {results ? (
+              <p className="text-xs text-muted-foreground">
+                Search by{" "}
+                <a className="underline" href="https://www.geoapify.com/">
+                  Geoapify
+                </a>
+                {" · Data © "}
+                <a className="underline" href="https://www.openstreetmap.org/copyright">
+                  OpenStreetMap contributors
+                </a>
+              </p>
+            ) : null}
             <p className="text-sm font-medium">
               {mode === "circle"
                 ? center

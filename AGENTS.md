@@ -11,19 +11,18 @@
 ## What Lovable manages
 
 These notes preserve compatibility with the existing Lovable integration.
-Codex is the primary frontend and backend tool under the owner-authorized workflow below.
+Codex is the primary frontend and backend tool. Lovable tooling and its demo backend remain available separately.
 
 - **Database.** The owner authorized Codex to prepare and maintain database migrations directly on December 9, 2026. This supersedes the previous Lovable-managed migration restriction. Use the version-controlled Supabase workflow below.
 - **Generated files.** Do not edit a file whose header says it is automatically
   generated.
-- **AI gateway.** Keep model calls on Lovable's gateway, and keep
-  `LOVABLE_API_KEY` out of browser code.
+- **AI gateway.** Keep any optional Lovable gateway keys server-only.
 - **Connectors.** Lovable provides native connectors. `list_connectors` shows
   which are enabled; `add_connector` only returns the dashboard link. When a
   connector is enabled, calls go through the connector gateway and need
   `LOVABLE_API_KEY`. When Lovable does not provide one, users can bring their
   own key and store it in Secrets.
-- **Secrets.** Lovable manages them. Do not put secret values in the repo.
+- **Secrets.** Use the relevant provider secret store. Keep secret values outside Git.
 <!-- LOVABLE:END -->
 
 ## Project rules
@@ -47,7 +46,7 @@ Codex is the primary frontend and backend tool under the owner-authorized workfl
 - Attendance method and team controls only select; the explicit Continue action starts the capture and locks the event. Why: changing a selection must not unexpectedly advance the workflow.
 - Whether attendance may be recorded is decided by `locationVerdict` in `src/lib/geo.ts`, reached through `useLocationGate`; every attendance method disables recording unless `gate.ok`, and `submit_attendance` repeats the checks. There is no exception route. Why: location is mandatory for every method.
 - QR attendance is mode `qr` sent through `useSubmitQueue` one worker per job with no photographs; the camera lives in `qr-scanner.tsx` and scan rules in `qr-attendance.tsx`. Why: QR must share the same validation, queue and history as other methods.
-- The site map draws with Leaflet and OpenStreetMap tiles; place search goes through the signed-in server function in `src/lib/places.functions.ts` (Google Maps connection). Why: the search key must stay on the server.
+- The site map draws with Leaflet and OpenStreetMap tiles; place search goes through the signed-in server function in `src/lib/places.functions.ts` (Geoapify on standalone). Why: the search key must stay on the server.
 - Worker QR images and printable cards come from `src/lib/qr-print.ts` and encode only `qr_token`. Why: codes must stay stable and hold no personal details.
 - Scan audio lives in `src/lib/scan-sound.ts` and is unlocked by the Start scanning or sound-toggle tap. Why: phones block audio started only by camera callbacks.
 - Phone dialogs and sheets share viewport-bounded scrolling and touch-sized close controls; attendance actions stay in document flow. Why: long labels, warnings and safe areas must not obscure controls or lists.
@@ -63,8 +62,8 @@ Codex is the primary frontend and backend tool under the owner-authorized workfl
 ## Architecture and verification
 
 - The app uses React, TypeScript, TanStack Start and Router for file-based routes, TanStack Query for remote data, Tailwind and Radix UI for presentation, and Vite with the Lovable preset and Nitro for the build. Preserve the preset and generated route tree. Head Office and Factory are future modules. Site Office is the active module.
-- Supabase supplies authentication, PostgreSQL, RPCs, and Storage. Review `drizzle/migrations/`, its journal and schema, `supabase/config.toml`, and `src/integrations/supabase/` before proposing backend changes. Preserve the existing backend, Auth settings, bucket, grant boundaries, RLS, and production data.
-- Codex maintains additive SQL migrations in `supabase/migrations/`. Preserve the existing applied Drizzle history and never replay it against the established project. Coordinate generated types and schema metadata with migrations and reconcile the deployed migration ledger before deployment. Review existing SQL and constraints for overlap. Test changes against an isolated environment and get explicit authorization before applying anything to production. Never reset or replace the production database or delete existing records. Keep credentials, employee data, and production evidence out of Git.
+- Attendance production targets standalone Supabase project `cqbxzaglyayavlyjekny` and Vercel. Supabase supplies native email/password Auth, PostgreSQL, RPCs, and Storage. The existing Lovable Cloud project is demo-only and must be preserved. Review `drizzle/migrations/`, its journal and schema, `supabase/config.toml`, and `src/integrations/supabase/` before proposing backend changes. Preserve the existing backend, Auth settings, bucket, grant boundaries, RLS, and production data.
+- Codex maintains additive SQL migrations in `supabase/migrations/`. The clean standalone install uses the versioned Supabase baseline snapshot followed by payroll. Preserve the original Drizzle files and journal as historical provenance. Do not replay them separately or install the fresh baseline over existing data. Coordinate generated types and schema metadata with migrations and reconcile the deployed migration ledger before deployment. Review existing SQL and constraints for overlap. Test changes against an isolated environment and get explicit authorization before applying anything to production. Never reset or replace the production database or delete existing records. Keep credentials, employee data, and production evidence out of Git. Reject unexpected hosted data or migration history and get explicit owner approval before any hosted apply or live switch. See [the fresh standalone runbook](docs/supabase-migration.md).
 - For a reproducible install, use `bun install --frozen-lockfile` against `bun.lock`. Run `npm run build`, `npm run lint`, `npm exec -- tsc --noEmit`, and `npm test`. Report baseline failures separately. Use synthetic fixtures and a mocked or isolated backend for browser testing.
 - Design for phones first and verify tablet and desktop widths. Use existing SIMEX tokens, touch-sized controls, simple navigation, and bounded scrolling for overlays. Check waiting, error, reconnect, and empty states on unstable connections.
 

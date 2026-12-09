@@ -1,6 +1,6 @@
 # Site Office payroll backend
 
-The owner authorized Codex to maintain database migrations directly on December 9, 2026. The additive migration lives in `supabase/migrations/`; the existing `drizzle/migrations/` history remains the baseline. Keep the reference workbook outside Git.
+The owner authorized Codex to maintain database migrations directly on December 9, 2026. The additive migration lives in `supabase/migrations/`; the versioned standalone baseline is derived from the archived `drizzle/migrations/` history. Keep the reference workbook outside Git.
 
 ## Reference workbook
 
@@ -45,7 +45,7 @@ Before enabling production, test anonymous/direct API access, all grants, revoke
 
 ## Deployment and verification
 
-1. Run `npm test -- --run src/test/payroll-database.test.ts` for the synthetic PostgreSQL suite. This initializes its own PostgreSQL instance and applies the baseline and payroll migration with simulated Supabase roles. Repeat on an isolated Supabase stack to verify JWT, PostgREST and production-equivalent deployment settings. On a clean local stack apply existing Drizzle baseline SQL first, then the payroll migration. For an existing project inspect the deployed history, confirm the baseline objects are present and take a backup.
+1. Run `npm test -- --run src/test/payroll-database.test.ts` for the synthetic PostgreSQL suite. This initializes its own PostgreSQL instance and applies the standalone baseline and payroll migration with simulated Supabase roles. Repeat on an isolated Supabase stack to verify JWT, PostgREST and production-equivalent deployment settings. On a clean local stack apply the migrations in `supabase/migrations/` in filename order. Follow the [standalone deployment runbook](supabase-migration.md) for the fresh destination. For an established deployment, inspect its ledger and baseline objects first.
 2. Review the staged change and effective REST schema. Obtain explicit owner approval before applying the payroll migration to production. Never replay the Drizzle baseline against the existing project or reset it. Record the additive migration in the Supabase migration ledger.
 3. The server calculation uses the existing verified auth middleware and server-only Supabase credential. Ensure that credential is configured only on the server. Browser RPC types are in `src/integrations/supabase/payroll-database.ts` so the managed baseline client types can still be regenerated independently.
 4. Create a draft payroll policy and have management confirm it in the app before approval. Attendance and transfer history assign one site to each workday. A date with verified attendance at multiple sites requires review before approval.
@@ -72,6 +72,8 @@ Before enabling production, test anonymous/direct API access, all grants, revoke
 Place Supabase Auth 2.199.0 (the `gotrue` binary and its bundled migrations) and PostgREST 16.7 in an absolute test-tools directory outside the checkout, and install `embedded-postgres@17.12.0-beta.19` there with npm. The harness creates disposable PostgreSQL data and binds HTTP and database listeners to loopback. It generates synthetic secrets and accounts and uses schema-only fixture storage metadata.
 
 From the repository root, run `SIMEX_PAYROLL_TOOL_DIR=/absolute/test-tools node scripts/payroll-staging-smoke.mjs`. For the signed-in browser checks, also set `SIMEX_STAGE_BROWSER=1` and `SIMEX_PAYROLL_CHROMIUM` to a local Chromium executable. Python needs Playwright and openpyxl. The checks cover native Auth sign-in, signed JWTs, PostgREST grants and RLS, QR attendance round-trip, concurrent drafts/payments/advance deductions, a 1,200-worker roster, and payroll pages at 360 and 1440 px. Console output and browser captures contain synthetic data only.
+
+To exercise the migration ledger as well, set `SIMEX_STAGE_SUPABASE_CLI` to the installed Supabase CLI executable. The harness applies both migrations over loopback, checks the recorded versions, and runs a repeat dry-run. It also verifies Developer bootstrap, staff invitation and approval, GPS rejection, private photo metadata RLS, and team and individual attendance receipts. Storage metadata is synthetic. Verify actual photo uploads and signed downloads against a dedicated Storage service before live rollout.
 
 ### Read-only hosted inventory
 
