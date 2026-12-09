@@ -23,6 +23,10 @@ npm i
 npm run dev
 ```
 
+## Signing in
+
+Sign in with your SIMEX email address and password. New accounts require an invitation, email verification and Developer approval. Use **Forgot password?** on the sign-in page to recover access. The same Supabase email/password flow works in local, Vercel and Lovable environments.
+
 ## Import Site Office employees
 
 Open **Site Office → Employees → Import** and download the Excel template. Fill the **Employees** sheet and keep its header row. Employee ID and Name are required. Use text-format cells for IDs and mobile numbers with leading zeroes. Choose an employment type from the dropdown. The import also accepts common aliases with any capitalization and defaults a blank type to Daily Worker.

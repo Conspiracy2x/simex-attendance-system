@@ -35,7 +35,7 @@ The project was on Supabase Free at initialization. Supabase Free has no automat
    ```
 
 3. Immediately create the matching auth user using **Authentication → Users → Add user → Create new user** or the Supabase Admin API with the verified email and a strong unique credential supplied through a secure channel. Confirm the email administratively only after verifying ownership. This runs the existing Auth trigger and creates the profile, active account and Developer role. Use the normal email/password login, then test recovery once SMTP is configured. Verify the one-time bootstrap row points to the approved Auth UUID, the role is `developer`, and the audit entry exists. Leave the claimed row in place. Enable signups only after the bootstrap succeeds.
-4. Register other staff with an in-app invitation for their exact email and the code. Email confirmation moves the user to pending approval. A Developer must approve the account and grant roles, modules and sites. Google OAuth is optional with `VITE_SIMEX_GOOGLE_AUTH=true` after enrolling users through the invitation flow, verifying existing-account identity linkage, and configuring the Google client in Supabase. Its authorized redirect is `https://cqbxzaglyayavlyjekny.supabase.co/auth/v1/callback`. The registration page in standalone mode uses the invitation form. Keep the Lovable broker flag off in standalone builds.
+4. Register other staff with an in-app invitation for their exact email and the code. Email confirmation moves the user to pending approval. A Developer must approve the account and grant roles, modules and sites. The application uses Supabase email/password sign-in in both standalone deployments and Lovable previews.
 
 ## 3. Vercel build and environment
 
@@ -47,15 +47,13 @@ Import the Attendance repository using the TanStack Start framework preset, repo
 | `VITE_SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_PUBLISHABLE_KEY` | The same destination `sb_publishable_…` key. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Destination service role or compatible Supabase secret key. Server-only Vercel sensitive setting. The trusted server calls service-only payroll operations. |
 | `GEOAPIFY_API_KEY` | Server-only Geoapify project key for site-place search. Enable Bangladesh coverage and verify your plan's terms and quota. |
-| `VITE_SIMEX_GOOGLE_AUTH` | Off by default. Optional native Google login for enrolled accounts. |
-| `VITE_SIMEX_LOVABLE_AUTH` | Off for Vercel standalone. Optional compatibility with the existing Lovable broker in Lovable environments. |
-| SMTP, Google OAuth client secret, database and migration connection | Provider dashboards or the migration operator's private environment. Keep credentials out of client-prefixed settings, logs and Git. |
+| SMTP, database and migration connection | Provider dashboards or the migration operator's private environment. Keep credentials out of client-prefixed settings, logs and Git. |
 
 The site location search is a protected server function for active Developers and Admins. Geoapify returns a Bangladesh-biased list that the site map can focus on. Existing Leaflet drawing and GPS/geofencing remain in place. Current GPS and manual coordinates remain available if the optional search credential is absent or the provider is unavailable. See [Geoapify Geocoding API](https://apidocs.geoapify.com/docs/geocoding/forward-geocoding/), [Supabase Auth SMTP](https://supabase.com/docs/guides/auth/auth-smtp), and [Vercel TanStack Start](https://vercel.com/docs/frameworks/full-stack/tanstack-start).
 
 ## 4. Acceptance and rollout
 
-- In isolation, apply the two Supabase migrations. Exercise first Developer bootstrap, invitation creation and reuse rejection, email verification, admin approval, password resets, role and site restrictions and authenticated server functions. Rehearse Google separately if enabled.
+- In isolation, apply the two Supabase migrations. Exercise first Developer bootstrap, invitation creation and reuse rejection, email verification, admin approval, password resets, role and site restrictions and authenticated server functions.
 - Verify site circle and polygon boundaries, GPS freshness, accuracy and rejection outside the site, team and employee management, Excel import and error handling, attendance by individual/team/QR, shift switching, hours/overtime, corrections, offline queue sync, and authenticated photo upload and denial across site boundaries. Use synthetic data in isolation.
 - Verify salary structures, Excel imports, consolidated monthly calculation, expenses by project, adjustments, outstanding advances, approvals, refunds or reversals when supported, partial payments and reports. Keep payroll/overtime policy drafts until management confirms them. See [payroll backend and staging checks](payroll-backend.md).
 - Confirm mobile and desktop workflows, run build, tests, typecheck and relevant lint, and inspect the client bundle for the expected project URL and absence of server-only keys. Verify real Auth SMTP, real Storage and Geoapify, and show a clean Vercel deployment before live approval. Production smoke can read configuration and use the real verified Developer account. Keep synthetic employees, attendance and salary records out of production.

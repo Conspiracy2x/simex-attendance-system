@@ -210,13 +210,3 @@
     transition-duration: 0.01ms !important;
   }
 }
-
-/* Google's sign-in button colours are fixed by Google's branding rules. */
-@utility google-button {
-  background-color: #ffffff;
-  color: #1f1f1f;
-  border: 1px solid #747775;
-  &:hover {
-    background-color: #f8f9fa;
-  }
-}

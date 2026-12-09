@@ -2,7 +2,6 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { AuthShell, FormError } from "@/components/brand/auth-shell";
-import { ProviderButtons } from "@/components/brand/provider-buttons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -198,7 +197,6 @@ function RegisterPage() {
           {busy ? "Creating account…" : "Create account"}
         </Button>
       </form>
-      <ProviderButtons onError={setError} registration />
     </AuthShell>
   );
 }
