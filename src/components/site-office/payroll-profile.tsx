@@ -2,71 +2,265 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/button";
-import { requestPayroll, usePayrollScope } from "@/lib/payroll/api";
-import { formatMoney } from "@/lib/payroll/money";
+import { requestPayroll, usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
+import { runPayroll } from "@/lib/payroll/payroll.functions";
 import { useSiteOffice } from "./context";
+import {
+  hoursAndMinutes,
+  payrollMoney,
+  salaryMethodName,
+  salaryRates,
+  type SalaryRevision,
+} from "@/lib/payroll/presentation";
+import { DailyPayroll, PayrollFigures, PayrollStatus } from "./payroll-presentation";
+
+type PeriodSalary = {
+  id: string;
+  month: string;
+  status: string;
+  net: string;
+  paid: string;
+  calculation?: {
+    regular?: string;
+    overtime?: string;
+    allowances?: string;
+    deductions?: string;
+    days?: Record<string, string | number>[];
+  };
+};
+
+type SalaryProfileData = {
+  structures: SalaryRevision[];
+  liabilities: PeriodSalary[];
+  advances: { id: string; amount: string; balance: string; issued_on: string }[];
+  payments: {
+    id: string;
+    amount: string;
+    paid_on: string;
+    reference: string;
+    reverses: string | null;
+  }[];
+};
 
 export function PayrollProfile({ employee, site }: { employee: string; site: string }) {
   const scope = usePayrollScope();
+  const access = usePayrollAccess();
   const { now } = useSiteOffice();
+  const month = `${now.date.slice(0, 7)}-01`;
+  const canView = !access.isError && access.data?.capabilities.includes("view") === true;
   const result = useQuery({
-    queryKey: [...scope, "profile", employee],
+    queryKey: [...scope, site, "profile", employee, month],
     queryFn: () =>
-      requestPayroll<{
-        structures: {
-          id: string;
-          category: string;
-          method: string;
-          effective_from: string;
-          monthly_basic: string;
-        }[];
-        liabilities: { id: string; month: string; status: string; net: string; paid: string }[];
-      }>(site, "employee", { employeeId: employee }),
+      requestPayroll<SalaryProfileData>(site, "employee", { employeeId: employee, month }),
+    enabled: canView,
     gcTime: 0,
   });
+  const history = useQuery({
+    queryKey: [...scope, site, "profileHistory", employee],
+    queryFn: () => requestPayroll<SalaryProfileData>(site, "employee", { employeeId: employee }),
+    enabled: canView,
+    gcTime: 0,
+  });
+  const currentMonth = result.data?.liabilities[0];
+  const approved =
+    currentMonth && ["approved", "partially_paid", "paid"].includes(currentMonth.status);
+  const estimate = useQuery({
+    queryKey: [...scope, site, "profileEstimate", employee, month],
+    queryFn: async () => {
+      const response = await runPayroll({
+        data: { site, employeeId: employee, month, preview: true },
+      });
+      if (!response.ok) throw new Error(response.message);
+      return response.estimate;
+    },
+    enabled:
+      canView &&
+      result.isSuccess &&
+      (!currentMonth || currentMonth.status === "draft") &&
+      access.data?.capabilities.includes("generate") === true,
+    retry: false,
+    gcTime: 0,
+  });
+
+  if (access.isPending) return <p role="status">Checking salary access…</p>;
+  if (!canView)
+    return (
+      <p className="text-sm text-muted-foreground">
+        Your account cannot view salary information for this site.
+      </p>
+    );
   if (result.isPending) return <p role="status">Loading salary…</p>;
   if (result.isError)
     return (
       <p role="alert" className="text-sm text-destructive">
-        {result.error.message}
+        {result.error.message} Try reopening the Salary tab.
       </p>
     );
 
   const current = result.data.structures.find((revision) => revision.effective_from <= now.date);
-  const money = (value: string) => `BDT ${formatMoney(BigInt(value))}`;
+  const rates = current ? salaryRates(current) : null;
+  const calculation = currentMonth?.calculation;
+  const savedDays = calculation?.days ?? [];
+  const durations = (key: string) =>
+    savedDays.length ? savedDays.reduce((total, day) => total + Number(day[key] ?? 0), 0) : null;
+  const savedAdvanceBalance = result.data.advances.reduce(
+    (total, advance) => total + BigInt(advance.balance),
+    0n,
+  );
+  const earned = (regular?: string, overtime?: string) =>
+    regular == null ? null : BigInt(regular) + BigInt(overtime ?? 0);
+
   return (
-    <div className="grid gap-3 text-sm">
-      <section className="rounded-md border p-3">
+    <div className="grid gap-4 text-sm">
+      <section className="grid gap-3 rounded-lg border p-3">
         <h3 className="font-semibold">Current salary structure</h3>
-        {current ? (
-          <p className="mt-1">
-            {money(current.monthly_basic)} · {current.category} · {current.method} · Effective{" "}
-            {current.effective_from}
-          </p>
+        {current && rates ? (
+          <>
+            <p className="text-muted-foreground">
+              {salaryMethodName(current.method)} · Effective {current.effective_from}
+            </p>
+            <PayrollFigures
+              items={[
+                ["Monthly basic salary", payrollMoney(current.monthly_basic)],
+                ["Hourly rate", payrollMoney(rates.hourly)],
+                ["Daily rate", payrollMoney(rates.daily)],
+                ["Standard hours per day", hoursAndMinutes(current.standard_daily_minutes)],
+              ]}
+            />
+          </>
         ) : (
-          <p className="mt-1 text-muted-foreground">No current salary structure.</p>
+          <p className="text-muted-foreground">
+            No current salary structure. Ask a payroll administrator to add the agreed rates and
+            working hours.
+          </p>
         )}
       </section>
-      <section className="rounded-md border p-3">
-        <h3 className="font-semibold">Monthly payroll history</h3>
-        {result.data.liabilities.length ? (
-          <ul className="mt-1 space-y-1">
-            {result.data.liabilities.map((row) => (
-              <li key={row.id}>
-                {row.month.slice(0, 7)} · {row.status.replaceAll("_", " ")} · {money(row.net)}
-                {row.status !== "draft" && row.status !== "historical"
-                  ? ` · ${money((BigInt(row.net) - BigInt(row.paid)).toString())} outstanding`
-                  : ""}
+      <section className="grid gap-3 rounded-lg border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">This month’s earnings</h3>
+          <PayrollStatus status={currentMonth?.status ?? null} configured={!!current} />
+        </div>
+        <PayrollFigures
+          items={[
+            [
+              "Regular hours",
+              hoursAndMinutes(estimate.data?.regularMinutes ?? durations("regularMinutes")),
+            ],
+            [
+              "Payable overtime",
+              hoursAndMinutes(
+                estimate.data?.overtimeMinutes ?? durations("payableOvertimeMinutes"),
+              ),
+            ],
+            [
+              "Earned before extras or deductions",
+              payrollMoney(
+                earned(
+                  estimate.data?.regular ?? calculation?.regular,
+                  estimate.data?.overtime ?? calculation?.overtime,
+                ),
+              ),
+            ],
+            ["Allowances", payrollMoney(estimate.data?.allowances ?? calculation?.allowances)],
+            ["Deductions", payrollMoney(estimate.data?.deductions ?? calculation?.deductions)],
+            ["Advance balance", payrollMoney(savedAdvanceBalance)],
+            [
+              "Estimated amount payable",
+              payrollMoney(
+                estimate.data?.net ?? (currentMonth?.status === "draft" ? currentMonth.net : null),
+              ),
+            ],
+            ["Approved salary", payrollMoney(approved ? currentMonth.net : null)],
+            ["Paid", payrollMoney(approved ? currentMonth.paid : null)],
+            [
+              "Still to pay",
+              payrollMoney(approved ? BigInt(currentMonth.net) - BigInt(currentMonth.paid) : null),
+            ],
+          ]}
+        />
+        {estimate.data?.issueCount ? (
+          <p className="text-muted-foreground">
+            The estimate includes {estimate.data.issueCount} flagged items. Open payroll to review
+            them before approval.
+          </p>
+        ) : null}
+        {estimate.isFetching && (
+          <p role="status" className="text-muted-foreground">
+            Updating the attendance estimate…
+          </p>
+        )}
+        {!currentMonth && !estimate.data && !estimate.isFetching && (
+          <p className="text-muted-foreground">
+            No salary calculation has been saved for this month.
+          </p>
+        )}
+        {savedDays.length > 0 && <DailyPayroll days={savedDays} />}
+      </section>
+      <details className="rounded-lg border p-3">
+        <summary className="cursor-pointer py-1 font-medium">
+          Payment history for this month
+        </summary>
+        {result.data.payments.length ? (
+          <ul className="mt-2 divide-y">
+            {result.data.payments.map((row) => (
+              <li className="break-words py-2" key={row.id}>
+                {row.paid_on} · {payrollMoney(row.amount)} · {row.reference}
+                {row.reverses ? " · Reversal" : ""}
               </li>
             ))}
           </ul>
         ) : (
-          <p className="mt-1 text-muted-foreground">No payroll history.</p>
+          <p className="mt-2 text-muted-foreground">
+            No payments have been recorded for this month.
+          </p>
         )}
-      </section>
-      <Button asChild variant="outline" className="justify-self-start">
-        <Link to="/site-office/salary" search={{ employee }}>
-          Open employee payroll
+      </details>
+      <details className="rounded-lg border p-3">
+        <summary className="cursor-pointer py-1 font-medium">Salary changes</summary>
+        <ul className="mt-2 divide-y">
+          {result.data.structures.map((row) => (
+            <li className="py-2" key={row.id}>
+              {row.effective_from} · {salaryMethodName(row.method)} ·{" "}
+              {payrollMoney(row.monthly_basic)}
+            </li>
+          ))}
+        </ul>
+        {!result.data.structures.length && (
+          <p className="mt-2 text-muted-foreground">No salary settings have been saved.</p>
+        )}
+      </details>
+      <details className="rounded-lg border p-3">
+        <summary className="cursor-pointer py-1 font-medium">Monthly payroll history</summary>
+        {history.isPending && <p role="status">Loading payroll history…</p>}
+        {history.isError && (
+          <p role="alert" className="text-destructive">
+            {history.error.message}
+          </p>
+        )}
+        <ul className="mt-2 divide-y">
+          {history.data?.liabilities.map((row) => (
+            <li className="flex flex-wrap items-center justify-between gap-2 py-2" key={row.id}>
+              <span>
+                {row.month.slice(0, 7)} · {payrollMoney(row.net)}
+              </span>
+              <PayrollStatus status={row.status} configured={!!current} />
+              <Link
+                className="font-medium text-primary underline"
+                to="/site-office/salary"
+                search={{ employee, month: row.month }}
+              >
+                Open month
+              </Link>
+            </li>
+          ))}
+        </ul>
+        {history.data?.liabilities.length === 0 && (
+          <p className="mt-2 text-muted-foreground">No payroll history yet.</p>
+        )}
+      </details>
+      <Button asChild className="justify-self-start">
+        <Link to="/site-office/salary" search={{ employee, month }}>
+          Open payroll and salary slip
         </Link>
       </Button>
     </div>

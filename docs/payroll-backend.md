@@ -78,3 +78,10 @@ To exercise the migration ledger as well, set `SIMEX_STAGE_SUPABASE_CLI` to the 
 ### Read-only hosted inventory
 
 With an authorized database connection, open a read-only transaction and inspect the catalogs before planning deployment. Check ledger existence first with `to_regclass('supabase_migrations.schema_migrations')` and `to_regclass('drizzle.__drizzle_migrations')`. If a ledger exists, read its versions and compare them with repository migrations. Inventory the expected attendance tables and functions with `information_schema.columns` and `pg_catalog.pg_proc`, and inspect relation policies with `pg_policies`. End the inspection with `ROLLBACK`. A denied read is a deployment blocker until an authorized project administrator can reconcile the hosted baseline.
+
+## Using the payroll workspace
+
+- Start in Overview and select a payroll month. Opening a metric takes you to the matching employee status or report. The estimate is the sum of saved drafts. Advance totals show advances issued in the selected month and require report access.
+- Use Employees to set up agreed rates or import an Excel workbook. The preview can correct employee matches, column mappings and individual salary structure rows before confirmation. Changing column mappings reloads the same workbook and starts a fresh match review.
+- Monthly Payroll shows the current employee’s checklist, saved calculation and issues to resolve. Drafts are saved by employee and month. To resume, return to the month and select Pending approvals. Only an authorized approver can lock the reviewed revision. Use Advances & Adjustments for expenses, deductions and repayments.
+- The Salary tab on an employee profile separates the current structure and month from history. Use a month link to open its payroll and available salary slip. Reports keep the existing export permissions and display expandable records on smaller screens.
