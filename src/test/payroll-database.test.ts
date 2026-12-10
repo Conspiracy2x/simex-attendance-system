@@ -85,19 +85,26 @@ beforeAll(async () => {
     );
     grant usage on schema auth to anon,authenticated,service_role;
     create schema storage;
+    create table storage.buckets (
+      id text primary key,name text not null,public boolean default false,
+      file_size_limit bigint,allowed_mime_types text[]
+    );
+    alter default privileges in schema public grant all on tables to anon,authenticated;
     create table storage.objects (
       id uuid primary key default gen_random_uuid(),bucket_id text,name text,owner_id text,
       created_at timestamptz default now(),metadata jsonb default '{}'
     );
     alter table storage.objects enable row level security;
   `);
-  for (const directory of ["drizzle/migrations", "supabase/migrations"]) {
-    for (const file of readdirSync(directory)
-      .filter((file) => file.endsWith(".sql"))
-      .sort()) {
-      await db.exec(readFileSync(`${directory}/${file}`, "utf8"));
-    }
-  }
+  const directory = "supabase/migrations";
+  const migrations = readdirSync(directory)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  const baseline = readFileSync(`${directory}/${migrations[0]}`, "utf8");
+  await db.exec("insert into storage.buckets(id,name) values ('unexpected','unexpected')");
+  await expect(db.exec(baseline)).rejects.toThrow(/requires an empty Attendance destination/);
+  await db.exec("delete from storage.buckets where id = 'unexpected'");
+  for (const file of migrations) await db.exec(readFileSync(`${directory}/${file}`, "utf8"));
 
   await db.exec(`
     alter table auth.users disable trigger simex_user_created;
@@ -542,5 +549,35 @@ describe.sequential("isolated payroll database lifecycle", () => {
     expect(first).toHaveLength(100);
     expect(last).toHaveLength(75);
     expect(new Set([...first, ...last].map((item) => item.id)).size).toBe(175);
+  });
+});
+
+it("installs private photo storage and leaves initial Developer enrollment unarmed", async () => {
+  await role("");
+  await db.exec("reset role");
+  const {
+    rows: [setup],
+  } = await db.query<{
+    bootstrap_count: number;
+    public: boolean;
+    allowed_mime_types: string[];
+    anonymous_employee_read: boolean;
+    manager_attendance_write: boolean;
+    authenticated_profile_insert: boolean;
+  }>(`
+    select (select count(*)::int from public.system_bootstrap) as bootstrap_count,
+      b.public, b.allowed_mime_types,
+      has_table_privilege('anon', 'public.employees', 'SELECT') as anonymous_employee_read,
+      has_table_privilege('authenticated', 'public.attendance_records', 'INSERT') as manager_attendance_write,
+      has_table_privilege('authenticated', 'public.profiles', 'INSERT') as authenticated_profile_insert
+    from storage.buckets b where id='attendance-photos'
+  `);
+  expect(setup).toEqual({
+    bootstrap_count: 0,
+    public: false,
+    allowed_mime_types: ["image/webp", "image/jpeg"],
+    anonymous_employee_read: false,
+    manager_attendance_write: false,
+    authenticated_profile_insert: false,
   });
 });

@@ -10,63 +10,63 @@ export interface PlaceResult {
   latitude: number;
   longitude: number;
 }
-const GATEWAY_URL = "https://connector-gateway.lovable.dev/google_maps";
+
 const input = z.object({
   query: z.string().trim().min(2).max(120),
   near: z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)]).nullable(),
 });
-const UNAVAILABLE = "Place search is not available right now. Enter GPS coordinates instead.";
+const location = z.object({
+  place_id: z.string().min(1),
+  name: z.string().optional(),
+  address_line1: z.string().optional(),
+  formatted: z.string().min(1),
+  lat: z.number().min(-90).max(90),
+  lon: z.number().min(-180).max(180),
+});
+const responseBody = z.object({ results: z.array(z.unknown()) });
+const unavailable = "Place search is not available right now. Enter GPS coordinates instead.";
 
-/** Finds places by address, area or name for the site map. Signed-in people only; five results at most. */
 export const searchPlaces = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d) => input.parse(d))
-  .handler(async ({ data }): Promise<{ results: PlaceResult[]; error: string | null }> => {
-    const lovableKey = process.env["LOVABLE_API_KEY"];
-    const mapsKey = process.env["GOOGLE_MAPS_API_KEY"];
-    if (!lovableKey || !mapsKey) {
-      console.error("Place search: Google Maps connection is not configured");
-      return { results: [], error: UNAVAILABLE };
-    }
+  .inputValidator((value) => input.parse(value))
+  .handler(async ({ context, data }): Promise<{ results: PlaceResult[]; error: string | null }> => {
+    const apiKey = process.env["GEOAPIFY_API_KEY"];
+    const { data: allowed, error } = await context.supabase.rpc("is_site_admin");
+    if (!apiKey || error || !allowed) return { results: [], error: unavailable };
+
     const [latitude, longitude] = data.near ?? [23.8103, 90.4125];
-    const response = await fetch(`${GATEWAY_URL}/places/v1/places:searchText`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${lovableKey}`,
-        "X-Connection-Api-Key": mapsKey,
-        "Content-Type": "application/json",
-        "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress,places.location",
-      },
-      body: JSON.stringify({
-        textQuery: data.query,
-        pageSize: 5,
-        locationBias: { circle: { center: { latitude, longitude }, radius: 50000 } },
-      }),
-    });
-    if (!response.ok) {
-      console.error(`Place search failed [${response.status}]: ${await response.text()}`);
-      return { results: [], error: UNAVAILABLE };
+    const url = new URL("https://api.geoapify.com/v1/geocode/search");
+    url.search = new URLSearchParams({
+      text: data.query,
+      limit: "5",
+      format: "json",
+      filter: "countrycode:bd",
+      bias: `proximity:${longitude},${latitude}`,
+      apiKey,
+    }).toString();
+
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(6_000) });
+      if (!response.ok) return { results: [], error: unavailable };
+      const parsed = responseBody.safeParse(await response.json());
+      if (!parsed.success) return { results: [], error: unavailable };
+      const seen = new Set<string>();
+      const results: PlaceResult[] = [];
+      for (const candidate of parsed.data.results.slice(0, 5)) {
+        const result = location.safeParse(candidate);
+        if (!result.success || seen.has(result.data.place_id)) continue;
+        const place = result.data;
+        seen.add(place.place_id);
+        results.push({
+          id: place.place_id,
+          name: place.name || place.address_line1 || place.formatted,
+          address: place.formatted,
+          latitude: place.lat,
+          longitude: place.lon,
+        });
+      }
+      return { results, error: null };
+    } catch {
+      return { results: [], error: unavailable };
     }
-    const body = (await response.json()) as {
-      places?: {
-        id?: string;
-        displayName?: { text?: string };
-        formattedAddress?: string;
-        location?: { latitude?: number; longitude?: number };
-      }[];
-    };
-    const results: PlaceResult[] = [];
-    for (const p of body.places ?? []) {
-      const lat = p.location?.latitude;
-      const lng = p.location?.longitude;
-      if (!p.id || typeof lat !== "number" || typeof lng !== "number") continue;
-      results.push({
-        id: p.id,
-        name: p.displayName?.text ?? p.formattedAddress ?? "Place",
-        address: p.formattedAddress ?? "",
-        latitude: lat,
-        longitude: lng,
-      });
-    }
-    return { results, error: null };
   });

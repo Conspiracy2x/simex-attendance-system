@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, openSync } from "node:fs";
@@ -88,8 +88,14 @@ try {
     create schema auth;
     grant usage on schema auth to anon,authenticated,service_role;
     create schema storage;
+    create table storage.buckets (
+      id text primary key,name text not null,public boolean default false,
+      file_size_limit bigint,allowed_mime_types text[]
+    );
     create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text,name text,owner_id text,created_at timestamptz default now(),metadata jsonb default '{}');
     alter table storage.objects enable row level security;
+    grant usage on schema storage to authenticated;
+    grant select, insert on storage.objects to authenticated;
   `);
   await db.query(
     `create role authenticator noinherit login password '${password}'; grant anon,authenticated,service_role to authenticator;`,
@@ -115,13 +121,90 @@ try {
     "gotrue.log",
   );
   await wait(baseAuth + "/health", auth);
+  const migrations = readdirSync("supabase/migrations")
+    .filter((n) => n.endsWith(".sql"))
+    .sort();
+  const cli = process.env.SIMEX_STAGE_SUPABASE_CLI;
+  if (cli) {
+    const target = "--remote=" + uri() + "?sslmode=disable";
+    const cliEnvironment = {
+      PATH: process.env.PATH,
+      SUPABASE_HOME: mkdtempSync(path.join(root, "cli-")),
+      SUPABASE_TELEMETRY_DISABLED: "1",
+      SUPABASE_NO_UPDATE_NOTIFIER: "1",
+    };
+    const push = (args) =>
+      spawnSync(cli, ["db", "push", target, "--yes", ...args], {
+        encoding: "utf8",
+        env: cliEnvironment,
+        timeout: 30_000,
+      });
+    const result = push([]);
+    if (result.status !== 0)
+      throw new Error("Isolated Supabase CLI apply failed: " + result.stderr);
+    const ledger = await db.query(
+      "select version from supabase_migrations.schema_migrations order by version",
+    );
+    assert.deepEqual(
+      ledger.rows.map(({ version }) => version),
+      migrations.map((file) => file.split("_")[0]),
+    );
+    const repeat = push(["--dry-run"]);
+    assert.equal(repeat.status, 0);
+    assert.match(repeat.stdout + repeat.stderr, /up to date/i);
+    console.log("Supabase CLI recorded both migrations once; repeat dry-run is current.");
+  } else {
+    for (const file of migrations) {
+      await db.query(readFileSync("supabase/migrations/" + file, "utf8"));
+      console.log("Isolated migration applied:", file);
+    }
+  }
+  assert.equal((await db.query("select * from public.system_bootstrap")).rowCount, 0);
+  assert.equal(
+    (await db.query("select public from storage.buckets where id='attendance-photos'")).rows[0]
+      .public,
+    false,
+  );
+  assert.ok(
+    (await http(baseAuth, "/signup", pub, { email: "uninvited@example.test", password })).status >=
+      400,
+  );
+  await db.query("insert into public.system_bootstrap(singleton,developer_email) values(true,$1)", [
+    "synthetic-developer@example.test",
+  ]);
   const identities = {};
+  const site = randomUUID(),
+    site2 = randomUUID(),
+    employee = randomUUID();
   for (const role of ["developer", "manager", "admin"]) {
     const email = `synthetic-${role}@example.test`;
-    const user = pass(
-      await http(baseAuth, "/admin/users", service, { email, password, email_confirm: true }),
-      "create synthetic user",
-    );
+    let user;
+    if (role === "developer") {
+      user = pass(
+        await http(baseAuth, "/admin/users", service, { email, password, email_confirm: true }),
+        "create initial synthetic Developer",
+      );
+    } else {
+      await db.query("select set_config('request.jwt.claim.sub',$1,false)", [
+        identities.developer.id,
+      ]);
+      const code = (await db.query("select public.create_invitation($1,1) as code", [email]))
+        .rows[0].code;
+      const signup = pass(
+        await http(baseAuth, "/signup", pub, { email, password, data: { invitation_code: code } }),
+        "invited signup",
+      );
+      user = signup.user;
+      const account = await db.query("select status from public.account_access where user_id=$1", [
+        user.id,
+      ]);
+      assert.equal(account.rows[0].status, "pending_approval");
+      await db.query("select public.manage_account($1,'active',$2,ARRAY['site_office'],$3,'{}')", [
+        user.id,
+        role,
+        role === "manager" ? [site] : [],
+      ]);
+    }
     const login = pass(
       await http(baseAuth, "/token?grant_type=password", null, { email, password }),
       "password sign-in",
@@ -129,28 +212,13 @@ try {
     assert.equal(user.id, login.user.id);
     identities[role] = { id: user.id, token: login.access_token, session: login };
   }
-  for (const dir of ["drizzle/migrations", "supabase/migrations"])
-    for (const file of readdirSync(dir)
-      .filter((n) => n.endsWith(".sql"))
-      .sort()) {
-      await db.query(readFileSync(dir + "/" + file, "utf8"));
-      console.log("Isolated migration applied:", file);
-    }
-  const site = randomUUID(),
-    site2 = randomUUID(),
-    employee = randomUUID(),
-    manager = identities.manager,
+  const manager = identities.manager,
     dev = identities.developer;
-  for (const [role, identity] of Object.entries(identities)) {
-    await db.query(
-      "insert into public.account_access(user_id,status,modules,site_ids) values($1,'active','{site_office}',$2)",
-      [identity.id, role === "manager" ? [site] : []],
-    );
-    await db.query("insert into public.user_roles(user_id,role) values($1,$2)", [
-      identity.id,
-      role,
-    ]);
-  }
+  assert.equal(
+    (await db.query("select claimed_user_id from public.system_bootstrap")).rows[0].claimed_user_id,
+    dev.id,
+  );
+  console.log("Uninvited signup blocked, initial Developer claimed and invited staff approved.");
   await db.query(
     "insert into public.sites(id,name,code,working_days) values($1,'Synthetic A','S1','{0,1,2,3,4,5,6}'),($2,'Synthetic B','S2','{0,1,2,3,4,5,6}')",
     [site, site2],
@@ -161,7 +229,7 @@ try {
   );
   await db.query("update public.sites set latitude=23,longitude=90,policy=$2 where id=$1", [
     site,
-    { morningOpen: "00:00" },
+    { morningOpen: "00:00", afternoonOpen: "00:00" },
   ]);
   rest = launch(
     "postgrest",
@@ -245,6 +313,11 @@ try {
     _photo_paths: [],
     _gps_age_s: 0,
   };
+  const attendanceRpc = (token, details) =>
+    http(baseRest, "/rpc/submit_attendance", token, details);
+  for (const invalid of [{ _lat: null }, { _lat: 24 }, { _accuracy: 1000 }, { _gps_age_s: 601 }]) {
+    assert.ok((await attendanceRpc(manager.token, { ...capture, ...invalid })).status >= 400);
+  }
   const recorded = pass(
     await http(baseRest, "/rpc/submit_attendance", manager.token, capture),
     "QR attendance",
@@ -267,6 +340,57 @@ try {
     "attendance summary",
   );
   assert.equal(attendance.length, 1);
+  const team = randomUUID();
+  pass(
+    await http(baseRest, "/teams", manager.token, {
+      id: team,
+      site_id: site,
+      name: "Synthetic Team",
+    }),
+    "site-scoped team creation",
+  );
+  assert.ok(
+    (await http(baseRest, "/teams", manager.token, { site_id: site2, name: "Unassigned" }))
+      .status >= 400,
+  );
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [manager.id]);
+  await db.query("set role authenticated");
+  const individualPhoto = site + "/synthetic-individual.webp";
+  const teamPhoto = site + "/synthetic-team.jpg";
+  try {
+    const addObject =
+      "insert into storage.objects(bucket_id,name,owner_id,metadata) values('attendance-photos',$1,$2,jsonb_build_object('size',100))";
+    await assert.rejects(
+      db.query(addObject, [site2 + "/blocked.jpg", manager.id]),
+      /row-level security/,
+    );
+    for (const photo of [individualPhoto, teamPhoto])
+      await db.query(addObject, [photo, manager.id]);
+    assert.equal((await db.query("select name from storage.objects")).rowCount, 2);
+  } finally {
+    await db.query("reset role");
+  }
+  for (const [mode, event, photo] of [
+    ["individual", "morning_out", individualPhoto],
+    ["team", "afternoon_in", teamPhoto],
+  ]) {
+    const submitted = pass(
+      await attendanceRpc(manager.token, {
+        ...capture,
+        _client_ref: randomUUID(),
+        _team_id: mode === "team" ? team : null,
+        _mode: mode,
+        _event: event,
+        _photo_paths: [photo],
+      }),
+      mode + " photo attendance",
+    );
+    assert.equal(submitted.recorded, 1);
+  }
+  assert.equal((await db.query("select storage_path from public.attendance_photos")).rowCount, 2);
+  console.log(
+    "GPS rejection, scoped team writes, photo metadata RLS and individual/team receipt checks passed.",
+  );
   const installment = {
     liabilityId: lid,
     id: randomUUID(),
