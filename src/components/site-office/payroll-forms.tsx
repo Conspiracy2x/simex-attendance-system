@@ -5,6 +5,8 @@ import type { Json } from "@/integrations/supabase/types";
 import { CAPABILITIES } from "@/lib/payroll/api";
 import { PAYROLL_CATEGORIES, PAYROLL_METHODS } from "@/lib/payroll/calculation";
 import { field, quantity, rupees } from "@/lib/payroll/form-values";
+import { formatMoney, roundRatio } from "@/lib/payroll/money";
+import { salaryMethodName } from "@/lib/payroll/presentation";
 import { inputClass } from "./ui";
 
 export function Control({
@@ -15,6 +17,7 @@ export function Control({
   required = true,
   initial,
   step,
+  hint,
 }: {
   label: string;
   name: string;
@@ -23,10 +26,14 @@ export function Control({
   required?: boolean;
   initial?: string;
   step?: string;
+  hint?: string;
 }) {
   return (
     <label className="grid gap-1 text-sm font-medium">
-      {label}
+      <span>
+        {label}
+        {!required && <small className="ml-1 font-normal text-muted-foreground">(optional)</small>}
+      </span>
       {options ? (
         <select name={name} className={inputClass} required={required} defaultValue={initial ?? ""}>
           <option value="">{required ? "Select" : "None"}</option>
@@ -49,6 +56,7 @@ export function Control({
           {...(step === undefined ? {} : { step })}
         />
       )}
+      {hint && <small className="font-normal text-muted-foreground">{hint}</small>}
     </label>
   );
 }
@@ -75,11 +83,15 @@ export function PayrollForm({
   children,
   submit,
   button = "Save",
+  open,
+  onValues,
 }: {
   title: string;
   children: ReactNode;
   submit: (data: FormData) => Promise<void>;
   button?: string;
+  open?: boolean;
+  onValues?: (data: FormData) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -93,6 +105,7 @@ export function PayrollForm({
     try {
       await submit(new FormData(form));
       form.reset();
+      onValues?.(new FormData(form));
       setFailed(false);
       setMessage("Saved.");
     } catch (error) {
@@ -103,9 +116,13 @@ export function PayrollForm({
     }
   };
   return (
-    <details className="rounded-lg border bg-card p-3">
+    <details open={open} className="rounded-lg border bg-card p-3">
       <summary className="cursor-pointer py-1 font-medium">{title}</summary>
-      <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={(event) => void save(event)}>
+      <form
+        className="mt-3 grid gap-3 sm:grid-cols-2"
+        onSubmit={(event) => void save(event)}
+        onChange={onValues ? (event) => onValues(new FormData(event.currentTarget)) : undefined}
+      >
         {children}
         <div className="space-y-2 sm:col-span-2">
           <Button disabled={busy} type="submit">
@@ -130,9 +147,34 @@ const optionalMoney = (data: FormData, key: string) =>
   field(data, key) ? rupees(field(data, key)) : null;
 
 export function StructureForm({ employeeId, submit }: { employeeId: string; submit: Save }) {
+  const [values, setValues] = useState<FormData | null>(null);
+  const method = values ? field(values, "method") : "";
+  let preview: { hourly: string; daily: string; monthly: string } | null = null;
+  if (values && field(values, "basic")) {
+    try {
+      const basic = BigInt(rupees(field(values, "basic")));
+      const minutes = BigInt(quantity(values, "hours", 60));
+      const days = BigInt(quantity(values, "days"));
+      const hourly = field(values, "hourly")
+        ? BigInt(rupees(field(values, "hourly")))
+        : roundRatio(basic * 60n, minutes);
+      const daily = field(values, "daily")
+        ? BigInt(rupees(field(values, "daily")))
+        : roundRatio(basic, days);
+      preview = {
+        monthly: formatMoney(basic),
+        hourly: formatMoney(hourly),
+        daily: formatMoney(daily),
+      };
+    } catch {
+      // Wait for valid inputs before showing a calculated rate.
+    }
+  }
   return (
     <PayrollForm
-      title="Add salary revision"
+      title="Set up or revise salary"
+      button="Save salary details"
+      onValues={setValues}
       submit={(data) =>
         submit("structure", {
           employeeId,
@@ -156,39 +198,94 @@ export function StructureForm({ employeeId, submit }: { employeeId: string; subm
         })
       }
     >
-      <Control label="Category" name="category" options={PAYROLL_CATEGORIES} />
-      <Control label="Calculation method" name="method" options={PAYROLL_METHODS} />
+      <p className="text-sm text-muted-foreground sm:col-span-2">
+        Enter the employee’s agreed salary and standard working time. A salary change starts on its
+        effective date and keeps earlier revisions in history.
+      </p>
+      <Control label="Salary category" name="category" options={PAYROLL_CATEGORIES} />
       <Control
-        label="Custom basis"
-        name="basis"
-        required={false}
-        options={["monthly", "hourly", "daily"]}
+        label="How is this employee paid?"
+        name="method"
+        options={PAYROLL_METHODS.map((value) => ({ value, label: salaryMethodName(value) }))}
       />
+      {method === "custom" && (
+        <Control
+          label="Custom calculation basis"
+          name="basis"
+          options={["monthly", "hourly", "daily"]}
+        />
+      )}
       <Control label="Effective from" name="date" type="date" />
-      <Control label="Monthly basic (BDT)" name="basic" />
-      <Control label="Standard monthly hours" name="hours" type="number" step="any" initial="240" />
-      <Control label="Standard monthly working days" name="days" type="number" initial="30" />
       <Control
-        label="Standard daily hours"
-        name="dailyHours"
+        label="Monthly basic salary (BDT)"
+        name="basic"
+        hint="The agreed basic amount before overtime, extras or deductions."
+      />
+      <Control
+        label="Standard monthly hours"
+        name="hours"
         type="number"
         step="any"
-        initial="8"
+        hint="Use the agreed monthly hours to calculate an hourly rate."
       />
-      <Control label="Hourly rate override (BDT)" name="hourly" required={false} />
-      <Control label="Daily rate override (BDT)" name="daily" required={false} />
-      <Control label="Overtime rate override (BDT/hour)" name="overtime" required={false} />
-      {["Food", "Mobile", "Other"].map((name) => (
-        <div key={name} className="grid gap-2">
-          <Control label={`${name} allowance (BDT)`} name={name} required={false} />
+      <Control
+        label="Standard monthly working days"
+        name="days"
+        type="number"
+        hint="Use the agreed number of working days to calculate a daily rate."
+      />
+      <Control label="Standard daily hours" name="dailyHours" type="number" step="any" />
+      <div className="rounded-lg border bg-muted/30 p-3 text-sm sm:col-span-2" aria-live="polite">
+        <p className="font-medium">Rate preview</p>
+        <p className="mt-1 text-muted-foreground">
+          {preview
+            ? `BDT ${preview.monthly} monthly basic · BDT ${preview.hourly} per hour · BDT ${preview.daily} per day`
+            : "Enter basic salary, monthly hours and working days to see the calculated rates."}
+        </p>
+        <p className="mt-1 text-muted-foreground">
+          Monthly pay is calculated from attendance, the approved policy and any adjustments.
+        </p>
+      </div>
+      <details className="rounded-lg border p-3 sm:col-span-2">
+        <summary className="cursor-pointer text-sm font-medium">
+          Custom rates and recurring allowances
+        </summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <Control
-            label={`${name} allowance basis`}
-            name={`${name}-basis`}
-            options={["monthly", "daily", "prorated"]}
-            initial="monthly"
+            label="Custom hourly rate (BDT)"
+            name="hourly"
+            required={false}
+            hint="Leave blank to calculate it from monthly basic salary."
           />
+          <Control
+            label="Custom daily rate (BDT)"
+            name="daily"
+            required={false}
+            hint="Leave blank to calculate it from monthly basic salary."
+          />
+          <Control
+            label="Custom overtime rate (BDT/hour)"
+            name="overtime"
+            required={false}
+            hint="Leave blank to use the site’s approved overtime policy."
+          />
+          {["Food", "Mobile", "Other"].map((name) => (
+            <div key={name} className="grid gap-2">
+              <Control label={`${name} allowance (BDT)`} name={name} required={false} />
+              <Control
+                label={`How to pay the ${name.toLowerCase()} allowance`}
+                name={`${name}-basis`}
+                options={[
+                  { value: "monthly", label: "Monthly" },
+                  { value: "daily", label: "Per day worked" },
+                  { value: "prorated", label: "In proportion to work" },
+                ]}
+                initial="monthly"
+              />
+            </div>
+          ))}
         </div>
-      ))}
+      </details>
     </PayrollForm>
   );
 }

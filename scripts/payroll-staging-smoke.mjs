@@ -539,7 +539,11 @@ try {
     );
     await wait("http://127.0.0.1:4173/", vite);
     const python = spawn("python", ["scripts/payroll-staging-browser.py"], {
-      env: { ...process.env, SIMEX_STAGE_BROWSER_SESSION: JSON.stringify(dev.session) },
+      env: {
+        ...process.env,
+        SIMEX_STAGE_BROWSER_SESSION: JSON.stringify(dev.session),
+        SIMEX_STAGE_RESTRICTED_SESSION: JSON.stringify(identities.admin.session),
+      },
       stdio: "inherit",
     });
     const status = await new Promise((resolve, reject) => {

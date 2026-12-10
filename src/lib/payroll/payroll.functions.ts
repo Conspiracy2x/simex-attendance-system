@@ -33,7 +33,19 @@ async function calculateForRequest(
   if (data.preview) {
     return {
       ok: true as const,
-      estimate: { net: calculation.net.toString(), issueCount: calculation.issues.length },
+      estimate: {
+        net: calculation.net.toString(),
+        regular: calculation.regular.toString(),
+        overtime: calculation.overtime.toString(),
+        allowances: calculation.allowances.toString(),
+        deductions: calculation.deductions.toString(),
+        regularMinutes: calculation.days.reduce((total, day) => total + day.regularMinutes, 0),
+        overtimeMinutes: calculation.days.reduce(
+          (total, day) => total + day.payableOvertimeMinutes,
+          0,
+        ),
+        issueCount: calculation.issues.length,
+      },
     };
   }
   const result = JSON.parse(

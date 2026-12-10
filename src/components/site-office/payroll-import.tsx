@@ -11,6 +11,7 @@ import {
   type HistoricalColumns,
   type EmployeeMatch,
 } from "@/lib/payroll/import-preview";
+import { PAYROLL_CATEGORIES, PAYROLL_METHODS } from "@/lib/payroll/calculation";
 import { formatMoney, parseMoney } from "@/lib/payroll/money";
 import {
   downloadPayrollTemplate,
@@ -27,6 +28,69 @@ type Candidate = {
   payload: Record<string, Json>;
 };
 type Mode = "structures" | "historical";
+type StructureRow = ReturnType<typeof readSalaryStructures>[number];
+type StructureHeader = (typeof STRUCTURE_HEADERS)[number];
+
+function structureCandidate(row: StructureRow): Candidate {
+  return {
+    key: `Structure row ${row.line}`,
+    name: row.name,
+    code: row.code,
+    issues: row.issues,
+    payload: {
+      code: row.code,
+      category: row.category,
+      method: row.method,
+      customBasis: row.customBasis || null,
+      effectiveFrom: row.effectiveDate,
+      monthlyBasic: encode(row.monthlyBasic),
+      monthlyMinutes: row.monthlyMinutes,
+      salaryDays: row.salaryDays,
+      standardDailyMinutes: row.standardDailyMinutes,
+      hourlyRate: encode(row.hourlyRate),
+      dailyRate: encode(row.dailyRate),
+      overtimeRate: encode(row.overtimeRate),
+      allowances: Object.entries({ Food: row.food, Mobile: row.mobile, Other: row.other }).flatMap(
+        ([id, value]) =>
+          value === null ? [] : [{ id, basis: "monthly", amount: value.toString() }],
+      ),
+      sourceLine: row.line,
+    },
+  };
+}
+
+function structureFields(candidate: Candidate): Record<StructureHeader, string> {
+  const { payload } = candidate;
+  const money = (value: Json | undefined) =>
+    typeof value === "string" ? formatMoney(BigInt(value)) : "";
+  const hours = (value: Json | undefined) => (typeof value === "number" ? String(value / 60) : "");
+  const allowance = (id: string) =>
+    Array.isArray(payload["allowances"])
+      ? payload["allowances"].find(
+          (item): item is Record<string, Json> =>
+            !!item && !Array.isArray(item) && typeof item === "object" && item["id"] === id,
+        )?.["amount"]
+      : undefined;
+  return {
+    "Employee ID": candidate.code,
+    Name: candidate.name,
+    Category: String(payload["category"] ?? ""),
+    Method: String(payload["method"] ?? ""),
+    "Custom basis": String(payload["customBasis"] ?? ""),
+    "Monthly Basic": money(payload["monthlyBasic"]),
+    "Monthly Hours": hours(payload["monthlyMinutes"]),
+    "Monthly Salary Days": String(payload["salaryDays"] ?? ""),
+    "Daily Hours": hours(payload["standardDailyMinutes"]),
+    "Hourly Rate": money(payload["hourlyRate"]),
+    "Daily Rate": money(payload["dailyRate"]),
+    "Overtime Rate": money(payload["overtimeRate"]),
+    "Food Allowance": money(allowance("Food")),
+    "Mobile Allowance": money(allowance("Mobile")),
+    "Other Allowance": money(allowance("Other")),
+    "Effective Date": String(payload["effectiveFrom"] ?? ""),
+  };
+}
+
 const encode = (value: bigint | null) => value?.toString() ?? null;
 
 const historicalFields = {
@@ -59,6 +123,8 @@ export function PayrollImport({
   employees: EmployeeMatch[];
   submit: (operation: string, payload: Record<string, Json>) => Promise<void>;
 }) {
+  const [workbook, setWorkbook] = useState<File | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("structures");
   const [custom, setCustom] = useState(false);
   const [mapping, setMapping] = useState<Record<string, string>>({});
@@ -89,13 +155,7 @@ export function PayrollImport({
 
   async function load(file: File) {
     setBusy(true);
-    setRows([]);
-    setMatches({});
-    setManualCodes({});
-    setEdits({});
-    setExcluded({});
-    setReviewed(false);
-    setPage(0);
+    setWorkbook(file);
     setMessage("");
     try {
       const contents = await file.arrayBuffer();
@@ -110,36 +170,7 @@ export function PayrollImport({
           )
         : {};
       if (mode === "structures" && first) {
-        for (const row of readSalaryStructures(first, overrides)) {
-          candidates.push({
-            key: `Structure row ${row.line}`,
-            name: row.name,
-            code: row.code,
-            issues: row.issues,
-            payload: {
-              code: row.code,
-              category: row.category,
-              method: row.method,
-              customBasis: row.customBasis || null,
-              effectiveFrom: row.effectiveDate,
-              monthlyBasic: encode(row.monthlyBasic),
-              monthlyMinutes: row.monthlyMinutes,
-              salaryDays: row.salaryDays,
-              standardDailyMinutes: row.standardDailyMinutes,
-              hourlyRate: encode(row.hourlyRate),
-              dailyRate: encode(row.dailyRate),
-              overtimeRate: encode(row.overtimeRate),
-              allowances: Object.entries({
-                Food: row.food,
-                Mobile: row.mobile,
-                Other: row.other,
-              }).flatMap(([id, value]) =>
-                value === null ? [] : [{ id, basis: "monthly", amount: value.toString() }],
-              ),
-              sourceLine: row.line,
-            },
-          });
-        }
+        candidates.push(...readSalaryStructures(first, overrides).map(structureCandidate));
       } else if (first) {
         const reference = custom
           ? []
@@ -211,6 +242,13 @@ export function PayrollImport({
         ).join(""),
       );
       setRows(candidates);
+      setMatches({});
+      setManualCodes({});
+      setEdits({});
+      setExcluded({});
+      setEditing(null);
+      setReviewed(false);
+      setPage(0);
       if (!candidates.length)
         setMessage("No salary rows were detected. Check the template or selected import type.");
     } catch (error) {
@@ -221,6 +259,46 @@ export function PayrollImport({
   }
 
   const unresolved = linked.filter((link) => !link.matched || link.duplicate).length;
+  const invalidSettings =
+    mode === "structures" ? current.filter((row) => row.issues.length).length : 0;
+  const step = !workbook
+    ? 0
+    : !rows.length || unresolved
+      ? 1
+      : invalidSettings
+        ? 3
+        : reviewed
+          ? 4
+          : 2;
+
+  function fixStructure(row: Candidate, data: FormData) {
+    const [edited] = readSalaryStructures([
+      STRUCTURE_HEADERS.map((value) => ({ value })),
+      STRUCTURE_HEADERS.map((header) => ({
+        value: String(data.get(`${row.key}:${header}`) ?? ""),
+      })),
+    ]);
+    if (!edited) {
+      setMessage("Enter the salary information before saving this row.");
+      return;
+    }
+    const next = structureCandidate({ ...edited, line: Number(row.payload["sourceLine"]) });
+    setRows((previous) =>
+      previous.map((candidate) => (candidate.key === row.key ? next : candidate)),
+    );
+    if (next.name !== row.name || next.code !== row.code) {
+      setMatches((previous) => ({ ...previous, [row.key]: "" }));
+      setManualCodes((previous) => ({ ...previous, [row.key]: "" }));
+    }
+    setReviewed(false);
+    setEditing(null);
+    setMessage(
+      next.issues.length
+        ? "Changes saved. Review the remaining issues on the row."
+        : "Salary details corrected. Review the employee match before importing.",
+    );
+  }
+
   function confirm() {
     return async (data: FormData) => {
       setBusy(true);
@@ -256,6 +334,7 @@ export function PayrollImport({
           rows: batch,
         });
         setRows([]);
+        setWorkbook(null);
         setReviewed(false);
         setMessage(`Imported ${batch.length} salary records.`);
       } catch (error) {
@@ -281,7 +360,28 @@ export function PayrollImport({
 
   return (
     <details className="rounded-lg border bg-card p-3">
-      <summary className="cursor-pointer font-medium">Import Excel workbook</summary>
+      <summary className="cursor-pointer py-1 font-medium">Import Excel workbook</summary>
+      <ol className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-5" aria-label="Import steps">
+        {[
+          "Upload",
+          "Match employees and columns",
+          "Review rows",
+          "Correct issues",
+          "Confirm import",
+        ].map((label, index) => (
+          <li
+            key={label}
+            aria-current={index === step ? "step" : undefined}
+            className="rounded-md border px-2 py-1.5 text-xs aria-[current=step]:border-primary aria-[current=step]:bg-brand-soft"
+          >
+            {index + 1}. {label}
+          </li>
+        ))}
+      </ol>
+      <p className="mt-3 text-sm text-muted-foreground">
+        Download a template or use your own workbook. After uploading, check the matches and fix any
+        flagged details here before confirming.
+      </p>
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         <Button variant="outline" onClick={() => void downloadTemplate("structures")}>
           Salary structure template
@@ -298,6 +398,7 @@ export function PayrollImport({
             onChange={(event) => {
               setMode(event.target.value as Mode);
               setRows([]);
+              setWorkbook(null);
               setMessage("");
             }}
           >
@@ -320,7 +421,10 @@ export function PayrollImport({
           />
         </label>
       </div>
-      {rows.length === 0 && (
+      {workbook && (
+        <p className="mt-2 break-all text-xs text-muted-foreground">Workbook: {workbook.name}</p>
+      )}
+      {!busy && (
         <details className="mt-3 rounded border p-2">
           <summary className="cursor-pointer text-sm">Custom worksheet columns</summary>
           <label className="mt-2 flex gap-2 text-sm">
@@ -329,7 +433,7 @@ export function PayrollImport({
               checked={custom}
               onChange={(event) => setCustom(event.target.checked)}
             />{" "}
-            Map columns on the first worksheet before uploading
+            Match columns on the first worksheet
           </label>
           {custom && (
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -363,6 +467,20 @@ export function PayrollImport({
               )}
             </div>
           )}
+          {workbook && (
+            <div className="mt-3 grid gap-1">
+              <Button
+                variant="outline"
+                className="justify-self-start"
+                onClick={() => void load(workbook)}
+              >
+                Apply column matches
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Changing columns reloads the same workbook. Review the new matches and edits.
+              </p>
+            </div>
+          )}
         </details>
       )}
       {message && (
@@ -379,7 +497,8 @@ export function PayrollImport({
           }}
         >
           <p className="text-sm">
-            {current.length} rows selected · {unresolved} unresolved or duplicate matches
+            {current.length} rows selected · {unresolved} employee matches to fix ·{" "}
+            {invalidSettings} salary rows to correct
           </p>
           {rows.slice(page * 15, page * 15 + 15).map((row) => {
             const link = linked[current.indexOf(row)];
@@ -392,9 +511,10 @@ export function PayrollImport({
                   <input
                     type="checkbox"
                     checked={!excluded[row.key]}
-                    onChange={(event) =>
-                      setExcluded({ ...excluded, [row.key]: !event.target.checked })
-                    }
+                    onChange={(event) => {
+                      setExcluded({ ...excluded, [row.key]: !event.target.checked });
+                      setReviewed(false);
+                    }}
                   />{" "}
                   Include row
                 </label>
@@ -405,9 +525,10 @@ export function PayrollImport({
                       <select
                         className={inputClass}
                         value={matches[row.key] ?? link?.matched?.id ?? ""}
-                        onChange={(event) =>
-                          setMatches({ ...matches, [row.key]: event.target.value })
-                        }
+                        onChange={(event) => {
+                          setMatches({ ...matches, [row.key]: event.target.value });
+                          setReviewed(false);
+                        }}
                       >
                         <option value="">Choose an employee</option>
                         {[
@@ -458,6 +579,68 @@ export function PayrollImport({
                         {issue}
                       </p>
                     ))}
+                    {mode === "structures" && (
+                      <div className="sm:col-span-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setEditing(editing === row.key ? null : row.key)}
+                        >
+                          {editing === row.key ? "Close salary fields" : "Edit salary fields"}
+                        </Button>
+                        {editing === row.key && (
+                          <fieldset className="mt-2 grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
+                            <legend className="px-1 text-sm font-medium">Correct this row</legend>
+                            {Object.entries(structureFields(row)).map(([header, value]) => {
+                              const options =
+                                header === "Category"
+                                  ? PAYROLL_CATEGORIES
+                                  : header === "Method"
+                                    ? PAYROLL_METHODS
+                                    : header === "Custom basis"
+                                      ? ["monthly", "hourly", "daily"]
+                                      : null;
+                              return (
+                                <label className="grid gap-1 text-sm" key={header}>
+                                  {header}
+                                  {options ? (
+                                    <select
+                                      className={inputClass}
+                                      name={`${row.key}:${header}`}
+                                      defaultValue={value}
+                                    >
+                                      <option value="">Choose an option</option>
+                                      {options.map((item) => (
+                                        <option key={item} value={item}>
+                                          {item}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      className={inputClass}
+                                      name={`${row.key}:${header}`}
+                                      defaultValue={value}
+                                      type={header === "Effective Date" ? "date" : "text"}
+                                    />
+                                  )}
+                                </label>
+                              );
+                            })}
+                            <Button
+                              type="button"
+                              className="justify-self-start"
+                              onClick={(event) => {
+                                if (event.currentTarget.form)
+                                  fixStructure(row, new FormData(event.currentTarget.form));
+                              }}
+                            >
+                              Save row corrections
+                            </Button>
+                          </fieldset>
+                        )}
+                      </div>
+                    )}
                     {mode === "historical" &&
                       (["gross", "net"] as const).map((key) => (
                         <label key={key} className="grid gap-1 text-sm">
@@ -465,12 +648,13 @@ export function PayrollImport({
                           <input
                             className={inputClass}
                             value={money(row, key)}
-                            onChange={(event) =>
+                            onChange={(event) => {
                               setEdits({
                                 ...edits,
                                 [row.key]: { ...edits[row.key], [key]: event.target.value },
-                              })
-                            }
+                              });
+                              setReviewed(false);
+                            }}
                           />
                         </label>
                       ))}
@@ -511,7 +695,17 @@ export function PayrollImport({
             />
             I reviewed employee matches, figures and cached values.
           </label>
-          <Button disabled={busy || !reviewed || !!unresolved || !current.length} type="submit">
+          <Button
+            disabled={
+              busy ||
+              !reviewed ||
+              !!unresolved ||
+              !!invalidSettings ||
+              !current.length ||
+              editing !== null
+            }
+            type="submit"
+          >
             Confirm import
           </Button>
         </form>
