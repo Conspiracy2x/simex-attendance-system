@@ -36,6 +36,13 @@ import {
   type Site,
   type Team,
 } from "@/lib/site-office";
+import {
+  downloadSkippedImport,
+  matchesImportFilter,
+  type ImportFilter,
+  type SkippedImportRow,
+} from "@/lib/import-review";
+import { ImportReviewControls } from "./import-review-controls";
 import { Field, inputClass } from "./ui";
 
 const TYPE_LABEL: Record<EmploymentType, string> = {
@@ -46,7 +53,13 @@ const TYPE_LABEL: Record<EmploymentType, string> = {
 };
 const PAGE_SIZE = 25;
 const INSERT_BATCH = 200;
-type Filter = "all" | ImportEntry["status"];
+function rowStatus(row: ImportEntry) {
+  return { matched: row.status === "existing", invalid: row.status === "invalid" };
+}
+
+function skippedRow(row: ImportEntry, reason: string): SkippedImportRow {
+  return { row: row.line, code: row.values["Employee ID"], name: row.values.Name, reason };
+}
 
 async function readTable(file: File): Promise<string[][]> {
   if (/\.csv$/i.test(file.name)) return parseCsv(await file.text());
@@ -104,12 +117,13 @@ export function EmployeeImportDialog({
   const [confirmedTeams, setConfirmedTeams] = useState(false);
   const [done, setDone] = useState<{
     added: number;
-    skipped: number;
-    invalid: number;
+    skipped: SkippedImportRow[];
     teamsCreated: number;
     failed: string[];
   } | null>(null);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<ImportFilter>("all");
+  const [excluded, setExcluded] = useState<ReadonlySet<number>>(new Set());
+  const [validOnly, setValidOnly] = useState(true);
   const [page, setPage] = useState(0);
   const [editLine, setEditLine] = useState<number | null>(null);
   const inProgress = useRef(false);
@@ -118,13 +132,34 @@ export function EmployeeImportDialog({
       new Set([...existing.map((employee) => employee.employee_code.toLowerCase()), ...foundCodes]),
     [existing, foundCodes],
   );
-  const result = useMemo(
-    () => drafts && validateImport(drafts, existingCodes, knownTeams),
-    [drafts, existingCodes, knownTeams],
-  );
+  const result = useMemo(() => {
+    if (!drafts) return null;
+    const entries = validateImport(drafts, existingCodes, knownTeams);
+    if (!excluded.size) return entries;
+    const selected = validateImport(
+      drafts.filter((row) => !excluded.has(row.line)),
+      existingCodes,
+      knownTeams,
+    );
+    const byLine = new Map(selected.entries.map((row) => [row.line, row]));
+    return {
+      ...selected,
+      entries: entries.entries.map((row) => byLine.get(row.line) ?? row),
+    };
+  }, [drafts, excluded, existingCodes, knownTeams]);
   const filtered = useMemo(
-    () => result?.entries.filter((row) => filter === "all" || row.status === filter) ?? [],
+    () => result?.entries.filter((row) => matchesImportFilter(filter, rowStatus(row))) ?? [],
     [filter, result],
+  );
+  const skipped = useMemo(
+    () =>
+      result?.entries.flatMap((row) => {
+        if (excluded.has(row.line)) return [skippedRow(row, "Excluded in the preview.")];
+        if (row.status === "existing") return [skippedRow(row, "Employee code already exists.")];
+        if (row.status === "invalid") return [skippedRow(row, row.problems.join(" "))];
+        return [];
+      }) ?? [],
+    [excluded, result],
   );
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
@@ -140,6 +175,8 @@ export function EmployeeImportDialog({
     setFoundCodes([]);
     setDone(null);
     setEditLine(null);
+    setExcluded(new Set());
+    setValidOnly(true);
     setPage(0);
     setFilter("all");
     setConfirmedTeams(false);
@@ -185,9 +222,17 @@ export function EmployeeImportDialog({
     }
   };
 
-  const ready = !!result?.newEmployees.length && (result.missingTeams.size === 0 || confirmedTeams);
+  const blockers = [
+    !result ? "Upload a workbook to begin." : null,
+    result && !result.newEmployees.length ? "Include at least one valid new employee." : null,
+    !validOnly && result?.invalidCount
+      ? "Correct or exclude the invalid rows, or turn on Import valid rows only."
+      : null,
+    result?.missingTeams.size && !confirmedTeams ? "Confirm creation of the missing teams." : null,
+    editing ? "Save or close the row you are editing." : null,
+  ].filter(Boolean);
   const confirm = async () => {
-    if (!result || !drafts || !ready || inProgress.current) return;
+    if (!result || !drafts || blockers.length || inProgress.current) return;
     inProgress.current = true;
     setPhase("saving");
     setMessage("");
@@ -195,11 +240,15 @@ export function EmployeeImportDialog({
     let teamsCreated = 0;
     const failed: string[] = [];
     let added = 0;
-    let skipped = 0;
+    const skippedAtSave = [...skipped];
     try {
       const freshTeams = await fetchTeams(site.id);
       setKnownTeams(freshTeams);
-      const fresh = validateImport(drafts, existingCodes, freshTeams);
+      const fresh = validateImport(
+        drafts.filter((row) => !excluded.has(row.line)),
+        existingCodes,
+        freshTeams,
+      );
       if ([...fresh.missingTeams.keys()].some((key) => !result.missingTeams.has(key))) {
         setConfirmedTeams(false);
         setMessage("The site’s teams changed. Review the missing teams and confirm again.");
@@ -238,6 +287,9 @@ export function EmployeeImportDialog({
         return [{ ...employee, team_id: team?.id ?? employee.team_id, site_id: site.id }];
       });
 
+      const rowsByCode = new Map(
+        fresh.newEmployees.map((row) => [row.employee?.employee_code, row]),
+      );
       for (let start = 0; start < records.length; start += INSERT_BATCH) {
         const batch = records.slice(start, start + INSERT_BATCH);
         setProgress(`Saving employees (${start} of ${records.length})…`);
@@ -249,8 +301,20 @@ export function EmployeeImportDialog({
               .select("employee_code"),
           );
           added += saved.length;
-          skipped += batch.length - saved.length;
+          const savedCodes = new Set(saved.map((record) => record.employee_code));
+          for (const record of batch) {
+            const row = rowsByCode.get(record.employee_code);
+            if (row && !savedCodes.has(record.employee_code))
+              skippedAtSave.push(skippedRow(row, "Employee code was already saved."));
+          }
         } catch (error) {
+          for (const record of batch) {
+            const row = rowsByCode.get(record.employee_code);
+            if (row)
+              skippedAtSave.push(
+                skippedRow(row, "Could not save this batch. See the import results."),
+              );
+          }
           failed.push(
             `Employee IDs ${batch[0]?.employee_code}–${batch.at(-1)?.employee_code}: ${friendlyError(error)}`,
           );
@@ -258,8 +322,7 @@ export function EmployeeImportDialog({
       }
       setDone({
         added,
-        skipped: skipped + fresh.existingCount,
-        invalid: fresh.invalidCount,
+        skipped: skippedAtSave,
         teamsCreated,
         failed,
       });
@@ -349,9 +412,17 @@ export function EmployeeImportDialog({
             <p className="font-medium">
               {done.added} employees added. {done.teamsCreated} teams created.
             </p>
-            <p>
-              {done.skipped} existing employees skipped. {done.invalid} invalid rows skipped.
-            </p>
+            <p>{done.skipped.length} rows skipped.</p>
+            {done.skipped.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-fit"
+                onClick={() => downloadSkippedImport(done.skipped, "employees")}
+              >
+                Download skipped rows
+              </Button>
+            )}
             {done.failed.map((failure) => (
               <p key={failure} className="text-destructive">
                 {failure}
@@ -366,25 +437,52 @@ export function EmployeeImportDialog({
           </div>
         ) : result ? (
           <div className="grid min-w-0 gap-3 text-sm">
-            <dl className="grid grid-cols-2 gap-2 rounded-md border p-3 sm:grid-cols-5">
-              {[
-                ["Total employees", result.entries.length],
-                ["New employees", result.newEmployees.length],
-                ["Existing employees", result.existingCount],
-                ["Invalid records", result.invalidCount],
-                ["Missing teams", result.missingTeams.size],
-              ].map(([label, count]) => (
-                <div key={label}>
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="text-lg font-semibold">{count}</dd>
-                </div>
-              ))}
-            </dl>
-            {result.invalidCount || result.existingCount ? (
-              <p className="text-muted-foreground">
-                Existing employees and any remaining invalid rows will be skipped.
-              </p>
-            ) : null}
+            <ImportReviewControls
+              counts={{
+                matched: result.entries.filter((row) => row.status === "existing").length,
+                unmatched: result.entries.filter((row) => row.status !== "existing").length,
+                invalid: result.entries.filter((row) => row.status === "invalid").length,
+                ready: result.newEmployees.length,
+              }}
+              filter={filter}
+              onFilter={(value) => {
+                setFilter(value);
+                setPage(0);
+              }}
+              validOnly={validOnly}
+              onValidOnly={setValidOnly}
+              onExclude={(kind) => {
+                setExcluded(
+                  (before) =>
+                    new Set([
+                      ...before,
+                      ...result.entries
+                        .filter((row) => matchesImportFilter(kind, rowStatus(row)))
+                        .map((row) => row.line),
+                    ]),
+                );
+                setConfirmedTeams(false);
+              }}
+              onInclude={() => {
+                setExcluded(new Set());
+                setConfirmedTeams(false);
+              }}
+              disabled={busy || !!editing}
+            />
+            <p className="text-muted-foreground">
+              Matched rows are already in the employee directory and are skipped. Review unmatched
+              rows to create new profiles. Edit a row to assign a missing employee code.
+            </p>
+            {skipped.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-fit"
+                onClick={() => downloadSkippedImport(skipped, "employees")}
+              >
+                Download skipped rows
+              </Button>
+            )}
             {result.missingTeams.size > 0 ? (
               <div className="grid gap-2 rounded-md border p-3">
                 <p className="font-medium">Teams to create at this site</p>
@@ -414,48 +512,6 @@ export function EmployeeImportDialog({
               />
             ) : (
               <>
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  <Field label="Show records" htmlFor="import-filter">
-                    <select
-                      id="import-filter"
-                      className={inputClass}
-                      value={filter}
-                      onChange={(event) => {
-                        setFilter(event.target.value as Filter);
-                        setPage(0);
-                      }}
-                    >
-                      <option value="all">All records</option>
-                      <option value="invalid">Invalid records</option>
-                      <option value="new">New employees</option>
-                      <option value="existing">Existing employees</option>
-                    </select>
-                  </Field>
-                  {result.invalidCount > 0 ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() =>
-                        downloadBlob(
-                          new Blob(
-                            [
-                              toCsv([
-                                ["Line", "Problem"],
-                                ...result.entries
-                                  .filter((row) => row.status === "invalid")
-                                  .map((row) => [row.line, row.problems.join(" ")]),
-                              ]),
-                            ],
-                            { type: "text/csv" },
-                          ),
-                          "simex-import-problems.csv",
-                        )
-                      }
-                    >
-                      Download problem list
-                    </Button>
-                  ) : null}
-                </div>
                 {filtered.length ? (
                   <ul className="divide-y rounded-md border">
                     {filtered
@@ -470,6 +526,9 @@ export function EmployeeImportDialog({
                                 ? ` · ${TYPE_LABEL[row.employee.employment_type]} · ${row.teamName || "Unassigned"}${row.missingTeamKey ? " (new team)" : ""}`
                                 : ""}
                             </p>
+                            {excluded.has(row.line) && (
+                              <p className="text-muted-foreground">Excluded from import.</p>
+                            )}
                             {row.status === "existing" ? (
                               <p>Already exists. This record will be skipped.</p>
                             ) : null}
@@ -477,18 +536,39 @@ export function EmployeeImportDialog({
                               <p className="text-destructive">{row.problems.join(" ")}</p>
                             ) : null}
                           </div>
-                          {row.status !== "existing" ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              className="h-11 shrink-0"
-                              aria-label={`Edit line ${row.line}`}
-                              disabled={busy}
-                              onClick={() => setEditLine(row.line)}
-                            >
-                              Edit
-                            </Button>
-                          ) : null}
+                          {row.status !== "existing" && (
+                            <div className="grid shrink-0 justify-items-end gap-1">
+                              <label className="flex min-h-10 items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={!excluded.has(row.line)}
+                                  disabled={busy}
+                                  aria-label={`Include line ${row.line}`}
+                                  onChange={(event) => {
+                                    const include = event.target.checked;
+                                    setExcluded((before) => {
+                                      const next = new Set(before);
+                                      if (include) next.delete(row.line);
+                                      else next.add(row.line);
+                                      return next;
+                                    });
+                                    setConfirmedTeams(false);
+                                  }}
+                                />
+                                Include
+                              </label>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="h-11"
+                                aria-label={`Edit line ${row.line}`}
+                                disabled={busy}
+                                onClick={() => setEditLine(row.line)}
+                              >
+                                Edit
+                              </Button>
+                            </div>
+                          )}
                         </li>
                       ))}
                   </ul>
@@ -526,6 +606,15 @@ export function EmployeeImportDialog({
             )}
           </div>
         ) : null}
+        {!done && blockers.length > 0 && (
+          <p
+            id="employee-import-blockers"
+            className="text-sm text-muted-foreground"
+            aria-live="polite"
+          >
+            {blockers.join(" ")}
+          </p>
+        )}
         <DialogFooter>
           <Button
             type="button"
@@ -540,12 +629,13 @@ export function EmployeeImportDialog({
             <Button
               type="button"
               className="h-11"
-              disabled={busy || !!editing || !ready}
+              aria-describedby={blockers.length ? "employee-import-blockers" : undefined}
+              disabled={busy || blockers.length > 0}
               onClick={() => void confirm()}
             >
               {phase === "saving"
                 ? "Importing…"
-                : `Import ${result?.newEmployees.length ?? 0} employees`}
+                : `Confirm import (${result?.newEmployees.length ?? 0})`}
             </Button>
           ) : null}
         </DialogFooter>

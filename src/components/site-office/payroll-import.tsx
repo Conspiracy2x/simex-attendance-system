@@ -1,6 +1,13 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import {
+  downloadSkippedImport,
+  matchesImportFilter,
+  type ImportFilter,
+  type SkippedImportRow,
+} from "@/lib/import-review";
+import { normalizeEmploymentType, type EmploymentType } from "@/lib/employee-import";
 import type { Json } from "@/integrations/supabase/types";
 import {
   matchPayrollImport,
@@ -18,16 +25,24 @@ import {
   previewSylhetWorkbook,
   readPayrollWorkbook,
 } from "@/lib/payroll/workbook";
+import { ImportReviewControls } from "./import-review-controls";
 import { inputClass } from "./ui";
 
 type Candidate = {
   key: string;
   name: string;
   code: string;
+  designation?: string;
   issues: string[];
   payload: Record<string, Json>;
 };
 type Mode = "structures" | "historical";
+export type NewImportEmployee = {
+  name: string;
+  code: string;
+  type: EmploymentType;
+  designation: string;
+};
 type StructureRow = ReturnType<typeof readSalaryStructures>[number];
 type StructureHeader = (typeof STRUCTURE_HEADERS)[number];
 
@@ -116,16 +131,46 @@ function excelColumn(input: string) {
   return [...column].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
 }
 
+function historicalValues(row: Candidate, edit: { gross?: string; net?: string } = {}) {
+  const values = { ...row.payload };
+  const amounts = (["gross", "net"] as const).map((key) => {
+    const label = key === "gross" ? "gross pay" : "net payable";
+    const raw = edit[key] === undefined ? values[key] : parseMoney(edit[key]).toString();
+    if (typeof raw !== "string" || !/^\d{1,14}$/.test(raw))
+      throw new Error(`Enter a nonnegative amount for ${label}.`);
+    values[key] = raw;
+    return BigInt(raw);
+  });
+  if (amounts[1]! > amounts[0]!) throw new Error("Net payable cannot exceed gross pay.");
+  for (const key of ["basic", "food", "mobile", "other", "absence", "deductions", "advance"]) {
+    const value = values[key];
+    if (value != null && (typeof value !== "string" || !/^\d{1,14}$/.test(value)))
+      throw new Error(`Correct the ${key} amount in the workbook and upload it again.`);
+  }
+  if (
+    Array.isArray(values["dailyHours"]) &&
+    values["dailyHours"].some((hour) => typeof hour === "number" && hour > 24)
+  )
+    throw new Error("Correct daily hours above 24 in the workbook and upload it again.");
+  return { ...values, reviewFlags: row.issues };
+}
+
 export function PayrollImport({
   employees,
   submit,
+  createEmployee,
+  currentMonth,
+  canImportStructures,
 }: {
   employees: EmployeeMatch[];
   submit: (operation: string, payload: Record<string, Json>) => Promise<void>;
+  createEmployee: ((draft: NewImportEmployee) => Promise<EmployeeMatch>) | undefined;
+  currentMonth: string;
+  canImportStructures: boolean;
 }) {
   const [workbook, setWorkbook] = useState<File | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
-  const [mode, setMode] = useState<Mode>("structures");
+  const [mode, setMode] = useState<Mode>(canImportStructures ? "structures" : "historical");
   const [custom, setCustom] = useState(false);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [firstDataRow, setFirstDataRow] = useState("2");
@@ -138,24 +183,89 @@ export function PayrollImport({
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState(0);
+  const [filter, setFilter] = useState<ImportFilter>("all");
+  const [validOnly, setValidOnly] = useState(false);
+  const [historicalMonth, setHistoricalMonth] = useState("");
+  const [creating, setCreating] = useState<string | null>(null);
+  const [creationError, setCreationError] = useState("");
+  const [createdEmployees, setCreatedEmployees] = useState<EmployeeMatch[]>([]);
+  const [completedSkips, setCompletedSkips] = useState<SkippedImportRow[]>([]);
+  const inProgress = useRef(false);
   const [message, setMessage] = useState("");
-  const current = useMemo(() => rows.filter((row) => !excluded[row.key]), [rows, excluded]);
-  const linked = useMemo(
-    () =>
-      matchPayrollImport(
-        current.map(({ key, name, code }) => ({
-          name,
-          code,
-          ...(matches[key] ? { confirmation: matches[key] } : {}),
-        })),
-        employees,
-      ),
-    [current, matches, employees],
+  const roster = useMemo(
+    () => [
+      ...new Map([...employees, ...createdEmployees].map((person) => [person.id, person])).values(),
+    ],
+    [employees, createdEmployees],
   );
+  const reviewRows = useMemo(() => {
+    const links = matchPayrollImport(
+      rows.map(({ key, name, code }) => ({
+        name,
+        code,
+        ...(matches[key] ? { confirmation: matches[key] } : {}),
+      })),
+      roster,
+    );
+    const used = new Set<string>();
+    return rows.map((row, index) => {
+      const link = links[index]!;
+      let problem = mode === "structures" ? row.issues.join(" ") : "";
+      if (mode === "historical") {
+        try {
+          historicalValues(row, edits[row.key]);
+        } catch (error) {
+          problem = error instanceof Error ? error.message : "Check this row’s salary amounts.";
+        }
+      }
+      const matchedId = link.matched?.id;
+      if (!excluded[row.key] && matchedId && !problem) {
+        if (used.has(matchedId))
+          problem = "This employee already has another valid row in the workbook.";
+        else used.add(matchedId);
+      }
+      return { row, link, problem, matched: !!matchedId, invalid: !!problem };
+    });
+  }, [rows, matches, roster, mode, edits, excluded]);
+
+  const visible = reviewRows.filter((entry) => matchesImportFilter(filter, entry));
+  const lastPage = Math.max(0, Math.ceil(visible.length / 15) - 1);
+  const pageIndex = Math.min(page, lastPage);
+  const selected = reviewRows.filter(({ row }) => !excluded[row.key]);
+  const ready = selected.filter(({ matched, invalid }) => matched && !invalid);
+  const unresolved = selected.filter(({ matched }) => !matched).length;
+  const invalidSettings = selected.filter(({ invalid }) => invalid).length;
+  const skipped = reviewRows.flatMap(({ row, matched, problem }) => {
+    const reason = excluded[row.key]
+      ? "Excluded in the preview."
+      : problem || (!matched ? "No employee match was confirmed." : "");
+    return reason ? [{ row: row.key, code: row.code, name: row.name, reason }] : [];
+  });
+  const blockers = [
+    !ready.length ? "Include at least one valid salary row." : null,
+    ready.length > 2000 ? "Select at most 2,000 valid rows per import." : null,
+    !validOnly && (unresolved || invalidSettings)
+      ? "Resolve or exclude unmatched rows and errors, or turn on Import valid rows only."
+      : null,
+    mode === "structures" && !canImportStructures
+      ? "You need permission to manage salary structures to import this workbook."
+      : null,
+    mode === "historical" && (!historicalMonth || historicalMonth >= currentMonth)
+      ? "Choose a completed month for historical payroll."
+      : null,
+    editing || creating ? "Save or close the row you are editing." : null,
+    !reviewed ? "Check the box to confirm that you reviewed the matches and amounts." : null,
+  ].filter(Boolean);
 
   async function load(file: File) {
+    if (inProgress.current) return;
+    inProgress.current = true;
     setBusy(true);
     setWorkbook(file);
+    setRows([]);
+    setCompletedSkips([]);
+    setFilter("all");
+    setCreating(null);
     setMessage("");
     try {
       const contents = await file.arrayBuffer();
@@ -207,6 +317,7 @@ export function PayrollImport({
               name: row.name,
               code: row.code,
               issues: row.issues,
+              designation: row.designation,
               payload: {
                 code: row.code,
                 gross: encode(row.gross),
@@ -254,13 +365,11 @@ export function PayrollImport({
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to read the salary workbook.");
     } finally {
+      inProgress.current = false;
       setBusy(false);
     }
   }
 
-  const unresolved = linked.filter((link) => !link.matched || link.duplicate).length;
-  const invalidSettings =
-    mode === "structures" ? current.filter((row) => row.issues.length).length : 0;
   const step = !workbook
     ? 0
     : !rows.length || unresolved
@@ -299,50 +408,78 @@ export function PayrollImport({
     );
   }
 
-  function confirm() {
-    return async (data: FormData) => {
-      setBusy(true);
-      setMessage("");
-      try {
-        if (!reviewed || unresolved || !current.length || current.length > 2000)
-          throw new Error("Review matches and select between 1 and 2,000 rows.");
-        const batch = current.map((row, index) => {
-          const match = linked[index]?.matched;
-          if (!match) throw new Error("Confirm each employee match.");
-          if (mode === "structures" && row.issues.length)
-            throw new Error(
-              `${row.key} has invalid settings. Correct the workbook or exclude the row.`,
-            );
-          const values = { ...row.payload };
-          if (mode === "historical") {
-            for (const key of ["gross", "net"] as const) {
-              if (edits[row.key]?.[key] !== undefined)
-                values[key] = parseMoney(edits[row.key]![key]!).toString();
-              if (values[key] === null)
-                throw new Error(`${row.key} needs a reviewed ${key} amount.`);
-            }
-            values["reviewFlags"] = row.issues;
-          }
-          return { ...values, employeeId: match.id, matchConfirmed: !!matches[row.key] };
-        });
-        const month = String(data.get("month") ?? "");
-        await submit("import", {
-          mode,
-          fingerprint,
-          reviewed: true,
-          month: month ? `${month}-01` : null,
-          rows: batch,
-        });
-        setRows([]);
-        setWorkbook(null);
-        setReviewed(false);
-        setMessage(`Imported ${batch.length} salary records.`);
-      } catch (error) {
-        setMessage(error instanceof Error ? error.message : "Unable to import payroll.");
-      } finally {
-        setBusy(false);
-      }
-    };
+  async function saveEmployee(row: Candidate, data: FormData) {
+    if (!createEmployee || inProgress.current || (mode === "structures" && !canImportStructures))
+      return;
+    const field = (key: string) => String(data.get(`${row.key}:new:${key}`) ?? "").trim();
+    const code = field("code");
+    const name = field("name");
+    const type = normalizeEmploymentType(field("type"));
+    if (!code || code.length > 30 || !name || name.length > 120 || !type) {
+      setCreationError(
+        "Enter a unique employee code (up to 30 characters), a name (up to 120), and an employment type.",
+      );
+      return;
+    }
+    inProgress.current = true;
+    setBusy(true);
+    setCreationError("");
+    setMessage("");
+    try {
+      const employee = await createEmployee({
+        code,
+        name,
+        type,
+        designation: field("designation"),
+      });
+      setCreatedEmployees((before) => [...before, employee]);
+      setMatches((before) => ({ ...before, [row.key]: employee.id }));
+      setReviewed(false);
+      setCreating(null);
+      setMessage(
+        `${employee.name} was created and matched. Review their salary row before importing.`,
+      );
+    } catch (error) {
+      setCreationError(error instanceof Error ? error.message : "Unable to create the employee.");
+    } finally {
+      inProgress.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function confirm() {
+    if (blockers.length || inProgress.current) return;
+    inProgress.current = true;
+    setBusy(true);
+    setMessage("");
+    try {
+      const batch = ready.map(({ row, link }) => {
+        const values = mode === "historical" ? historicalValues(row, edits[row.key]) : row.payload;
+        return { ...values, employeeId: link.matched!.id, matchConfirmed: !!matches[row.key] };
+      });
+      await submit("import", {
+        mode,
+        fingerprint,
+        reviewed: true,
+        month: mode === "historical" ? `${historicalMonth}-01` : null,
+        rows: batch,
+      });
+      setCompletedSkips(skipped);
+      setRows([]);
+      setWorkbook(null);
+      setReviewed(false);
+      setMessage(`Imported ${batch.length} salary records. ${skipped.length} rows skipped.`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "";
+      setMessage(
+        /duplicate key value|already exists/i.test(detail)
+          ? "This workbook or one of its employee salary records was already imported. No salary rows were saved. Exclude the existing records or upload a workbook with only new records."
+          : detail || "Unable to import payroll. Check your connection and try again.",
+      );
+    } finally {
+      inProgress.current = false;
+      setBusy(false);
+    }
   }
 
   const money = (candidate: Candidate, key: "gross" | "net") => {
@@ -400,6 +537,7 @@ export function PayrollImport({
               setRows([]);
               setWorkbook(null);
               setMessage("");
+              setCompletedSkips([]);
             }}
           >
             <option value="structures">Salary structures</option>
@@ -490,29 +628,81 @@ export function PayrollImport({
       )}
       {rows.length > 0 && (
         <form
-          className="mt-3 grid gap-3"
+          className="mt-3 grid min-w-0 gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void confirm()(new FormData(event.currentTarget));
+            void confirm();
           }}
         >
-          <p className="text-sm">
-            {current.length} rows selected · {unresolved} employee matches to fix ·{" "}
+          <ImportReviewControls
+            counts={{
+              matched: reviewRows.filter(({ matched }) => matched).length,
+              unmatched: reviewRows.filter(({ matched }) => !matched).length,
+              invalid: reviewRows.filter(({ invalid }) => invalid).length,
+              ready: ready.length,
+            }}
+            filter={filter}
+            onFilter={(value) => {
+              setFilter(value);
+              setPage(0);
+            }}
+            validOnly={validOnly}
+            onValidOnly={(value) => {
+              setValidOnly(value);
+              setReviewed(false);
+            }}
+            onExclude={(kind) => {
+              setExcluded((before) => ({
+                ...before,
+                ...Object.fromEntries(
+                  reviewRows
+                    .filter((entry) => matchesImportFilter(kind, entry))
+                    .map(({ row }) => [row.key, true]),
+                ),
+              }));
+              setReviewed(false);
+            }}
+            onInclude={() => {
+              setExcluded({});
+              setReviewed(false);
+            }}
+            disabled={busy || !!editing || !!creating}
+          />
+          <p className="text-sm text-muted-foreground">
+            {selected.length} rows selected · {unresolved} employee matches to fix ·{" "}
             {invalidSettings} salary rows to correct
           </p>
-          {rows.slice(page * 15, page * 15 + 15).map((row) => {
-            const link = linked[current.indexOf(row)];
+          {skipped.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-fit"
+              onClick={() => downloadSkippedImport(skipped, "salary")}
+            >
+              Download skipped rows
+            </Button>
+          )}
+          {!visible.length && (
+            <p className="text-sm text-muted-foreground">No rows match this filter.</p>
+          )}
+          {visible.slice(pageIndex * 15, pageIndex * 15 + 15).map(({ row, link, problem }) => {
             return (
-              <div className="grid gap-2 rounded-lg border p-2 sm:grid-cols-2" key={row.key}>
-                <span className="text-sm font-medium">
+              <div
+                className="grid min-w-0 gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"
+                key={row.key}
+              >
+                <span className="break-words text-sm font-medium">
                   {row.name || row.code} · {row.key}
                 </span>
                 <label className="text-sm">
                   <input
                     type="checkbox"
                     checked={!excluded[row.key]}
+                    disabled={busy}
                     onChange={(event) => {
                       setExcluded({ ...excluded, [row.key]: !event.target.checked });
+                      if (editing === row.key) setEditing(null);
+                      if (creating === row.key) setCreating(null);
                       setReviewed(false);
                     }}
                   />{" "}
@@ -524,7 +714,9 @@ export function PayrollImport({
                       Employee match
                       <select
                         className={inputClass}
-                        value={matches[row.key] ?? link?.matched?.id ?? ""}
+                        aria-label="Employee match"
+                        value={matches[row.key] || link.matched?.id || ""}
+                        disabled={busy || creating === row.key}
                         onChange={(event) => {
                           setMatches({ ...matches, [row.key]: event.target.value });
                           setReviewed(false);
@@ -550,6 +742,7 @@ export function PayrollImport({
                       <input
                         className={inputClass}
                         value={manualCodes[row.key] ?? ""}
+                        disabled={busy || creating === row.key}
                         onChange={(event) => {
                           setManualCodes({ ...manualCodes, [row.key]: event.target.value });
                           setReviewed(false);
@@ -557,7 +750,7 @@ export function PayrollImport({
                         onBlur={() => {
                           const code = manualCodes[row.key]?.trim().toLowerCase();
                           if (!code) return;
-                          const chosen = employees.filter(
+                          const chosen = roster.filter(
                             (worker) => worker.code.trim().toLowerCase() === code,
                           );
                           setMatches({
@@ -574,22 +767,122 @@ export function PayrollImport({
                         Suggested: {link.suggestions.map((worker) => worker.name).join(", ")}
                       </p>
                     ) : null}
-                    {row.issues.map((issue) => (
-                      <p className="text-sm text-destructive" key={issue}>
-                        {issue}
+                    {problem && (
+                      <p className="break-words text-sm text-destructive sm:col-span-2">
+                        {problem}
                       </p>
-                    ))}
+                    )}
+                    {mode === "historical" && row.issues.length > 0 && (
+                      <p className="break-words text-sm text-muted-foreground sm:col-span-2">
+                        Workbook review notes · {row.issues.join(" ")}
+                      </p>
+                    )}
+                    {createEmployee &&
+                      (mode === "historical" || canImportStructures) &&
+                      !link.matched &&
+                      !link.suggestions.length && (
+                        <div className="sm:col-span-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => {
+                              setCreationError("");
+                              setCreating(creating === row.key ? null : row.key);
+                              setEditing(null);
+                              setReviewed(false);
+                            }}
+                          >
+                            {creating === row.key
+                              ? "Close employee details"
+                              : "Create employee profile"}
+                          </Button>
+                          {creating === row.key && (
+                            <fieldset
+                              disabled={busy}
+                              className="mt-2 grid gap-2 rounded-lg border p-3 sm:grid-cols-2"
+                            >
+                              <legend className="px-1 text-sm font-medium">
+                                Review the new employee
+                              </legend>
+                              <p className="text-sm text-muted-foreground sm:col-span-2">
+                                Save the profile to this site now. Salary is saved when you confirm
+                                the import.
+                              </p>
+                              {(
+                                [
+                                  ["name", "Full name", row.name, 120],
+                                  ["code", "Unique employee code", row.code, 30],
+                                  [
+                                    "designation",
+                                    "Designation (optional)",
+                                    row.designation ?? "",
+                                    80,
+                                  ],
+                                ] as const
+                              ).map(([field, label, value, length]) => (
+                                <label className="grid gap-1 text-sm" key={field}>
+                                  {label}
+                                  <input
+                                    className={inputClass}
+                                    name={`${row.key}:new:${field}`}
+                                    defaultValue={String(value)}
+                                    maxLength={length}
+                                  />
+                                </label>
+                              ))}
+                              <label className="grid gap-1 text-sm">
+                                Employment type
+                                <select
+                                  className={inputClass}
+                                  aria-label="Employment type"
+                                  name={`${row.key}:new:type`}
+                                  defaultValue=""
+                                >
+                                  <option value="">Choose an employment type</option>
+                                  <option value="permanent">Permanent</option>
+                                  <option value="contract">Contractual</option>
+                                  <option value="daily">Daily Worker</option>
+                                  <option value="temporary">Temporary</option>
+                                </select>
+                              </label>
+                              {creationError && (
+                                <p role="alert" className="text-sm text-destructive sm:col-span-2">
+                                  {creationError}
+                                </p>
+                              )}
+                              <Button
+                                type="button"
+                                className="justify-self-start"
+                                disabled={busy}
+                                onClick={(event) => {
+                                  if (event.currentTarget.form)
+                                    void saveEmployee(row, new FormData(event.currentTarget.form));
+                                }}
+                              >
+                                Save employee profile
+                              </Button>
+                            </fieldset>
+                          )}
+                        </div>
+                      )}
                     {mode === "structures" && (
                       <div className="sm:col-span-2">
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={() => setEditing(editing === row.key ? null : row.key)}
+                          onClick={() => {
+                            setCreating(null);
+                            setEditing(editing === row.key ? null : row.key);
+                          }}
                         >
                           {editing === row.key ? "Close salary fields" : "Edit salary fields"}
                         </Button>
                         {editing === row.key && (
-                          <fieldset className="mt-2 grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
+                          <fieldset
+                            disabled={busy}
+                            className="mt-2 grid gap-2 rounded-lg border p-3 sm:grid-cols-2"
+                          >
                             <legend className="px-1 text-sm font-medium">Correct this row</legend>
                             {Object.entries(structureFields(row)).map(([header, value]) => {
                               const options =
@@ -648,6 +941,7 @@ export function PayrollImport({
                           <input
                             className={inputClass}
                             value={money(row, key)}
+                            disabled={busy}
                             onChange={(event) => {
                               setEdits({
                                 ...edits,
@@ -663,28 +957,41 @@ export function PayrollImport({
               </div>
             );
           })}
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={page === 0}
-              onClick={() => setPage(page - 1)}
-            >
-              Previous
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={(page + 1) * 15 >= rows.length}
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </Button>
-          </div>
+          {lastPage > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pageIndex === 0 || busy || !!editing || !!creating}
+                onClick={() => setPage(pageIndex - 1)}
+              >
+                Previous
+              </Button>
+              <span className="text-sm">
+                Page {pageIndex + 1} of {lastPage + 1}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pageIndex === lastPage || busy || !!editing || !!creating}
+                onClick={() => setPage(pageIndex + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
           {mode === "historical" && (
             <label className="grid gap-1 text-sm">
               Historical month
-              <input name="month" type="month" required className={inputClass} />
+              <input
+                type="month"
+                className={inputClass}
+                value={historicalMonth}
+                onChange={(event) => {
+                  setHistoricalMonth(event.target.value);
+                  setReviewed(false);
+                }}
+              />
             </label>
           )}
           <label className="flex items-center gap-2 text-sm">
@@ -695,20 +1002,43 @@ export function PayrollImport({
             />
             I reviewed employee matches, figures and cached values.
           </label>
+          {busy && (
+            <p role="status" className="text-sm">
+              Saving the import changes…
+            </p>
+          )}
+          {blockers.length > 0 && (
+            <p
+              id="salary-import-blockers"
+              className="text-sm text-muted-foreground"
+              aria-live="polite"
+            >
+              {blockers.join(" ")}
+            </p>
+          )}
           <Button
-            disabled={
-              busy ||
-              !reviewed ||
-              !!unresolved ||
-              !!invalidSettings ||
-              !current.length ||
-              editing !== null
-            }
+            disabled={busy || blockers.length > 0}
+            aria-describedby={blockers.length ? "salary-import-blockers" : undefined}
             type="submit"
           >
             Confirm import
           </Button>
         </form>
+      )}
+      {completedSkips.length > 0 && (
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-2"
+          onClick={() => downloadSkippedImport(completedSkips, "salary")}
+        >
+          Download skipped rows
+        </Button>
+      )}
+      {completedSkips.length > 0 && (
+        <p className="mt-2 text-sm text-muted-foreground">
+          To retry, upload a workbook with only the corrected skipped rows.
+        </p>
       )}
     </details>
   );

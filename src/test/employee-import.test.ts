@@ -78,6 +78,17 @@ describe("employee spreadsheet import", () => {
     });
   });
 
+  it("supports assigning missing employee codes in the preview", () => {
+    const [draft] = readImportDrafts([["Name"], ["New Worker"]]);
+    expect(draft?.values["Employee ID"]).toBe("");
+    expect(validateImport([draft!], new Set(), []).entries[0]?.problems).toContain(
+      "Enter an employee ID.",
+    );
+    const edited = { ...draft!, values: { ...draft!.values, "Employee ID": "NEW-1" } };
+    expect(validateImport([edited], new Set(), []).newEmployees).toHaveLength(1);
+    expect(validateImport([edited], new Set(["new-1"]), []).newEmployees).toHaveLength(0);
+  });
+
   it("previews thousands of rows without duplicating team candidates", () => {
     const drafts = readImportDrafts([
       ["Employee ID", "Name", "Team"],

@@ -353,6 +353,12 @@ try {
     (await http(baseRest, "/teams", manager.token, { site_id: site2, name: "Unassigned" }))
       .status >= 400,
   );
+  const blockedEmployee = await http(baseRest, "/employees", manager.token, {
+    employee_code: "BLOCKED-CROSS-SITE",
+    full_name: "Blocked synthetic employee",
+    site_id: site2,
+  });
+  assert.equal(blockedEmployee.status, 403, "employee creation uses the selected site's RLS");
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [manager.id]);
   await db.query("set role authenticated");
   const individualPhoto = site + "/synthetic-individual.webp";

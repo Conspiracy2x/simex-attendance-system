@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { ArrowRight, CalendarDays, Check, CircleHelp } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
 import { requestPayroll, usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
 import { PAYROLL_CATEGORIES } from "@/lib/payroll/calculation";
@@ -11,10 +12,10 @@ import { field, rupees } from "@/lib/payroll/form-values";
 import { formatMoney } from "@/lib/payroll/money";
 import { salaryMethodName, type SalaryRevision } from "@/lib/payroll/presentation";
 import { runPayroll, runPayrollBatch } from "@/lib/payroll/payroll.functions";
-import { downloadBlob, fetchEmployees, fetchStaff, fetchTeams } from "@/lib/site-office";
+import { downloadBlob, fetchEmployees, fetchStaff, fetchTeams, soKeys } from "@/lib/site-office";
 import { useSiteOffice } from "./context";
 import { Control, GrantForm, PayrollForm, PolicyForm, StructureForm } from "./payroll-forms";
-import { PayrollImport } from "./payroll-import";
+import { PayrollImport, type NewImportEmployee } from "./payroll-import";
 import { DailyPayroll, PayrollFigures, PayrollStatus } from "./payroll-presentation";
 import { Empty, PageTitle, Stat, inputClass } from "./ui";
 
@@ -412,6 +413,39 @@ export function PayrollWorkspace({
   const submit = async (operation: string, payload: Record<string, Json>) => {
     await requestPayroll(id, operation, payload);
     await cache.invalidateQueries({ queryKey: scope });
+  };
+
+  const createImportEmployee = async ({ name, code, type, designation }: NewImportEmployee) => {
+    const roster = await fetchEmployees(id);
+    const normalize = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+    if (roster.some((person) => normalize(person.employee_code) === normalize(code)))
+      throw new Error(
+        "This employee code is in use. Match the existing employee or enter a unique code.",
+      );
+    if (roster.some((person) => normalize(person.full_name) === normalize(name)))
+      throw new Error(
+        "An employee with this name already exists at the site. Review the roster and match by employee code.",
+      );
+    const { data, error } = await supabase
+      .from("employees")
+      .insert({
+        site_id: id,
+        full_name: name,
+        employee_code: code,
+        designation,
+        employment_type: type,
+      })
+      .select("id, full_name, employee_code")
+      .single();
+    if (error?.code === "23505")
+      throw new Error(
+        "This employee code is in use. Match the existing employee or enter a unique code.",
+      );
+    if (error?.code === "42501")
+      throw new Error("You do not have permission to create employees at this site.");
+    if (error) throw new Error("Could not save the employee. Check the connection and try again.");
+    void cache.invalidateQueries({ queryKey: soKeys.employees(id) });
+    return { id: data.id, name: data.full_name, code: data.employee_code };
   };
 
   const perform = async (action: () => Promise<void>) => {
@@ -1437,6 +1471,10 @@ export function PayrollWorkspace({
           {importEmployees.isPending && <p role="status">Loading the employee roster…</p>}
           {importEmployees.data && (
             <PayrollImport
+              key={id}
+              currentMonth={now.date.slice(0, 7)}
+              canImportStructures={permissions.includes("structures")}
+              createEmployee={canView ? createImportEmployee : undefined}
               employees={importEmployees.data.map((item) => ({
                 id: item.id,
                 name: item.full_name,
