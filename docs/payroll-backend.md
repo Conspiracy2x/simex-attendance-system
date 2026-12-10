@@ -85,3 +85,10 @@ With an authorized database connection, open a read-only transaction and inspect
 - Use Employees to set up agreed rates or import an Excel workbook. The preview can correct employee matches, column mappings and individual salary structure rows before confirmation. Changing column mappings reloads the same workbook and starts a fresh match review.
 - Monthly Payroll shows the current employee’s checklist, saved calculation and issues to resolve. Drafts are saved by employee and month. To resume, return to the month and select Pending approvals. Only an authorized approver can lock the reviewed revision. Use Advances & Adjustments for expenses, deductions and repayments.
 - The Salary tab on an employee profile separates the current structure and month from history. Use a month link to open its payroll and available salary slip. Reports keep the existing export permissions and display expandable records on smaller screens.
+
+
+### Reviewing Excel imports
+
+- Review matched, unmatched, invalid and ready rows before saving salary structures or history. Matching and error filters can overlap. Salary imports start in full-review mode. Use **Import valid rows only** or exclude rows explicitly to import a subset.
+- To create an employee from an unmatched salary row, first check the suggested matches. If there are none, review the name, assign a unique employee code, select an employment type and save the profile. This saves the employee immediately under the site's existing employee permissions. The salary is saved separately when you confirm the import.
+- Use **Download skipped rows** for workbook row references, employee names, codes and reasons. For a follow-up salary import, prepare a workbook containing only the corrected skipped rows. Existing payroll permissions, workbook fingerprint checks and database uniqueness constraints still apply.

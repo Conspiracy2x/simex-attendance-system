@@ -161,8 +161,7 @@ function isoDate(value: string): string | null | undefined {
 export function readImportDrafts(table: readonly (readonly string[])[]): ImportDraft[] {
   const header = (table[0] ?? []).map((h) => h.trim().toLowerCase());
   const columns = IMPORT_HEADERS.map((name) => header.indexOf(name.toLowerCase()));
-  if (columns[0] === -1 || columns[1] === -1)
-    throw new Error('Line 1 must contain the column titles "Employee ID" and "Name".');
+  if (columns[1] === -1) throw new Error('Line 1 must contain the column title "Name".');
   return table.flatMap((row, i) =>
     i === 0 || row.every((cell) => cell.trim() === "")
       ? []
