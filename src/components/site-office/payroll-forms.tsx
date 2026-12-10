@@ -17,6 +17,7 @@ export function Control({
   required = true,
   initial,
   step,
+  inputMode,
   hint,
 }: {
   label: string;
@@ -26,6 +27,7 @@ export function Control({
   required?: boolean;
   initial?: string;
   step?: string;
+  inputMode?: "decimal" | "numeric";
   hint?: string;
 }) {
   return (
@@ -50,6 +52,7 @@ export function Control({
         <input
           className={inputClass}
           type={type}
+          inputMode={inputMode}
           name={name}
           required={required}
           {...(initial === undefined ? {} : { defaultValue: initial })}
@@ -57,23 +60,6 @@ export function Control({
         />
       )}
       {hint && <small className="font-normal text-muted-foreground">{hint}</small>}
-    </label>
-  );
-}
-
-export function Toggle({
-  name,
-  children,
-  checked,
-}: {
-  name: string;
-  children: ReactNode;
-  checked?: boolean;
-}) {
-  return (
-    <label className="flex min-h-10 items-center gap-2 text-sm">
-      <input type="checkbox" name={name} defaultChecked={checked} />
-      {children}
     </label>
   );
 }
@@ -286,50 +272,6 @@ export function StructureForm({ employeeId, submit }: { employeeId: string; subm
           ))}
         </div>
       </details>
-    </PayrollForm>
-  );
-}
-
-export function PolicyForm({ submit }: { submit: Save }) {
-  return (
-    <PayrollForm
-      title="Draft payroll policy"
-      submit={(data) =>
-        submit("policy", {
-          effectiveFrom: field(data, "date"),
-          payLeave: data.has("leave"),
-          payHolidays: data.has("holidays"),
-          payAdditional: data.has("additional"),
-          overtimeBasis: field(data, "eligibility"),
-          approvalRequired: data.has("approval"),
-          fixed: optionalMoney(data, "fixed"),
-          bps: field(data, "multiplier") ? quantity(data, "multiplier", 10_000) : null,
-        })
-      }
-    >
-      <Control label="Effective from" name="date" type="date" />
-      <Control
-        label="Overtime eligibility"
-        name="eligibility"
-        options={[
-          { value: "attendance_policy", label: "Site attendance threshold" },
-          { value: "approved_minutes", label: "Approved minutes only" },
-        ]}
-      />
-      <Control label="Fixed overtime rate (BDT/hour)" name="fixed" required={false} />
-      <Control
-        label="Overtime multiplier (enter one rate method)"
-        name="multiplier"
-        type="number"
-        step="any"
-        required={false}
-      />
-      <Toggle name="approval" checked>
-        Require overtime approval
-      </Toggle>
-      <Toggle name="leave">Pay approved paid leave</Toggle>
-      <Toggle name="holidays">Pay holidays</Toggle>
-      <Toggle name="additional">Pay additional hours at the regular rate</Toggle>
     </PayrollForm>
   );
 }

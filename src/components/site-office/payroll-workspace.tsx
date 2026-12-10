@@ -10,12 +10,14 @@ import { requestPayroll, usePayrollAccess, usePayrollScope } from "@/lib/payroll
 import { PAYROLL_CATEGORIES } from "@/lib/payroll/calculation";
 import { field, rupees } from "@/lib/payroll/form-values";
 import { formatMoney } from "@/lib/payroll/money";
+import type { SavedPayrollPolicy } from "@/lib/payroll/policy-settings";
 import { salaryMethodName, type SalaryRevision } from "@/lib/payroll/presentation";
 import { runPayroll, runPayrollBatch } from "@/lib/payroll/payroll.functions";
 import { downloadBlob, fetchEmployees, fetchStaff, fetchTeams, soKeys } from "@/lib/site-office";
 import { useSiteOffice } from "./context";
-import { Control, GrantForm, PayrollForm, PolicyForm, StructureForm } from "./payroll-forms";
+import { Control, GrantForm, PayrollForm, StructureForm } from "./payroll-forms";
 import { PayrollImport, type NewImportEmployee } from "./payroll-import";
+import { PayrollPolicies } from "./payroll-policies";
 import { DailyPayroll, PayrollFigures, PayrollStatus } from "./payroll-presentation";
 import { Empty, PageTitle, Stat, inputClass } from "./ui";
 
@@ -302,11 +304,7 @@ export function PayrollWorkspace({
   });
   const policies = useQuery({
     queryKey: [...scope, "policies"],
-    queryFn: () =>
-      requestPayroll<{ id: string; effective_from: string; confirmed_at: string | null }[]>(
-        id,
-        "policy_list",
-      ),
+    queryFn: () => requestPayroll<SavedPayrollPolicy[]>(id, "policy_list"),
     enabled: canView && tab === "settings",
     gcTime: 0,
   });
@@ -1436,32 +1434,22 @@ export function PayrollWorkspace({
       )}
       {tab === "settings" && (
         <>
-          <Alert error={policies.error ?? staff.error} />
-          <h2 className="font-semibold">Effective payroll policies</h2>
-          <ul className="space-y-2 text-sm">
-            {policies.data?.map((policy) => (
-              <li key={policy.id} className="flex flex-wrap items-center gap-2">
-                <span>
-                  {policy.effective_from} · {policy.confirmed_at ? "Confirmed" : "Draft"}
-                </span>
-                {!policy.confirmed_at &&
-                  permissions.includes("policies") &&
-                  permissions.includes("approve") && (
-                    <PayrollForm
-                      title="Confirm this policy"
-                      button="Confirm policy"
-                      submit={() => submit("policy", { id: policy.id })}
-                    >
-                      <label className="text-sm">
-                        <input type="checkbox" required /> Management has approved this payroll and
-                        overtime policy.
-                      </label>
-                    </PayrollForm>
-                  )}
-              </li>
-            ))}
-          </ul>
-          {permissions.includes("policies") && <PolicyForm submit={submit} />}
+          <Alert
+            error={
+              policies.error
+                ? new Error("Could not load payroll policies. Reload this page to try again.")
+                : staff.error
+            }
+          />
+          <PayrollPolicies
+            key={id}
+            policies={policies.data ?? []}
+            loading={policies.isPending}
+            failed={policies.isError}
+            canEdit={permissions.includes("policies")}
+            canApprove={permissions.includes("approve")}
+            submit={submit}
+          />
           {access.data?.developer && staff.data && <GrantForm staff={staff.data} submit={submit} />}
         </>
       )}
