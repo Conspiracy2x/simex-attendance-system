@@ -554,6 +554,148 @@ try {
   console.log(
     "Historical attendance access, completed month, duplicate concurrency, read-only checks, closed payroll and payroll evidence passed.",
   );
+  const lifecycle = (token, action, ids, expectedSite = site, confirmed = false) =>
+    http(baseRest, "/rpc/manage_site_employees", token, {
+      p_site: expectedSite,
+      p_employee_ids: ids,
+      p_action: action,
+      p_confirmed: confirmed,
+    });
+  const testWorkers = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await db.query(
+    "insert into public.employees(id,employee_code,full_name,site_id) select id,concat('LIFE-',n),'Synthetic Lifecycle',case when n=4 then $3::uuid else $2::uuid end from unnest($1::uuid[]) with ordinality w(id,n)",
+    [testWorkers, site, site2],
+  );
+  await db.query("update public.account_access set status='active' where user_id=$1", [manager.id]);
+  assert.equal((await lifecycle(pub, "archive", [testWorkers[0]])).status, 401);
+  assert.equal((await lifecycle(manager.token, "archive", [testWorkers[0]])).status, 403);
+  assert.equal(
+    (await lifecycle(manager.token, "delete", [testWorkers[0]], site, true)).status,
+    403,
+  );
+  assert.equal((await lifecycle(manager.token, "activate", [testWorkers[3]], site2)).status, 403);
+  assert.equal(
+    (
+      await http(
+        baseRest,
+        "/employees?id=eq." + testWorkers[0],
+        manager.token,
+        { status: "archived" },
+        "PATCH",
+      )
+    ).status,
+    403,
+  );
+  assert.ok(
+    (await http(baseRest, "/employees?id=eq." + testWorkers[0], dev.token, undefined, "DELETE"))
+      .status >= 400,
+  );
+  assert.equal(
+    pass(await lifecycle(manager.token, "deactivate", [testWorkers[0]]), "scoped deactivate")[0]
+      .outcome,
+    "inactive",
+  );
+  assert.equal(
+    pass(await lifecycle(manager.token, "activate", [testWorkers[0]]), "scoped activate")[0]
+      .outcome,
+    "active",
+  );
+  assert.equal((await lifecycle(dev.token, "delete", [testWorkers[0]])).status, 400);
+  const preserved = async () =>
+    (
+      await db.query(
+        `
+    select
+      (select jsonb_agg(to_jsonb(l) order by l.id) from payroll_private.liabilities l where l.employee_id=$1) payroll,
+      (select jsonb_agg(to_jsonb(a) order by a.id) from public.attendance_records a where a.employee_id=$1) attendance,
+      (select jsonb_agg(to_jsonb(h) order by h.id) from payroll_private.historical_attendance h where h.employee_id=$1) history,
+      (select jsonb_agg(to_jsonb(p) order by p.id) from payroll_private.payments p join payroll_private.liabilities l on l.id=p.liability_id where l.employee_id=$1) payments,
+      (select jsonb_agg(to_jsonb(o) order by o.id) from public.overtime_approvals o where o.employee_id=$1) overtime
+  `,
+        [employee],
+      )
+    ).rows[0];
+  const beforeArchive = await preserved();
+  const checkMixed = pass(
+    await lifecycle(dev.token, "review_delete", [testWorkers[0], employee]),
+    "review mixed deletion",
+  );
+  assert.equal(checkMixed.find((item) => item.employee_id === testWorkers[0]).outcome, "eligible");
+  assert.match(
+    checkMixed.find((item) => item.employee_id === employee).message,
+    /finalized or imported payroll/,
+  );
+  const limitedReview = pass(
+    await lifecycle(identities.admin.token, "review_delete", [employee]),
+    "archive guidance without payroll grants",
+  );
+  assert.equal(limitedReview[0].outcome, "blocked");
+  assert.match(limitedReview[0].message, /protected records/);
+  assert.doesNotMatch(limitedReview[0].message, /payroll|salary/);
+  const bulkArchive = pass(
+    await lifecycle(dev.token, "archive", [testWorkers[0], employee]),
+    "bulk archive",
+  );
+  assert.ok(bulkArchive.every((item) => item.outcome === "archived"));
+  assert.deepEqual(await preserved(), beforeArchive);
+  const archivedInputs = pass(
+    await req(dev.token, "inputs", { employeeId: employee, month: historyMonth }),
+    "archived historical payroll inputs",
+  );
+  assert.equal(archivedInputs.fingerprint, historicalInputs.fingerprint);
+  const archivedRoster = pass(
+    await req(dev.token, "list", { month: historyMonth }),
+    "archived historical payroll roster",
+  );
+  assert.ok(archivedRoster.workers.some(({ id }) => id === employee));
+  assert.equal(
+    pass(await lifecycle(manager.token, "activate", [employee]), "manager restoration refused")[0]
+      .outcome,
+    "blocked",
+  );
+  assert.equal(
+    (await attendanceRpc(dev.token, { ...capture, _client_ref: randomUUID() })).status,
+    400,
+  );
+  const restored = pass(
+    await lifecycle(dev.token, "activate", [testWorkers[0], employee]),
+    "bulk restore",
+  );
+  assert.ok(restored.every((item) => item.outcome === "active"));
+  assert.deepEqual(await preserved(), beforeArchive);
+  const singleDelete = pass(
+    await lifecycle(dev.token, "delete", [testWorkers[0]], site, true),
+    "delete one unused employee",
+  );
+  assert.equal(singleDelete[0].outcome, "deleted");
+  const bulkDelete = pass(
+    await lifecycle(
+      dev.token,
+      "delete",
+      [testWorkers[1], testWorkers[2], employee, testWorkers[3]],
+      site,
+      true,
+    ),
+    "bulk delete with protected records",
+  );
+  assert.equal(bulkDelete.filter(({ outcome }) => outcome === "deleted").length, 2);
+  assert.equal(bulkDelete.filter(({ outcome }) => outcome === "blocked").length, 2);
+  assert.equal(
+    (
+      await db.query(
+        "select count(*)::int as count from public.audit_logs where action='employees_delete' and actor_id=$1 and subject_id=any($2)",
+        [dev.id, testWorkers],
+      )
+    ).rows[0].count,
+    3,
+  );
+  assert.deepEqual(await preserved(), beforeArchive);
+  await db.query("update public.account_access set status='suspended' where user_id=$1", [
+    manager.id,
+  ]);
+  console.log(
+    "Employee lifecycle permissions, dependency checks, deletion audit, bulk activation, and history preservation passed.",
+  );
   if (process.env.SIMEX_STAGE_BROWSER === "1") {
     const endpoint = "http://127.0.0.1:55435";
     gateway = createServer(async (incoming, outgoing) => {
