@@ -15,6 +15,7 @@ import { salaryMethodName, type SalaryRevision } from "@/lib/payroll/presentatio
 import { runPayroll, runPayrollBatch } from "@/lib/payroll/payroll.functions";
 import { downloadBlob, fetchEmployees, fetchStaff, fetchTeams, soKeys } from "@/lib/site-office";
 import { useSiteOffice } from "./context";
+import { HistoricalAttendanceLink } from "./historical-attendance-link";
 import { Control, GrantForm, PayrollForm, StructureForm } from "./payroll-forms";
 import { PayrollImport, type NewImportEmployee } from "./payroll-import";
 import { PayrollPolicies } from "./payroll-policies";
@@ -1452,6 +1453,11 @@ export function PayrollWorkspace({
           />
           {access.data?.developer && staff.data && <GrantForm staff={staff.data} submit={submit} />}
         </>
+      )}
+      {tab === "employees" && permissions.includes("import") && (
+        <div>
+          <HistoricalAttendanceLink />
+        </div>
       )}
       {showImport && permissions.includes("import") && (
         <>

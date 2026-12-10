@@ -33,7 +33,7 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 - Brand name, wordmark and logo come from `src/lib/branding.ts`; colours from tokens in `src/styles.css`. Why: the official logo must be swappable in one place.
 - Import what a file uses from `react` explicitly; never rely on a global `React`. Why: a global value reference fails the typecheck (TS2686).
 - Attendance calculations (lateness, worked time, overtime, eligibility, day status) are pure functions in `src/lib/attendance-rules.ts`, tested in `src/test/attendance-rules.test.ts`; the `submit_attendance` database function mirrors the eligibility rules. Why: screens, reports and the server must agree.
-- Attendance is written only by the `submit_attendance` database function (boundary, photo age, duplicates, server timestamp); no table grants allow direct attendance writes. Why: trusted timestamps and atomic group submissions.
+- Live attendance is written only by the `submit_attendance` database function (boundary, photo age, duplicates, server timestamp); no table grants allow direct attendance writes. Why: trusted timestamps and atomic group submissions.
 - Site Office reads go through `src/lib/site-office.ts`; lists that can exceed 1,000 rows use its paged reader, and per-day attendance comes from the `attendance_days` function (corrections already applied). Why: one request returns at most 1,000 rows.
 - Site Office pages live under `src/routes/_authenticated/site-office.*.tsx` and get the selected site from `src/components/site-office/context.tsx` via `WithSite`. Why: one site selector for every page.
 - Every time shown to people is 12-hour Bangladesh time through `formatClock`, `formatClockText` or `formatInstant` in `src/lib/attendance-rules.ts`; time inputs use `TimeField`, never `type="time"` or `toLocaleTimeString`. Why: the owner wants AM/PM everywhere regardless of the device's locale.
@@ -78,6 +78,7 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 
 ## Site Office payroll
 
+- Store reviewed imports of historical working hours separately from live attendance. Use one record per employee and day, refuse overlap with live records and corrections, and keep expense comparisons separate from liabilities. Payroll uses reported durations without creating punch timestamps, photos or GPS evidence. Preserve ordinary overtime approval and payroll locking.
 - Keep salary access action- and site-specific. Only active Developers have implicit payroll access. Enable salary routes, employee profile tabs, exports and writes only after backend authorization is in place.
 - Follow [payroll backend requirements](docs/payroll-backend.md) for database interfaces and staging verification. Keep the reference workbook and employee salary data outside Git. Use blank templates and synthetic fixtures in the repository.
 - Keep money in integer poisha and durations in minutes. Use the payroll calculation helpers and existing attendance rules. Preserve effective-dated salary and policy revisions, approved snapshots, and one liability per employee and month across sites.

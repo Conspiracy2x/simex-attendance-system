@@ -5,12 +5,26 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import type { Database, Json } from "@/integrations/supabase/types";
+import { HISTORICAL_STATUSES } from "./historical-types";
 import { evaluatePayroll, type PayrollEvidence } from "./evaluate";
 
 const payrollTarget = z.object({ site: z.uuid(), month: z.iso.date() });
 const payrollRequest = payrollTarget.extend({
   employeeId: z.uuid(),
   preview: z.boolean().optional(),
+  detailedPreview: z.boolean().optional(),
+  historicalPreview: z
+    .array(
+      z.object({
+        date: z.iso.date(),
+        regularMinutes: z.number().int().min(0).max(1440),
+        additionalMinutes: z.number().int().min(0).max(1440),
+        overtimeMinutes: z.number().int().min(0).max(1440),
+        status: z.enum(HISTORICAL_STATUSES),
+      }),
+    )
+    .max(31)
+    .optional(),
   approvalRevision: z.number().int().positive().optional(),
 });
 
@@ -29,6 +43,39 @@ async function calculateForRequest(
     evidence: PayrollEvidence;
     fingerprint: string;
   };
+  if (data.preview && data.historicalPreview?.length) {
+    const rows = new Map(data.historicalPreview.map((row) => [row.date, row]));
+    let applied = 0;
+    for (const day of evidence.days) {
+      const historical = rows.get(day.date);
+      if (
+        !historical ||
+        day.siteId !== data.site ||
+        day.pending ||
+        day.collision ||
+        day.historical ||
+        day.historicalConflict ||
+        day.evidence?.length ||
+        Object.keys(day.events).length
+      )
+        continue;
+      const total =
+        historical.regularMinutes + historical.additionalMinutes + historical.overtimeMinutes;
+      if (
+        total > 1440 ||
+        total > 0 !== (historical.status === "present" || historical.status === "half_day")
+      )
+        continue;
+      day.historical = historical;
+      applied++;
+    }
+    if (applied !== data.historicalPreview.length)
+      return {
+        ok: false as const,
+        message:
+          "One or more uploaded days now conflict with saved attendance or the employee’s work site. Check the import again.",
+      };
+  }
   const calculation = evaluatePayroll(evidence);
   if (data.preview) {
     return {
@@ -45,6 +92,22 @@ async function calculateForRequest(
           0,
         ),
         issueCount: calculation.issues.length,
+        ...(data.detailedPreview
+          ? {
+              issues: calculation.issues,
+              actualMinutes: calculation.days.reduce((total, day) => total + day.actualMinutes, 0),
+              days: calculation.days.map((day) => ({
+                date: day.date,
+                attendanceSource: day.attendanceSource ?? "live",
+                actualMinutes: day.actualMinutes,
+                payableMinutes: day.payableMinutes,
+                payableOvertimeMinutes: day.payableOvertimeMinutes,
+                regularEarnings: day.regularEarnings.toString(),
+                overtimeEarnings: day.overtimeEarnings.toString(),
+                net: day.net.toString(),
+              })),
+            }
+          : {}),
       },
     };
   }

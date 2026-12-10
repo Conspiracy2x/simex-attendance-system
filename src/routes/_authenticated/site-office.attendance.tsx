@@ -23,6 +23,7 @@ import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { CameraCapture, type CapturedPhoto } from "@/components/site-office/camera-capture";
+import { HistoricalAttendanceLink } from "@/components/site-office/historical-attendance-link";
 import { useSiteOffice } from "@/components/site-office/context";
 import { useEmployees, useStaff, useTeams } from "@/components/site-office/queries";
 import { QrAttendance } from "@/components/site-office/qr-attendance";
@@ -323,6 +324,9 @@ function AttendanceView({ site }: { site: Site }) {
         title="Take attendance"
         description={`${site.name} · ${formatDate(now.date)} · ${formatClock(now.minutes)} Bangladesh time`}
       />
+      <div className="mb-4">
+        <HistoricalAttendanceLink />
+      </div>
       {siteJobs.length > 0 ? (
         <SendingList
           jobs={siteJobs}

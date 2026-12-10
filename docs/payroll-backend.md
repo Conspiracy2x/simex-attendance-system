@@ -92,3 +92,12 @@ With an authorized database connection, open a read-only transaction and inspect
 - Review matched, unmatched, invalid and ready rows before saving salary structures or history. Matching and error filters can overlap. Salary imports start in full-review mode. Use **Import valid rows only** or exclude rows explicitly to import a subset.
 - To create an employee from an unmatched salary row, first check the suggested matches. If there are none, review the name, assign a unique employee code, select an employment type and save the profile. This saves the employee immediately under the site's existing employee permissions. The salary is saved separately when you confirm the import.
 - Use **Download skipped rows** for workbook row references, employee names, codes and reasons. For a follow-up salary import, prepare a workbook containing only the corrected skipped rows. Existing payroll permissions, workbook fingerprint checks and database uniqueness constraints still apply.
+
+
+### Historical attendance and salary comparison
+
+In Site Office, choose **Import historical attendance** from the Attendance page or Salary & Payroll → Employees. Pick the site and completed month. Upload either daily rows or a worksheet with dates across its columns. For the Sylhet workbook, use the Worker Attendance sheet for the selected month. Its daily columns are worked hours. Blank daily cells are skipped, and monthly overtime is never assigned to individual days automatically. A capped regular day is optional and puts any excess into additional hours for review.
+
+Check and review the rows before saving. The import requires the site's salary import permission. Only a user with payroll approval permission can record that management already approved the imported daily overtime. Other overtime follows the existing policy and approval records. Live attendance and corrections take precedence if they later overlap a historical record. The importer and payroll store enforce the existing approved and paid locks, and payroll keeps one liability per employee and month.
+
+Use **Test checked upload** to calculate from the selected upload without saving. Use **Preview saved hours** for a read-only recalculation or **Generate draft payroll** to save a draft. An optional monthly payable amount can be compared with the new calculation. Comparison amounts and payroll archives do not become new payments or replace salary structures.
