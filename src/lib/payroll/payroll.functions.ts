@@ -5,6 +5,8 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import type { Database, Json } from "@/integrations/supabase/types";
+import { resolvePolicy } from "@/lib/attendance-rules";
+import { manualWorkMinutes } from "@/lib/manual-work-minutes";
 import { HISTORICAL_STATUSES } from "./historical-types";
 import { evaluatePayroll, type PayrollEvidence } from "./evaluate";
 
@@ -21,6 +23,15 @@ const payrollRequest = payrollTarget.extend({
         additionalMinutes: z.number().int().min(0).max(1440),
         overtimeMinutes: z.number().int().min(0).max(1440),
         status: z.enum(HISTORICAL_STATUSES),
+        punches: z
+          .object({
+            mi: z.number().int().min(0).max(1439).nullable(),
+            mo: z.number().int().min(0).max(1439).nullable(),
+            ai: z.number().int().min(0).max(1439).nullable(),
+            fo: z.number().int().min(0).max(1439).nullable(),
+          })
+          .nullable()
+          .optional(),
       }),
     )
     .max(31)
@@ -92,6 +103,13 @@ async function calculateForRequest(
           0,
         ),
         issueCount: calculation.issues.length,
+        attendanceDays: evidence.days.filter(
+          (day) => day.historical || Object.values(day.events).some(Boolean),
+        ).length,
+        missingPolicy: evidence.days.some((day) => !day.payrollPolicy),
+        unconfirmedPolicy: evidence.days.some(
+          (day) => day.payrollPolicy && !day.payrollPolicy.confirmed_at,
+        ),
         ...(data.detailedPreview
           ? {
               issues: calculation.issues,
@@ -159,4 +177,87 @@ export const runPayrollBatch = createServerFn({ method: "POST" })
       );
     }
     return results;
+  });
+
+// Preview a single reviewed day using the normal calculator. This path never stores payroll.
+export const previewManualDaySalary = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    z.object({
+      site: z.uuid(),
+      employeeId: z.uuid(),
+      row: z.object({
+        date: z.iso.date(),
+        status: z.enum(HISTORICAL_STATUSES),
+        regularMinutes: z.number().int().min(0).max(1440),
+        additionalMinutes: z.number().int().min(0).max(1440),
+        overtimeMinutes: z.number().int().min(0).max(1440),
+        punches: z
+          .object({
+            mi: z.number().int().min(0).max(1439).nullable(),
+            mo: z.number().int().min(0).max(1439).nullable(),
+            ai: z.number().int().min(0).max(1439).nullable(),
+            fo: z.number().int().min(0).max(1439).nullable(),
+            oi: z.number().int().min(0).max(1439).nullable().optional(),
+            oo: z.number().int().min(0).max(1439).nullable().optional(),
+          })
+          .nullish(),
+      }),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: source, error } = await withPayroll(supabaseAdmin).rpc("manual_salary_inputs", {
+      p_actor: context.userId,
+      p_site: data.site,
+      p_worker: data.employeeId,
+      p_date: data.row.date,
+    });
+    if (error || !source)
+      throw new Error("Salary preview is unavailable with your current access.");
+    const evidence = source as unknown as PayrollEvidence;
+    const day = evidence.days.find((candidate) => candidate.date === data.row.date);
+    if (
+      !day ||
+      day.siteId !== data.site ||
+      data.row.date > evidence.today ||
+      day.pending ||
+      day.collision ||
+      day.historical ||
+      day.historicalConflict ||
+      day.evidence?.length ||
+      Object.keys(day.events).length
+    )
+      throw new Error("This day needs attendance review before salary can be estimated.");
+    if (!day.payrollPolicy?.confirmed_at)
+      throw new Error("A confirmed payroll policy is required to estimate salary.");
+    const punches = data.row.punches && {
+      ...data.row.punches,
+      oi: data.row.punches.oi ?? null,
+      oo: data.row.punches.oo ?? null,
+    };
+    const amounts = punches
+      ? manualWorkMinutes(punches, resolvePolicy(day.attendancePolicy))
+      : data.row;
+    if (
+      !amounts ||
+      amounts.regularMinutes + amounts.additionalMinutes + amounts.overtimeMinutes > 1440
+    )
+      throw new Error("Review the working times before estimating salary.");
+    day.historical = { ...data.row, ...amounts, punches, source: "manual" };
+    // For a current-day preview only, close the date in this in-memory calculation.
+    if (data.row.date === evidence.today) {
+      evidence.today = new Date(Date.parse(evidence.today) + 86400000).toISOString().slice(0, 10);
+    }
+    const calculation = evaluatePayroll(evidence);
+    const result = calculation.days.find((entry) => entry.date === day.date);
+    if (!result) throw new Error("Check the salary structure and attendance for this date.");
+    return {
+      regular: result.regularEarnings.toString(),
+      overtime: result.overtimeEarnings.toString(),
+      estimatedPay: result.net.toString(),
+      overtimePending: calculation.issues.some(
+        (issue) => issue.startsWith(day.date) && issue.includes("overtime approval is pending"),
+      ),
+    };
   });

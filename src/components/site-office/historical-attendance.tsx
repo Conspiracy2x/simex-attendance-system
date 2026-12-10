@@ -5,7 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
-import { STATUS_TEXT } from "@/lib/attendance-rules";
+import { formatClock, STATUS_TEXT } from "@/lib/attendance-rules";
 import { usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
 import { HISTORICAL_STATUSES, type HistoricalAttendanceRow } from "@/lib/payroll/historical-types";
 import {
@@ -14,6 +14,8 @@ import {
   downloadAttendanceTemplate,
   historyMapping,
   historyKey,
+  historyDate,
+  workbookPunch,
   readAttendanceDrafts,
   reviewAttendanceDrafts,
   type HistoryDraft,
@@ -152,6 +154,7 @@ function HistoryReview({
   const [mapping, setMapping] = useState<HistoryMapping>({});
   const [cap, setCap] = useState("");
   const [drafts, setDrafts] = useState<HistoryDraft[]>([]);
+  const [bulkDate, setBulkDate] = useState("");
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [backend, setBackend] = useState<Map<string, string>>(new Map());
   const [checked, setChecked] = useState(false);
@@ -333,7 +336,7 @@ function HistoryReview({
       setDrafts([]);
       setEstimate(undefined);
       setMessage(
-        `${savedCount} historical attendance days saved. Select an employee below to preview payroll.`,
+        `${savedCount} historical attendance days saved.${drafts.length > savedCount ? ` ${drafts.length - savedCount} skipped.` : ""} Select an employee below to preview payroll.`,
       );
     } catch (error) {
       invalidateReview();
@@ -344,7 +347,10 @@ function HistoryReview({
           : detail,
       );
     } finally {
-      await cache.invalidateQueries({ queryKey: scope });
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: scope }),
+        cache.invalidateQueries({ queryKey: ["site-office"] }),
+      ]);
     }
   }
 
@@ -567,6 +573,33 @@ function HistoryReview({
               <option value="valid">Valid rows</option>
             </select>
           </label>
+          {drafts.some((row) => !row.date) && (
+            <div className="flex flex-wrap items-end gap-2 rounded-md border p-2">
+              <label className="grid gap-1 text-sm">
+                Default date for blank rows
+                <input
+                  type="date"
+                  className={inputClass}
+                  value={bulkDate}
+                  disabled={busy || !!editing}
+                  onChange={(event) => setBulkDate(event.target.value)}
+                />
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !!editing || !historyDate(bulkDate).startsWith(`${month}-`)}
+                onClick={() => {
+                  setDrafts((before) =>
+                    before.map((row) => (row.date ? row : { ...row, date: bulkDate })),
+                  );
+                  invalidateReview();
+                }}
+              >
+                Fill blank dates
+              </Button>
+            </div>
+          )}
           {editing && (
             <form
               className="grid gap-2 rounded-md border p-3 sm:grid-cols-2"
@@ -629,6 +662,17 @@ function HistoryReview({
                       Row {draft.line} · Regular {draft.regular || "0"} h · Additional{" "}
                       {draft.additional || "0"} h · Overtime {draft.overtime || "0"} h
                     </p>
+                    {(draft.mi || draft.mo || draft.ai || draft.fo) && (
+                      <p className="text-muted-foreground">
+                        Shift times ·{" "}
+                        {[draft.mi, draft.mo, draft.ai, draft.fo]
+                          .map((value) => {
+                            const time = workbookPunch(value);
+                            return Number.isNaN(time) ? value : formatClock(time);
+                          })
+                          .join(" / ")}
+                      </p>
+                    )}
                     {person && draft.name && historyKey(person.name) !== historyKey(draft.name) && (
                       <p className="text-muted-foreground">
                         The workbook says {draft.name}. Verify the employee ID.

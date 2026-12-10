@@ -128,6 +128,13 @@ function ReportsView({ site }: { site: Site }) {
       teamName(l.e.team_id),
     ];
     const baseHead = ["Date", "Employee ID", "Name", "Team"];
+    const source = (s: (typeof lines)[number]["s"]) =>
+      ({
+        manual: "Manual",
+        excel: "Excel import",
+        corrected: "Corrected",
+        automated: "Automated",
+      })[s.source ?? "automated"];
     switch (report) {
       case "detail":
         return {
@@ -147,6 +154,8 @@ function ReportsView({ site }: { site: Site }) {
             "Working now",
             "Missing",
             "Corrected",
+            "Attendance source",
+            "Remarks",
           ],
           rows: lines
             .filter((l) => l.s.status !== "pending")
@@ -174,6 +183,8 @@ function ReportsView({ site }: { site: Site }) {
                 f.working ? "Yes" : "",
                 f.missing.map((m) => EVENT_LABELS[m]).join(", "),
                 l.s.corrected ? "Yes" : "",
+                l.s.source ? source(l.s) : "",
+                l.s.remarks ?? "",
               ];
             }),
         };
@@ -218,23 +229,43 @@ function ReportsView({ site }: { site: Site }) {
         };
       case "hours":
         return {
-          head: [...baseHead, "Worked (min)", "Regular (min)", "Overtime (min)", "Break (min)"],
+          head: [
+            ...baseHead,
+            "Worked (min)",
+            "Regular (min)",
+            "Additional (min)",
+            "Overtime (min)",
+            "Break (min)",
+          ],
           rows: lines
             .filter((l) => l.s.worked > 0)
             .map((l) => [
               ...base(l),
               l.s.worked,
               l.s.regular,
+              l.s.additional ?? Math.max(0, l.s.worked - l.s.regular - l.s.overtime),
               l.s.overtime,
               l.s.breakMinutes ?? "",
             ]),
         };
       case "overtime":
         return {
-          head: [...baseHead, "Final out", "Overtime (min)"],
+          head: [
+            ...baseHead,
+            "Final shift out",
+            "Overtime start",
+            "Overtime end",
+            "Overtime (min)",
+          ],
           rows: lines
             .filter((l) => l.s.overtime > 0)
-            .map((l) => [...base(l), formatClock(l.s.events.fo), l.s.overtime]),
+            .map((l) => [
+              ...base(l),
+              formatClock(l.s.events.fo),
+              formatClock(l.s.overtimeStart ?? null),
+              formatClock(l.s.overtimeEnd ?? null),
+              l.s.overtime,
+            ]),
         };
       case "employee":
       case "team": {
@@ -305,18 +336,42 @@ function ReportsView({ site }: { site: Site }) {
       }
       case "register":
         return {
-          head: ["Employee ID", "Name", ...dates.map((d) => d.slice(8)), "P", "H", "A", "L"],
+          head: [
+            "Employee ID",
+            "Name",
+            "Designation",
+            "Team",
+            ...dates,
+            "Present",
+            "Half days",
+            "Absent",
+            "Leave",
+            "Worked (min)",
+            "Regular (min)",
+            "Additional (min)",
+            "Overtime (min)",
+          ],
           rows: people.map((e) => {
-            const s = dates.map((d) => summarize(e.id, site.id, d, days, cal, clock).status);
-            const n = (x: string) => s.filter((v) => v === x).length;
+            const s = dates.map((d) => summarize(e.id, site.id, d, days, cal, clock));
+            const n = (x: string) => s.filter((v) => v.status === x).length;
             return [
               e.employee_code,
               e.full_name,
-              ...s.map((v) => STATUS_CODE[v]),
+              e.designation,
+              teamName(e.team_id),
+              ...s.map((v) => STATUS_CODE[v.status]),
               n("present"),
               n("half_day"),
               n("absent"),
               n("leave"),
+              s.reduce((total, day) => total + day.worked, 0),
+              s.reduce((total, day) => total + day.regular, 0),
+              s.reduce(
+                (total, day) =>
+                  total + (day.additional ?? Math.max(0, day.worked - day.regular - day.overtime)),
+                0,
+              ),
+              s.reduce((total, day) => total + day.overtime, 0),
             ];
           }),
         };
@@ -391,16 +446,37 @@ function ReportsView({ site }: { site: Site }) {
   }, [data.data, extra.data, valid, report, from, to, site.id, clock, team, q]);
 
   const fileBase = `simex-${site.code}-${report}-${from}_${to}`.toLowerCase();
-  const exportCsv = () =>
-    table &&
+  const exportCsv = () => {
+    if (!table) return;
+    const rows = table.rows.map((row) =>
+      row.map((value) =>
+        typeof value === "string" && /^\s*[=+@-]/.test(value) ? `'${value}` : value,
+      ),
+    );
     downloadBlob(
-      new Blob([`\uFEFF${toCsv([table.head, ...table.rows])}`], { type: "text/csv" }),
+      new Blob([`\uFEFF${toCsv([table.head, ...rows])}`], { type: "text/csv" }),
       `${fileBase}.csv`,
     );
+  };
   const exportXlsx = async () => {
     if (!table) return;
     const { default: writeExcelFile } = await import("write-excel-file/browser");
-    downloadBlob(await writeExcelFile([table.head, ...table.rows]).toBlob(), `${fileBase}.xlsx`);
+    const headings = table.head.map((value) => ({
+      value,
+      fontWeight: "bold" as const,
+      color: "#FFFFFF",
+      backgroundColor: "#142B4A",
+    }));
+    const workbook = writeExcelFile([
+      {
+        sheet: "SIMEX Attendance",
+        columns: table.head.map((value) => ({
+          width: Math.min(28, Math.max(13, value.length + 2)),
+        })),
+        data: [headings, ...table.rows],
+      },
+    ]);
+    downloadBlob(await workbook.toBlob(), `${fileBase}.xlsx`);
   };
   const preset = (kind: "today" | "week" | "month") => {
     if (kind === "today") setFrom(now.date);

@@ -72,7 +72,10 @@ const SheetContent = React.forwardRef<
 SheetContent.displayName = SheetPrimitive.Content.displayName;
 
 const SheetHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("mb-4 flex min-w-0 flex-col space-y-2 pr-9 text-left", className)} {...props} />
+  <div
+    className={cn("mb-4 flex min-w-0 flex-col space-y-2 pr-9 text-left", className)}
+    {...props}
+  />
 );
 SheetHeader.displayName = "SheetHeader";
 

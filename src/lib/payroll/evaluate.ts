@@ -151,7 +151,7 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       attendancePolicy,
       context,
       ...(day.leave.some((leave) => leave.type === "unpaid") ? { unpaidLeave: true } : {}),
-      events: {
+      events: day.historical?.punches ?? {
         mi: time("morning_in"),
         mo: time("morning_out"),
         ai: time("afternoon_in"),

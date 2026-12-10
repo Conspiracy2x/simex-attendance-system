@@ -29,6 +29,7 @@ import { useEmployees, useStaff, useTeams } from "@/components/site-office/queri
 import { QrAttendance } from "@/components/site-office/qr-attendance";
 import { useSubmitQueue, type SubmitJob } from "@/components/site-office/submit-queue";
 import { Empty, Field, PageTitle, Pill, inputClass } from "@/components/site-office/ui";
+import { ManualAttendance } from "@/components/site-office/manual-attendance";
 import { WithSite } from "@/components/site-office/ui";
 import { useLocationGate, type LocationGate } from "@/components/site-office/use-gps";
 import { Button } from "@/components/ui/button";
@@ -93,8 +94,36 @@ export const Route = createFileRoute("/_authenticated/site-office/attendance")({
       { name: "robots", content: "noindex" },
     ],
   }),
-  component: () => <WithSite>{(site) => <AttendanceView key={site.id} site={site} />}</WithSite>,
+  validateSearch: (search: Record<string, unknown>): { manual?: boolean } =>
+    search["manual"] === true ? { manual: true } : {},
+  component: AttendanceRoute,
 });
+
+function AttendanceRoute() {
+  const { manual } = Route.useSearch();
+  return (
+    <WithSite>
+      {(site) =>
+        manual ? (
+          <ManualAttendance key={site.id} site={site} />
+        ) : (
+          <AttendanceView key={site.id} site={site} />
+        )
+      }
+    </WithSite>
+  );
+}
+
+function ManualAttendanceLink() {
+  const { isAdmin } = useSiteOffice();
+  return isAdmin ? (
+    <Button asChild variant="outline">
+      <Link to="/site-office/attendance" search={{ manual: true }}>
+        Manual attendance
+      </Link>
+    </Button>
+  ) : null;
+}
 
 type Mode = "team" | "custom" | "individual" | "qr";
 const MODE_TEXT: Record<Mode, string> = {
@@ -324,7 +353,8 @@ function AttendanceView({ site }: { site: Site }) {
         title="Take attendance"
         description={`${site.name} · ${formatDate(now.date)} · ${formatClock(now.minutes)} Bangladesh time`}
       />
-      <div className="mb-4">
+      <div className="mb-4 flex flex-wrap gap-2">
+        <ManualAttendanceLink />
         <HistoricalAttendanceLink />
       </div>
       {siteJobs.length > 0 ? (

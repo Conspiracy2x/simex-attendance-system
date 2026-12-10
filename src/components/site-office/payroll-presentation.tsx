@@ -60,7 +60,9 @@ export function DailyPayroll({
               <span className="ml-2">{payrollMoney(day["net"]?.toString())}</span>
             </span>
             <span className="text-muted-foreground sm:text-right">
-              {day["attendanceSource"] === "historical" && "Historical import · "}
+              {day["attendanceSource"] === "manual" && "Manual attendance · "}
+              {["historical", "excel"].includes(String(day["attendanceSource"])) &&
+                "Excel import · "}
               Worked {hoursAndMinutes(Number(day["actualMinutes"] ?? 0))} · Paid hours{" "}
               {hoursAndMinutes(Number(day["payableMinutes"] ?? 0))} · Overtime{" "}
               {hoursAndMinutes(Number(day["payableOvertimeMinutes"] ?? 0))}

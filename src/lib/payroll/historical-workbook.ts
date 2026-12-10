@@ -1,3 +1,4 @@
+import { punchMinutes } from "@/lib/reviewed-attendance";
 import type { EmployeeMatch, WorkbookCell } from "./import-preview";
 import { HISTORICAL_STATUSES, type HistoricalAttendanceRow } from "./historical-types";
 import { parseMoney } from "./money";
@@ -6,6 +7,11 @@ export const HISTORY_FIELDS = {
   code: "Employee ID",
   name: "Employee Name",
   date: "Date",
+  mi: "First Shift In",
+  mo: "First Shift Out",
+  ai: "Second Shift In",
+  fo: "Second Shift Out",
+  remarks: "Remarks",
   regular: "Regular Hours",
   additional: "Additional Hours",
   overtime: "Overtime Hours",
@@ -22,6 +28,11 @@ const aliases: Record<Column, string[]> = {
   code: ["employee id", "employee code", "worker id", "staff id", "code"],
   name: ["employee name", "name", "worker name", "full name"],
   date: ["date", "work date", "attendance date"],
+  mi: ["first shift in", "morning in", "first shift check in"],
+  mo: ["first shift out", "morning out", "first shift checkout", "first shift check out"],
+  ai: ["second shift in", "afternoon in", "second shift check in"],
+  fo: ["second shift out", "final out", "second shift checkout", "second shift check out"],
+  remarks: ["remarks", "notes", "reason"],
   regular: ["regular hours", "working hours", "worked hours", "hours"],
   additional: ["additional hours", "extra hours"],
   overtime: ["overtime hours", "overtime", "ot hours", "ot hour"],
@@ -122,9 +133,11 @@ export function readAttendanceDrafts(
       (mapping.regular === undefined &&
         mapping.additional === undefined &&
         mapping.overtime === undefined &&
-        mapping.status === undefined))
+        mapping.status === undefined &&
+        mapping.mi === undefined &&
+        mapping.ai === undefined))
   )
-    throw new Error("Match the date and at least one hours or status column.");
+    throw new Error("Match the date and the shift times, hours, or status columns.");
   const rows: HistoryDraft[] = [];
   grid.slice(header).forEach((row, index) => {
     if (!row.some((cell) => cellText(cell))) return;
@@ -172,6 +185,17 @@ export function readAttendanceDrafts(
   return rows;
 }
 
+export function workbookPunch(value: string) {
+  if (!value) return null;
+  if (/^0(?:\.\d+)?$/.test(value)) return Math.round(Number(value) * 1440);
+  const match = /^(\d{1,2}):([0-5]\d)(?::00)?\s*(am|pm)?$/i.exec(value);
+  if (!match) return NaN;
+  const hour = Number(match[1]);
+  const meridiem = match[3]?.toLowerCase();
+  if (meridiem ? hour < 1 || hour > 12 : hour > 23) return NaN;
+  return (meridiem ? (hour % 12) + (meridiem === "pm" ? 12 : 0) : hour) * 60 + Number(match[2]);
+}
+
 export function reviewAttendanceDrafts(
   drafts: HistoryDraft[],
   roster: EmployeeMatch[],
@@ -193,18 +217,32 @@ export function reviewAttendanceDrafts(
       : names.get(historyKey(draft.name));
     const person = matches?.length === 1 ? matches[0] : undefined;
     const date = historyDate(draft.date);
-    const [regularMinutes = 0, additionalMinutes = 0, overtimeMinutes = 0] = [
+    const [workbookRegular = 0, additionalMinutes = 0, overtimeMinutes = 0] = [
       draft.regular,
       draft.additional,
       draft.overtime,
     ].map((value) => (value ? historyHours(value) : 0));
+    const punches =
+      draft.mi || draft.mo || draft.ai || draft.fo
+        ? {
+            mi: workbookPunch(draft.mi),
+            mo: workbookPunch(draft.mo),
+            ai: workbookPunch(draft.ai),
+            fo: workbookPunch(draft.fo),
+          }
+        : null;
+    const minutes = punches ? punchMinutes(punches) : null;
+    const regularMinutes = minutes ?? workbookRegular;
     const total = regularMinutes + additionalMinutes + overtimeMinutes;
     const status = statusValue(draft.status) || (total > 0 ? "present" : "absent");
     const issues: string[] = [];
     if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
     if (!Number.isFinite(total) || total > 1440)
       issues.push("Enter nonnegative hours totaling at most 24 per day.");
-    if (!draft.regular && !draft.additional && !draft.overtime && !draft.status)
+    if (punches && (minutes === null || draft.regular || draft.additional || draft.overtime))
+      issues.push("Enter complete shift times or working hours, without combining the two.");
+    if (draft.remarks.length > 500) issues.push("Remarks must be 500 characters or fewer.");
+    if (!punches && !draft.regular && !draft.additional && !draft.overtime && !draft.status)
       issues.push("Enter hours or an attendance status.");
     if (
       !HISTORICAL_STATUSES.includes(status as HistoricalAttendanceRow["status"]) ||
@@ -237,6 +275,8 @@ export function reviewAttendanceDrafts(
               overtimeMinutes,
               status: status as HistoricalAttendanceRow["status"],
               reference,
+              ...(punches ? { punches } : {}),
+              ...(draft.remarks ? { remarks: draft.remarks } : {}),
             }
           : null,
     };
@@ -258,7 +298,7 @@ export async function downloadAttendanceTemplate() {
       data: [
         ["Use one row per employee and day. Enter the employee ID where available."],
         [
-          "Enter YYYY-MM-DD dates and decimal hours or HH:MM. Keep regular, additional and overtime hours separate.",
+          "Enter dates as YYYY-MM-DD. Use shift times such as 7:00 AM or enter separate regular, additional, and overtime hours.",
         ],
         ["Optional statuses: Present, Half day, Absent, Leave, Holiday, Rest day."],
         [

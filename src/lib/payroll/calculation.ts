@@ -140,12 +140,16 @@ export function calculatePayroll(input: {
         return [];
       }
       previousSalary = salary;
-      const historical = day.historical;
+      const historical =
+        day.historical?.punches && !("oi" in day.historical.punches) ? undefined : day.historical;
       const attendance = summarizeDay(events, day.attendancePolicy, context);
       const actualMinutes = historical
         ? historical.regularMinutes + historical.additionalMinutes + historical.overtimeMinutes
         : attendance.worked;
-      const status = historical?.status ?? attendance.status;
+      const status =
+        day.historical?.status === "half_day"
+          ? "half_day"
+          : (historical?.status ?? attendance.status);
       const validTimes = [events.mi, events.mo, events.ai, events.fo].filter(
         (value): value is number => value !== null,
       );
@@ -154,6 +158,9 @@ export function calculatePayroll(input: {
         validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||
         attendance.missing.length ||
         attendance.exceedsMax ||
+        (day.historical?.punches &&
+          "oi" in day.historical.punches &&
+          actualMinutes > day.attendancePolicy.maxDailyMinutes) ||
         (context.leave === "full" && (validTimes.length || (historical && actualMinutes > 0)))
       ) {
         issues.push(`${date}: attendance requires review.`);
@@ -288,7 +295,7 @@ export function calculatePayroll(input: {
           siteId: day.siteId,
           payrollPolicyId: policy.versionId,
           status,
-          ...(historical ? { attendanceSource: "historical" as const } : {}),
+          ...(day.historical ? { attendanceSource: day.historical.source ?? "historical" } : {}),
           actualMinutes,
           regularMinutes,
           additionalMinutes,

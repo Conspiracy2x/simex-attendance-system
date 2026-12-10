@@ -85,10 +85,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
       { name: "theme-color", content: "#101B3D" },
       { title: "SIMEX Attendance System" },
-      { name: "description", content: "Attendance and workforce management for SIMEX Bangladesh construction sites." },
+      {
+        name: "description",
+        content: "Attendance and workforce management for SIMEX Bangladesh construction sites.",
+      },
       { name: "author", content: "SIMEX Bangladesh" },
       { property: "og:title", content: "SIMEX Attendance System" },
-      { property: "og:description", content: "Attendance and workforce management for SIMEX Bangladesh construction sites." },
+      {
+        property: "og:description",
+        content: "Attendance and workforce management for SIMEX Bangladesh construction sites.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],

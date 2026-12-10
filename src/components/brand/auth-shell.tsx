@@ -26,7 +26,9 @@ export function AuthShell({
         <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
           <h1 className="break-words text-2xl font-semibold text-foreground">{title}</h1>
           {description ? (
-            <p className="mt-2 break-words text-sm leading-6 text-muted-foreground">{description}</p>
+            <p className="mt-2 break-words text-sm leading-6 text-muted-foreground">
+              {description}
+            </p>
           ) : null}
           <div className="mt-7">{children}</div>
           {footer ? <div className="mt-6 text-sm text-muted-foreground">{footer}</div> : null}
@@ -58,7 +60,10 @@ export function AuthShell({
 export function FormError({ message }: { message: string | null }) {
   if (!message) return null;
   return (
-    <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive">
+    <p
+      role="alert"
+      className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
+    >
       {message}
     </p>
   );

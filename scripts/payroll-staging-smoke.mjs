@@ -152,7 +152,7 @@ try {
     const repeat = push(["--dry-run"]);
     assert.equal(repeat.status, 0);
     assert.match(repeat.stdout + repeat.stderr, /up to date/i);
-    console.log("Supabase CLI recorded both migrations once; repeat dry-run is current.");
+    console.log("Supabase CLI recorded each migration once; repeat dry-run is current.");
   } else {
     for (const file of migrations) {
       await db.query(readFileSync("supabase/migrations/" + file, "utf8"));
@@ -400,11 +400,19 @@ try {
   const installment = {
     liabilityId: lid,
     id: randomUUID(),
-    amount: "6000",
+    amount: "10000",
     paidOn: "2020-11-30",
     method: "cash",
     reference: "isolation-sample",
   };
+  assert.match(
+    (await req(dev.token, "payment", { ...installment, amount: "6000" })).value.message,
+    /full outstanding/,
+  );
+  assert.match(
+    (await req(dev.token, "reverse_payment", { liabilityId: lid })).value.message,
+    /retired/,
+  );
   const replay = await Promise.all([
     req(dev.token, "payment", installment),
     req(dev.token, "payment", installment),
@@ -424,13 +432,13 @@ try {
       }),
     ),
   );
-  assert.equal(parallel.filter((x) => x.status === 200).length, 1);
+  assert.equal(parallel.filter((x) => x.status === 200).length, 0);
   const paid = await db.query("select paid,status from payroll_private.liabilities where id=$1", [
     lid,
   ]);
   assert.deepEqual(paid.rows[0], { paid: "10000", status: "paid" });
   const pmt = pass(await req(dev.token, "report", { month, kind: "payments" }), "payment report");
-  assert.equal(pmt.length, 2);
+  assert.equal(pmt.length, 1);
   const advanceId = randomUUID(),
     later = "2020-12-01";
   pass(
@@ -696,7 +704,182 @@ try {
   console.log(
     "Employee lifecycle permissions, dependency checks, deletion audit, bulk activation, and history preservation passed.",
   );
+  const manualPayload = {
+    p_site: site,
+    p_month: historyMonth,
+    p_action: "manual_save",
+    p_rows: [
+      {
+        employeeId: employee,
+        date: "2021-04-05",
+        regularMinutes: 480,
+        additionalMinutes: 0,
+        overtimeMinutes: 0,
+        status: "present",
+        punches: { mi: 420, mo: 720, ai: 840, fo: 1020 },
+        remarks: "Synthetic manual register",
+      },
+    ],
+  };
+  const manualRpc = (token, overrides = {}) =>
+    http(baseRest, "/rpc/historical_attendance_request", token, { ...manualPayload, ...overrides });
+  assert.equal((await manualRpc(pub)).status, 401);
+  assert.equal((await manualRpc(manager.token)).status, 403);
+  assert.deepEqual(
+    pass(await manualRpc(identities.admin.token, { p_action: "manual_check" }), "manual check"),
+    [null],
+  );
+  const liveBefore = (await db.query("select count(*) from public.attendance_records")).rows[0]
+    .count;
+  assert.deepEqual(pass(await manualRpc(identities.admin.token), "site admin manual entry"), {
+    saved: 1,
+  });
+  assert.equal((await manualRpc(identities.admin.token)).status, 400);
+  assert.equal(
+    (await db.query("select count(*) from public.attendance_records")).rows[0].count,
+    liveBefore,
+  );
+  const reportDays = pass(
+    await http(baseRest, "/rpc/reviewed_attendance_days", dev.token, {
+      p_site: site,
+      p_from: "2021-04-04",
+      p_to: "2021-04-05",
+    }),
+    "reviewed attendance report",
+  );
+  assert.deepEqual(
+    reportDays.map(({ source }) => source),
+    ["excel", "manual"],
+  );
+  const combined = pass(
+    await req(dev.token, "inputs", { employeeId: employee, month: historyMonth }),
+    "manual payroll inputs",
+  );
+  assert.equal(
+    combined.evidence.days.find(({ date }) => date === "2021-04-05").historical.punches.mi,
+    420,
+  );
+  const manualWorker = randomUUID();
+  await db.query(
+    "insert into public.employees(id,employee_code,full_name,site_id,joining_date) values ($1,'GPS-MANUAL','Manual GPS fixture',$2,(now() at time zone 'Asia/Dhaka')::date)",
+    [manualWorker, site],
+  );
+  const now = new Date();
+  const localDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Dhaka" }).format(now);
+  const currentSite = (
+    await db.query("select latitude,longitude from public.sites where id=$1", [site])
+  ).rows[0];
+  const location = { ...currentSite, accuracy: 10, takenAt: now.valueOf() };
+  const currentBody = {
+    p_site: site,
+    p_month: localDate.slice(0, 7) + "-01",
+    p_action: "manual_check",
+    p_rows: [
+      {
+        employeeId: manualWorker,
+        date: localDate,
+        status: "present",
+        remarks: "Reviewed current shifts",
+        regularMinutes: 0,
+        additionalMinutes: 2,
+        overtimeMinutes: 0,
+        punches: { mi: 0, mo: 2, ai: null, fo: null, oi: null, oo: null },
+      },
+    ],
+  };
+  const todayManual = (token, payload) =>
+    http(baseRest, "/rpc/historical_attendance_request", token, payload);
+  assert.match(
+    (await todayManual(dev.token, currentBody)).value.message,
+    /recent, accurate location/,
+  );
+  currentBody.p_rows[0].location = { ...location, latitude: location.latitude + 1 };
+  assert.match((await todayManual(dev.token, currentBody)).value.message, /outside the site/);
+  currentBody.p_rows[0].location = { ...location, takenAt: now.valueOf() - 601000 };
+  assert.match(
+    (await todayManual(dev.token, currentBody)).value.message,
+    /recent, accurate location/,
+  );
+  currentBody.p_rows[0].location = location;
+  assert.equal((await todayManual(manager.token, currentBody)).status, 403);
+  const classified = await db.query(
+    "select payroll_private.manual_work_minutes($1,'{}') as result",
+    [JSON.stringify({ mi: 390, mo: 720, ai: 840, fo: 1020, oi: 1050, oo: 1110 })],
+  );
+  assert.deepEqual(classified.rows[0].result, [480, 30, 60]);
+  if (
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Dhaka",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(now) > "00:02"
+  ) {
+    assert.deepEqual(
+      pass(await todayManual(dev.token, currentBody), "GPS-verified current day review"),
+      [null],
+    );
+    assert.deepEqual(
+      pass(
+        await todayManual(dev.token, { ...currentBody, p_action: "manual_save" }),
+        "GPS-verified manual write",
+      ),
+      { saved: 1 },
+    );
+    const saved = await db.query(
+      "select detail->'gps'->>'verified' as verified from payroll_private.audit where action='manual_attendance_recorded' order by created_at desc limit 1",
+    );
+    assert.equal(saved.rows[0].verified, "true");
+  }
+  const salaryInput = { p_actor: dev.id, p_site: site, p_worker: employee, p_date: "2021-04-05" };
+  assert.equal(
+    (await http(baseRest, "/rpc/manual_salary_inputs", dev.token, salaryInput)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await http(baseRest, "/rpc/manual_salary_inputs", service, {
+        ...salaryInput,
+        p_actor: identities.admin.id,
+      })
+    ).status,
+    403,
+  );
+  pass(
+    await http(baseRest, "/rpc/manual_salary_inputs", service, salaryInput),
+    "verified server-only salary input",
+  );
+  const importMonth = "2021-06-01";
+  pass(
+    await req(dev.token, "import", {
+      mode: "historical",
+      month: importMonth,
+      reviewed: true,
+      fingerprint: "a".repeat(64),
+      rows: [{ employeeId: employee, code: "S1-1", gross: "300100", net: "250123" }],
+    }),
+    "archived salary import",
+  );
+  const historicalTotal = (token) =>
+    http(baseRest, "/rpc/historical_salary_totals", token, { p_site: site, p_month: importMonth });
+  assert.equal((await historicalTotal(identities.admin.token)).status, 403);
+  assert.deepEqual(pass(await historicalTotal(dev.token), "historical salary totals"), {
+    employees: 1,
+    net: "250123",
+    gross: "300100",
+    grossKnown: 1,
+  });
+  console.log(
+    "Manual attendance permissions, duplicate protection, evidence, exports and historical salary totals passed.",
+  );
   if (process.env.SIMEX_STAGE_BROWSER === "1") {
+    await db.query(
+      `insert into payroll_private.policies(
+        site_id,effective_from,pay_leave,pay_holidays,pay_additional,overtime_basis,
+        approval_required,overtime_bps,actor,confirmed_by,confirmed_at
+      ) values($1,'2022-03-01',false,false,false,'attendance_policy',true,15000,$2,$2,now())`,
+      [site, dev.id],
+    );
     const endpoint = "http://127.0.0.1:55435";
     gateway = createServer(async (incoming, outgoing) => {
       const allow = {

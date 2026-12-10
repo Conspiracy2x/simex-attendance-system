@@ -57,7 +57,7 @@ function PolicyDraft({ policies, submit }: { policies: SavedPayrollPolicy[]; sub
 
   return (
     <PayrollForm
-      title="Create a new payroll policy"
+      title="New policy"
       button="Save draft policy"
       onValues={setValues}
       submit={async (data) => {
@@ -73,19 +73,20 @@ function PolicyDraft({ policies, submit }: { policies: SavedPayrollPolicy[]; sub
       }}
     >
       <p className="text-sm text-muted-foreground sm:col-span-2">
-        Save your settings as a draft. Confirm the draft after management approves it.
+        Set when the policy starts and how overtime is paid. A draft needs management approval
+        before it can be used to finalize payroll.
       </p>
       <Control
         label="Effective date"
         name="date"
         type="date"
-        hint="The first day this version covers. Each site can have one policy starting on a given date."
+        hint="The first day the new settings apply."
       />
       <Control
         label="Which hours qualify for overtime?"
         name="eligibility"
         options={OVERTIME_ELIGIBILITY}
-        hint="The site threshold uses time eligible under attendance rules. Approved overtime minutes uses hours approved in the Overtime screen, up to the time worked."
+        hint="Use the site’s attendance rules or the minutes approved in the Overtime screen."
       />
       <fieldset className="grid min-w-0 gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2">
         <legend className="px-1 text-sm font-semibold">Overtime pay</legend>
@@ -93,7 +94,7 @@ function PolicyDraft({ policies, submit }: { policies: SavedPayrollPolicy[]; sub
           label="Overtime calculation method"
           name="method"
           options={OVERTIME_METHODS}
-          hint="Use a multiplier to base overtime on each employee’s regular hourly rate, or set a fixed amount per overtime hour."
+          hint="Multiply each employee’s hourly rate, or enter a fixed amount per overtime hour."
         />
         {method === "multiplier" && (
           <Control
@@ -125,30 +126,34 @@ function PolicyDraft({ policies, submit }: { policies: SavedPayrollPolicy[]; sub
           </p>
         </div>
       </fieldset>
-      <fieldset className="grid min-w-0 gap-3 rounded-md border p-3 sm:col-span-2 sm:grid-cols-2">
-        <legend className="px-1 text-sm font-semibold">What payroll should include</legend>
-        <PolicyCheckbox
-          name="approval"
-          label="Require overtime approval"
-          checked
-          description="Flag eligible overtime for review and pay only approved minutes. The approved-minutes option still pays only approved minutes when this box is off."
-        />
-        <PolicyCheckbox
-          name="additional"
-          label="Pay other extra hours at the regular rate"
-          description="Include extra time that is outside payable overtime in the regular earnings calculation."
-        />
-        <PolicyCheckbox
-          name="leave"
-          label="Pay approved paid leave"
-          description="Include approved paid leave in regular earnings, including half days where recorded."
-        />
-        <PolicyCheckbox
-          name="holidays"
-          label="Pay holidays"
-          description="Include site holidays in regular earnings under the employee’s salary calculation method."
-        />
-      </fieldset>
+      <details className="min-w-0 rounded-md border p-3 sm:col-span-2">
+        <summary className="cursor-pointer text-sm font-semibold">
+          Approval, extra hours, leave and holidays
+        </summary>
+        <fieldset className="mt-3 grid min-w-0 gap-3 sm:grid-cols-2">
+          <PolicyCheckbox
+            name="approval"
+            label="Require overtime approval"
+            checked
+            description="Flag eligible overtime for review and pay only approved minutes. The approved-minutes option still pays only approved minutes when this box is off."
+          />
+          <PolicyCheckbox
+            name="additional"
+            label="Pay other extra hours at the regular rate"
+            description="Include extra time that is outside payable overtime in the regular earnings calculation."
+          />
+          <PolicyCheckbox
+            name="leave"
+            label="Pay approved paid leave"
+            description="Include approved paid leave in regular earnings, including half days where recorded."
+          />
+          <PolicyCheckbox
+            name="holidays"
+            label="Pay holidays"
+            description="Include site holidays in regular earnings under the employee’s salary calculation method."
+          />
+        </fieldset>
+      </details>
     </PayrollForm>
   );
 }
@@ -211,8 +216,7 @@ export function PayrollPolicies({
       <div>
         <h2 className="font-semibold">Payroll policies</h2>
         <p className="text-sm text-muted-foreground">
-          Each workday uses the most recent policy starting on or before that date. A draft covering
-          that day needs management confirmation before payroll can be approved.
+          Payroll uses the policy in effect on each workday.
         </p>
       </div>
       {canEdit && !loading && !failed && <PolicyDraft submit={submit} policies={policies} />}
