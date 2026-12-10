@@ -4,6 +4,25 @@ import type { Database, Json } from "./types";
 
 // The private relations are intentionally absent from the browser API schema.
 type PayrollFunctions = {
+  manual_salary_inputs: {
+    Args: { p_actor: string; p_site: string; p_worker: string; p_date: string };
+    Returns: Json;
+  };
+  reviewed_attendance_days: {
+    Args: {
+      p_site: string;
+      p_from: string;
+      p_to: string;
+      p_worker?: string;
+      p_after_date?: string;
+      p_after_worker?: string;
+    };
+    Returns: Json;
+  };
+  historical_salary_totals: {
+    Args: { p_site: string; p_month: string };
+    Returns: Json;
+  };
   historical_attendance_request: {
     Args: {
       p_site: string;

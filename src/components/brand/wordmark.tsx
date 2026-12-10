@@ -1,9 +1,17 @@
 import { branding } from "@/lib/branding";
 import { cn } from "@/lib/utils";
 
-export function Wordmark({ className, inverted = false }: { className?: string; inverted?: boolean }) {
+export function Wordmark({
+  className,
+  inverted = false,
+}: {
+  className?: string;
+  inverted?: boolean;
+}) {
   if (branding.logoUrl) {
-    return <img src={branding.logoUrl} alt={branding.company} className={cn("h-8 w-auto", className)} />;
+    return (
+      <img src={branding.logoUrl} alt={branding.company} className={cn("h-8 w-auto", className)} />
+    );
   }
   return (
     <span className={cn("inline-flex items-center gap-2", className)}>

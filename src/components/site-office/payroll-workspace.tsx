@@ -15,6 +15,7 @@ import { salaryMethodName, type SalaryRevision } from "@/lib/payroll/presentatio
 import { runPayroll, runPayrollBatch } from "@/lib/payroll/payroll.functions";
 import { downloadBlob, fetchEmployees, fetchStaff, fetchTeams, soKeys } from "@/lib/site-office";
 import { useSiteOffice } from "./context";
+import { fetchHistoricalSalaryTotals } from "@/lib/reviewed-attendance";
 import { HistoricalAttendanceLink } from "./historical-attendance-link";
 import { Control, GrantForm, PayrollForm, StructureForm } from "./payroll-forms";
 import { PayrollImport, type NewImportEmployee } from "./payroll-import";
@@ -22,8 +23,9 @@ import { PayrollPolicies } from "./payroll-policies";
 import { DailyPayroll, PayrollFigures, PayrollStatus } from "./payroll-presentation";
 import { Empty, PageTitle, Stat, inputClass } from "./ui";
 
-type PayrollSection = "overview" | "employees" | "payroll" | "adjustments" | "reports" | "settings";
-type RosterFilter = "all" | "missing" | "draft" | "approved" | "unpaid" | "paid" | "uncalculated";
+type PayrollSection = "overview" | "employees" | "payroll" | "reports" | "settings";
+type RosterFilter =
+  "all" | "historical" | "missing" | "draft" | "approved" | "unpaid" | "paid" | "uncalculated";
 
 type Liability = {
   id: string;
@@ -35,7 +37,6 @@ type Liability = {
   net: string;
   paid: string;
   calculation: {
-    allocationBasis?: string;
     issues?: string[];
     regular?: string;
     overtime?: string;
@@ -43,7 +44,6 @@ type Liability = {
     deductions?: string;
     gross?: string;
     days?: Record<string, string | number>[];
-    allocations?: { projectId: string; amount: string }[];
   };
 };
 type Employee = {
@@ -96,7 +96,6 @@ const REPORT_NAMES = {
   allowances: "Allowances",
   deductions: "Deductions",
   payments: "Payment history",
-  projects: "Project allocation",
   history: "12-month salary history",
 } as const;
 type ReportKind = keyof typeof REPORT_NAMES;
@@ -127,10 +126,12 @@ function reportTable(kind: ReportKind, records: Report[]) {
                 row.full_name,
                 row.employee_code,
                 row.designation,
-                label(row.status),
+                row.status === "historical" ? "Imported historical salary" : label(row.status),
                 row.calculation.gross == null ? "" : formatMoney(BigInt(row.calculation.gross)),
                 formatMoney(BigInt(row.net)),
-                row.status === "historical" ? "" : formatMoney(BigInt(row.paid)),
+                row.status === "historical" && BigInt(row.paid) === 0n
+                  ? ""
+                  : formatMoney(BigInt(row.paid)),
                 row.status === "historical" ? "" : formatMoney(BigInt(row.net) - BigInt(row.paid)),
               ],
             ]
@@ -188,7 +189,7 @@ export function PayrollWorkspace({
   initialEmployee?: string;
   initialMonth?: string;
 }) {
-  const { site, sites, now } = useSiteOffice();
+  const { site, now } = useSiteOffice();
   const access = usePayrollAccess();
   const scope = usePayrollScope();
   const cache = useQueryClient();
@@ -218,10 +219,7 @@ export function PayrollWorkspace({
   const canView = permissions.includes("view") && !!site;
   const id = site?.id ?? "";
   const period = `${month}-01`;
-  const showsRoster =
-    tab === "payroll" ||
-    tab === "adjustments" ||
-    (tab === "employees" && employeePanel === "roster");
+  const showsRoster = tab === "payroll" || (tab === "employees" && employeePanel === "roster");
   const showImport = tab === "employees" && employeePanel === "import";
   const hasReports = permissions.includes("reports");
   const directory = useQuery({
@@ -292,8 +290,13 @@ export function PayrollWorkspace({
         payable: string;
         paid: string;
         outstanding: string;
-        projectExpense: string | null;
       }>(id, "overview", { month: period }),
+    enabled: canView && tab === "overview",
+    gcTime: 0,
+  });
+  const historicalTotals = useQuery({
+    queryKey: [...scope, "historical-totals", period],
+    queryFn: () => fetchHistoricalSalaryTotals(id, period),
     enabled: canView && tab === "overview",
     gcTime: 0,
   });
@@ -349,7 +352,7 @@ export function PayrollWorkspace({
       !!employee &&
       tab === "payroll" &&
       detail.isSuccess &&
-      (!current || current.status === "draft"),
+      (!current || current.status === "draft" || current.status === "historical"),
     refetchInterval: 60_000,
     retry: false,
     gcTime: 0,
@@ -407,7 +410,6 @@ export function PayrollWorkspace({
   };
   const unpaid = current ? (BigInt(current.net) - BigInt(current.paid)).toString() : null;
   const activity = detail.data;
-  const siteNames = new Map(sites.map((project) => [project.id, project.name]));
 
   const submit = async (operation: string, payload: Record<string, Json>) => {
     await requestPayroll(id, operation, payload);
@@ -580,7 +582,25 @@ export function PayrollWorkspace({
         }
       } else {
         const { default: writeExcel } = await import("write-excel-file/browser");
-        downloadBlob(await writeExcel(rows).toBlob(), `simex-payroll-${kind}-${month}.xlsx`);
+        const headings = table.columns.map((value) => ({
+          value,
+          fontWeight: "bold" as const,
+          color: "#FFFFFF",
+          backgroundColor: "#142B4A",
+        }));
+        const cells = table.rows.map((row) =>
+          row.map((value, index) => {
+            const column = table.columns[index];
+            if (!value || !/^-?\d+(?:\.\d{2})?$/.test(value)) return value;
+            if (column?.endsWith("(BDT)")) return { value: Number(value), format: "0.00" };
+            if (column?.endsWith(" minutes")) return Number(value);
+            return value;
+          }),
+        );
+        downloadBlob(
+          await writeExcel([{ sheet: "SIMEX Payroll", data: [headings, ...cells] }]).toBlob(),
+          `simex-payroll-${kind}-${month}.xlsx`,
+        );
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to export payroll.");
@@ -600,11 +620,9 @@ export function PayrollWorkspace({
 
   const visibleTabs = [
     { value: "overview", text: "Overview", show: true },
-    { value: "employees", text: "Employees", show: true },
-    { value: "payroll", text: "Monthly Payroll", show: true },
-    { value: "adjustments", text: "Advances & Adjustments", show: true },
+    { value: "employees", text: "Employee Salaries", show: true },
+    { value: "payroll", text: "Monthly Salary", show: true },
     { value: "reports", text: "Reports", show: hasReports },
-    { value: "settings", text: "Settings", show: true },
   ] as const;
   const attentionCount =
     missingCount === undefined || overview.data === undefined
@@ -620,9 +638,15 @@ export function PayrollWorkspace({
       <PageTitle
         title="Salary & Payroll"
         description="Manage employee salaries, run payroll and record payments."
-      />
+      >
+        {(permissions.includes("policies") || access.data?.developer) && (
+          <Button type="button" variant="outline" size="sm" onClick={() => openSection("settings")}>
+            Settings
+          </Button>
+        )}
+      </PageTitle>
       <div
-        className="grid grid-cols-2 gap-1 rounded-xl border bg-muted/50 p-1.5 sm:grid-cols-3 xl:grid-cols-6"
+        className="grid grid-cols-2 gap-1 rounded-xl border bg-muted/50 p-1.5 sm:grid-cols-4"
         role="navigation"
         aria-label="Payroll sections"
       >
@@ -664,11 +688,15 @@ export function PayrollWorkspace({
       )}
       {tab === "overview" && (
         <div className="space-y-5">
-          <Alert error={overview.error ?? directory.error ?? advancesThisMonth.error} />
+          <Alert
+            error={
+              overview.error ?? historicalTotals.error ?? directory.error ?? advancesThisMonth.error
+            }
+          />
           <div className="rounded-xl border bg-card p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-lg font-semibold">This month’s payroll</h2>
+                <h2 className="text-lg font-semibold">Payroll for selected month</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Choose a total to see the employees or records behind it.
                 </p>
@@ -681,6 +709,14 @@ export function PayrollWorkspace({
             <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-4">
               {(
                 [
+                  [
+                    "Historical Salary",
+                    historicalTotals.data && money(historicalTotals.data.net),
+                    () => openRoster("payroll", "historical"),
+                    historicalTotals.data
+                      ? `${historicalTotals.data.employees} employees · imported net salary · payment status separate`
+                      : "Imported net salary",
+                  ],
                   [
                     "Estimated salary",
                     overview.data && money(overview.data.estimated),
@@ -740,20 +776,6 @@ export function PayrollWorkspace({
                         ] as const,
                       ]
                     : []),
-                  ...(overview.data?.projectExpense != null
-                    ? [
-                        [
-                          "Approved project expense",
-                          money(overview.data.projectExpense),
-                          () => {
-                            openSection("reports");
-                            setReportKind("projects");
-                            setReportOffset(0);
-                          },
-                          "Salary costs assigned to this site",
-                        ] as const,
-                      ]
-                    : []),
                 ] as const
               ).map(([label, value, action, hint]) => (
                 <button
@@ -807,11 +829,7 @@ export function PayrollWorkspace({
               <Button variant="outline" onClick={() => openRoster("employees")}>
                 Manage employee salaries
               </Button>
-              {permissions.includes("advances") && (
-                <Button variant="outline" onClick={() => openRoster("adjustments")}>
-                  Record an advance
-                </Button>
-              )}
+              <HistoricalAttendanceLink />
               {permissions.includes("payments") && (
                 <Button variant="outline" onClick={openPayments}>
                   Record a payment
@@ -864,9 +882,9 @@ export function PayrollWorkspace({
       )}
       {showsRoster && (
         <>
-          {tab === "adjustments" && (
+          {tab === "payroll" && (
             <p className="rounded-lg border bg-card p-3 text-sm">
-              Choose an employee to record a salary advance, add extra pay or deduct an amount.
+              Select an employee to review attendance, record adjustments or finalize salary.
             </p>
           )}
           <label className="grid max-w-md gap-1 text-sm">
@@ -1012,12 +1030,41 @@ export function PayrollWorkspace({
               <Alert error={liveEstimate.error} />
               {liveEstimate.data && (
                 <p className="rounded-md border p-2 text-sm">
-                  Current attendance estimate · {money(liveEstimate.data.net)}
+                  {current?.status === "historical"
+                    ? "Unposted comparison draft"
+                    : "Attendance estimate"}{" "}
+                  · {money(liveEstimate.data.net)}
+                  {current?.status === "historical" &&
+                    ` · Difference ${money((BigInt(liveEstimate.data.net) - BigInt(current.net)).toString())}`}
                   {liveEstimate.data.issueCount
                     ? ` · ${liveEstimate.data.issueCount} items to review`
                     : ""}
                 </p>
               )}
+              {liveEstimate.data &&
+                (!liveEstimate.data.attendanceDays ||
+                  liveEstimate.data.missingPolicy ||
+                  liveEstimate.data.unconfirmedPolicy) && (
+                  <div className="grid gap-2 rounded-lg border p-3 text-sm">
+                    {!liveEstimate.data.attendanceDays && (
+                      <p>Attendance is missing for this month. The estimate may be incomplete.</p>
+                    )}
+                    {liveEstimate.data.missingPolicy && (
+                      <p>A payroll policy is missing for one or more dates.</p>
+                    )}
+                    {liveEstimate.data.unconfirmedPolicy && (
+                      <p>A payroll policy needs confirmation.</p>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      <HistoricalAttendanceLink />
+                      {permissions.includes("policies") && (
+                        <Button variant="outline" onClick={() => openSection("settings")}>
+                          Configure payroll
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
               {activity && (
                 <>
                   {current ? (
@@ -1036,7 +1083,9 @@ export function PayrollWorkspace({
                         <div>
                           <p className="text-sm text-muted-foreground">Paid so far</p>
                           <p>
-                            {current.status === "historical" ? "Not recorded" : money(current.paid)}
+                            {current.status === "historical" && BigInt(current.paid) === 0n
+                              ? "Not recorded"
+                              : money(current.paid)}
                           </p>
                         </div>
                         <div>
@@ -1095,16 +1144,6 @@ export function PayrollWorkspace({
                             )
                           }
                         />
-                      ) : null}
-                      {current.calculation.allocations?.length ? (
-                        <ul className="text-sm">
-                          {current.calculation.allocations.map((entry) => (
-                            <li key={entry.projectId}>
-                              {siteNames.get(entry.projectId) ?? "Project expense"} ·{" "}
-                              {money(entry.amount)}
-                            </li>
-                          ))}
-                        </ul>
                       ) : null}
                     </>
                   ) : (
@@ -1195,7 +1234,7 @@ export function PayrollWorkspace({
                       ))}
                     </ul>
                   </details>
-                  {tab === "adjustments" &&
+                  {tab === "payroll" &&
                     permissions.includes("adjustments") &&
                     (!current || draft) && (
                       <PayrollForm
@@ -1216,56 +1255,6 @@ export function PayrollWorkspace({
                         <Control label="Reason" name="reason" />
                       </PayrollForm>
                     )}
-                  {tab === "adjustments" &&
-                    payable &&
-                    permissions.includes("adjustments") &&
-                    permissions.includes("approve") && (
-                      <PayrollForm
-                        title="Amend approved payroll"
-                        button="Approve amendment"
-                        submit={(data) =>
-                          submit("amend", {
-                            liabilityId: current.id,
-                            revision: current.revision,
-                            id: crypto.randomUUID(),
-                            kind: field(data, "kind"),
-                            amount: rupees(field(data, "amount")),
-                            reason: field(data, "reason"),
-                            projectId: field(data, "project") || null,
-                          })
-                        }
-                      >
-                        {current.calculation.allocationBasis !== "percentage" &&
-                          current.calculation.allocationBasis !== "hours" && (
-                            <Control
-                              label="Project for added expense"
-                              name="project"
-                              required={false}
-                              options={[
-                                ...new Set([
-                                  ...(current.scope_sites ?? []),
-                                  current.site_id,
-                                  ...(current.calculation.allocations ?? []).map(
-                                    (row) => row.projectId,
-                                  ),
-                                ]),
-                              ]
-                                .filter(
-                                  (project): project is string =>
-                                    !!project && siteNames.has(project),
-                                )
-                                .map((value) => ({ value, label: siteNames.get(value)! }))}
-                            />
-                          )}
-                        <Control
-                          label="Amendment type"
-                          name="kind"
-                          options={["allowance", "deduction"]}
-                        />
-                        <Control label="Amount (BDT)" name="amount" />
-                        <Control label="Reason" name="reason" />
-                      </PayrollForm>
-                    )}
                   {activity.adjustments.length > 0 && (
                     <ul className="text-sm">
                       {activity.adjustments.map((item) => (
@@ -1275,7 +1264,7 @@ export function PayrollWorkspace({
                       ))}
                     </ul>
                   )}
-                  {tab === "adjustments" && permissions.includes("advances") && (
+                  {tab === "payroll" && permissions.includes("advances") && (
                     <>
                       <PayrollForm
                         title="Record salary advance"
@@ -1340,28 +1329,20 @@ export function PayrollWorkspace({
                       </ul>
                     </details>
                   )}
-                  {tab === "payroll" && permissions.includes("adjustments") && draft && (
-                    <AllocationForm
-                      employee={employee}
-                      period={period}
-                      sites={sites}
-                      submit={submit}
-                    />
-                  )}
                   {tab === "payroll" &&
                     permissions.includes("payments") &&
                     payable &&
                     unpaid !== "0" && (
                       <PayrollForm
                         key={employee}
-                        title="Record a salary payment"
+                        title="Mark remaining salary as paid"
                         open={paymentShortcut}
-                        button="Record payment"
+                        button="Mark as paid"
                         submit={(data) =>
                           submit("payment", {
                             liabilityId: current.id,
                             id: crypto.randomUUID(),
-                            amount: rupees(field(data, "amount")),
+                            amount: unpaid,
                             paidOn: field(data, "date"),
                             method: field(data, "method"),
                             reference: field(data, "ref"),
@@ -1369,7 +1350,7 @@ export function PayrollWorkspace({
                           })
                         }
                       >
-                        <Control label="Amount (BDT)" name="amount" />
+                        <p className="text-sm">Outstanding amount {money(unpaid)}</p>
                         <Control label="Payment date" name="date" type="date" />
                         <Control
                           label="Payment method"
@@ -1391,40 +1372,6 @@ export function PayrollWorkspace({
                           </li>
                         ))}
                       </ul>
-                      {current &&
-                        tab === "payroll" &&
-                        permissions.includes("approve") &&
-                        permissions.includes("payments") && (
-                          <PayrollForm
-                            title="Reverse a payment"
-                            submit={(data) =>
-                              submit("reverse_payment", {
-                                liabilityId: current.id,
-                                id: crypto.randomUUID(),
-                                paymentId: field(data, "payment"),
-                                notes: field(data, "notes"),
-                              })
-                            }
-                          >
-                            <Control
-                              label="Payment reference"
-                              name="payment"
-                              options={activity.payments
-                                .filter(
-                                  (payment) =>
-                                    !payment.reverses &&
-                                    !activity.payments.some(
-                                      (entry) => entry.reverses === payment.id,
-                                    ),
-                                )
-                                .map((payment) => ({
-                                  value: payment.id,
-                                  label: payment.reference,
-                                }))}
-                            />
-                            <Control label="Reversal reason" name="notes" />
-                          </PayrollForm>
-                        )}
                     </details>
                   )}
                 </>
@@ -1579,57 +1526,6 @@ export function PayrollWorkspace({
   );
 }
 
-function AllocationForm({
-  employee,
-  period,
-  sites,
-  submit,
-}: {
-  employee: string;
-  period: string;
-  sites: { id: string; name: string }[];
-  submit: (action: string, payload: Record<string, Json>) => Promise<void>;
-}) {
-  return (
-    <PayrollForm
-      title="Allocate project costs"
-      submit={(data) => {
-        const method = field(data, "basis");
-        const rows = sites.flatMap((project) => {
-          const raw = field(data, project.id);
-          if (!raw) return [];
-          const weight = method === "hours" ? String(Math.round(Number(raw) * 60)) : rupees(raw);
-          return [{ projectId: project.id, weight }];
-        });
-        return submit("allocate", { employeeId: employee, month: period, method, rows });
-      }}
-    >
-      <Control
-        label="Allocation basis"
-        name="basis"
-        options={[
-          { value: "fixed", label: "Fixed amount (BDT)" },
-          { value: "percentage", label: "Percentage" },
-          { value: "hours", label: "Approved working hours" },
-        ]}
-      />
-      {sites.map((project) => (
-        <Control
-          key={project.id}
-          label={project.name}
-          name={project.id}
-          type="number"
-          step="any"
-          required={false}
-        />
-      ))}
-      <p className="text-sm text-muted-foreground">
-        Leave a project blank to exclude it. Recalculate after saving allocations.
-      </p>
-    </PayrollForm>
-  );
-}
-
 function PayrollGuide({
   selected,
   configured,
@@ -1661,7 +1557,7 @@ function PayrollGuide({
   const steps = [
     ["Set up employee salaries", "employees"],
     ["Review attendance and working hours", null],
-    ["Review allowances, advances and deductions", "adjustments"],
+    ["Review allowances, advances and deductions", "payroll"],
     ["Calculate salaries", null],
     ["Review and approve payroll", null],
     ["Record payments and download salary sheets", hasReports ? "reports" : null],

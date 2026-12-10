@@ -171,6 +171,9 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
               ),
             ],
             ["Approved salary", payrollMoney(approved ? currentMonth.net : null)],
+            ...(currentMonth?.status === "historical"
+              ? [["Imported historical salary", payrollMoney(currentMonth.net)] as [string, string]]
+              : []),
             ["Paid", payrollMoney(approved ? currentMonth.paid : null)],
             [
               "Still to pay",
@@ -242,6 +245,9 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
             <li className="flex flex-wrap items-center justify-between gap-2 py-2" key={row.id}>
               <span>
                 {row.month.slice(0, 7)} · {payrollMoney(row.net)}
+                {row.status === "historical" &&
+                  BigInt(row.paid) === 0n &&
+                  " · Payment not recorded"}
               </span>
               <PayrollStatus status={row.status} configured={!!current} />
               <Link

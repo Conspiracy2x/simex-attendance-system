@@ -104,7 +104,9 @@ beforeAll(async () => {
   await db.exec("insert into storage.buckets(id,name) values ('unexpected','unexpected')");
   await expect(db.exec(baseline)).rejects.toThrow(/requires an empty Attendance destination/);
   await db.exec("delete from storage.buckets where id = 'unexpected'");
-  for (const file of migrations) await db.exec(readFileSync(`${directory}/${file}`, "utf8"));
+  for (const file of migrations.filter((name) => !name.startsWith("20261210182000"))) {
+    await db.exec(readFileSync(`${directory}/${file}`, "utf8"));
+  }
 
   await db.exec(`
     alter table auth.users disable trigger simex_user_created;
@@ -580,4 +582,25 @@ it("installs private photo storage and leaves initial Developer enrollment unarm
     manager_attendance_write: false,
     authenticated_profile_insert: false,
   });
+});
+
+it("retires obsolete payroll writes without altering saved approvals or payments", async () => {
+  await db.exec("reset role");
+  const snapshotSql = `select jsonb_build_object(
+    'snapshots',(select jsonb_agg(to_jsonb(s) order by s.liability_id,s.revision) from payroll_private.snapshots s),
+    'payments',(select jsonb_agg(to_jsonb(p) order by p.id) from payroll_private.payments p),
+    'allocations',(select jsonb_agg(to_jsonb(a) order by a.liability_id,a.project_id) from payroll_private.allocations a)
+  ) as value`;
+  const before = await query(snapshotSql);
+  await db.exec(
+    readFileSync("supabase/migrations/20261210182000_manual_attendance_payroll_finish.sql", "utf8"),
+  );
+  expect(await query(snapshotSql)).toEqual(before);
+  await role(developer);
+  for (const operation of ["allocate", "reverse_payment", "amend"]) {
+    await expect(request(operation)).rejects.toThrow(/retired/);
+  }
+  expect(
+    await request<unknown[]>("export", { month, kind: "payments", employeeId: worker }),
+  ).not.toHaveLength(0);
 });

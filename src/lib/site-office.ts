@@ -2,6 +2,7 @@
 // person's own access, so the database decides which sites and workers come back.
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
+import { fetchReviewedDays, type ReviewedDay } from "./reviewed-attendance";
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
@@ -248,6 +249,7 @@ export interface DayRow extends DayEvents {
   employeeId: string;
   date: string;
   corrected: boolean;
+  reviewed?: ReviewedDay;
 }
 /** Each worker's four recorded times per day, with approved corrections already applied by the server. */
 export async function fetchDays(
@@ -256,14 +258,16 @@ export async function fetchDays(
   siteId: string,
   employeeId?: string,
 ): Promise<DayRow[]> {
-  const raw = unwrap(
-    await supabase.rpc(
+  const [live, reviewed] = await Promise.all([
+    supabase.rpc(
       "attendance_days",
       employeeId
         ? { _from: from, _to: to, _site_id: siteId, _employee_id: employeeId }
         : { _from: from, _to: to, _site_id: siteId },
     ),
-  );
+    fetchReviewedDays(siteId, from, to, employeeId),
+  ]);
+  const raw = unwrap(live);
   if (!Array.isArray(raw)) return [];
   const out: DayRow[] = [];
   for (const r of raw) {
@@ -279,6 +283,18 @@ export async function fetchDays(
       fo: m(r[5]),
       corrected: r[6] === true,
     });
+  }
+  const liveKeys = new Set(out.map((row) => dayKey(row.employeeId, row.date)));
+  for (const row of reviewed) {
+    if (!liveKeys.has(dayKey(row.employeeId, row.date)))
+      out.push({
+        ...NO_EVENTS,
+        ...row.punches,
+        employeeId: row.employeeId,
+        date: row.date,
+        corrected: false,
+        reviewed: row,
+      });
   }
   return out;
 }
@@ -324,7 +340,15 @@ export function summarize(
   days: Map<string, DayRow>,
   cal: Calendar,
   now = dhakaNow(),
-): DaySummary & { events: DayEvents; corrected: boolean } {
+): DaySummary & {
+  events: DayEvents;
+  corrected: boolean;
+  source?: "manual" | "excel" | "automated" | "corrected";
+  remarks?: string;
+  additional?: number;
+  overtimeStart?: number | null;
+  overtimeEnd?: number | null;
+} {
   const row = days.get(dayKey(employeeId, date));
   const rules = rulesForDate(cal.versions, date);
   const ctx = dayContext({
@@ -339,7 +363,42 @@ export function summarize(
     policy: rules.policy,
   });
   const events: DayEvents = row ? { mi: row.mi, mo: row.mo, ai: row.ai, fo: row.fo } : NO_EVENTS;
-  return { ...summarizeDay(events, rules.policy, ctx), events, corrected: row?.corrected ?? false };
+  const result = summarizeDay(events, rules.policy, ctx);
+  const reviewed = row?.reviewed;
+  if (reviewed) {
+    const amounts =
+      !reviewed.punches || "oi" in reviewed.punches
+        ? {
+            worked: reviewed.regularMinutes + reviewed.additionalMinutes + reviewed.overtimeMinutes,
+            regular: reviewed.regularMinutes,
+            additional: reviewed.additionalMinutes,
+            exceedsMax:
+              reviewed.regularMinutes + reviewed.additionalMinutes + reviewed.overtimeMinutes >
+              rules.policy.maxDailyMinutes,
+            overtimeStart: reviewed.punches?.oi ?? null,
+            overtimeEnd: reviewed.punches?.oo ?? null,
+            overtime: reviewed.overtimeMinutes,
+            overtimeEligible: reviewed.overtimeMinutes > 0,
+            status: reviewed.status,
+          }
+        : reviewed.status === "half_day"
+          ? { status: "half_day" as const }
+          : {};
+    return {
+      ...result,
+      ...amounts,
+      events,
+      corrected: false,
+      source: reviewed.source ?? "excel",
+      ...(reviewed.remarks ? { remarks: reviewed.remarks } : {}),
+    };
+  }
+  return {
+    ...result,
+    events,
+    corrected: row?.corrected ?? false,
+    ...(row ? { source: row.corrected ? ("corrected" as const) : ("automated" as const) } : {}),
+  };
 }
 
 export function friendlyError(error: unknown): string {

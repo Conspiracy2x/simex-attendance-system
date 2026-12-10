@@ -67,6 +67,30 @@ describe("historical attendance preview", () => {
       reviewAttendanceDrafts(drafts, [...roster, { ...roster[0]!, id: "b" }], "2026-06")[3]?.person,
     ).toBeUndefined();
   });
+  it("imports paired shift times, rejects mixed hours and preserves remarks", () => {
+    const grid = cells([
+      [
+        "Employee ID",
+        "Date",
+        "First Shift In",
+        "First Shift Out",
+        "Second Shift In",
+        "Second Shift Out",
+        "Regular Hours",
+        "Remarks",
+      ],
+      ["E-01", "2026-06-01", 7 / 24, "12:00 PM", "2:00 PM", "5:00 PM", null, "Paper register"],
+      ["E-01", "2026-06-02", "7:00 AM", "12:00 PM", null, null, 5, null],
+    ]);
+    const drafts = readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-06", "daily", "");
+    const rows = reviewAttendanceDrafts(drafts, roster, "2026-06");
+    expect(rows[0]?.row).toMatchObject({
+      regularMinutes: 480,
+      punches: { mi: 420, mo: 720, ai: 840, fo: 1020 },
+      remarks: "Paper register",
+    });
+    expect(rows[1]?.row).toBeNull();
+  });
 });
 
 describe("payroll with historical duration evidence", () => {
