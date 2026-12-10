@@ -1,3 +1,4 @@
+import type { HistoricalHours } from "./historical-types";
 import { dayContext, minutesOnDate, resolvePolicy } from "@/lib/attendance-rules";
 import {
   calculatePayroll,
@@ -37,6 +38,9 @@ interface DaySource {
   leave: { type: string; halfDay: boolean }[];
   overtime: PayrollDayInput["overtimeApproval"] | null;
   pending: boolean;
+  evidence?: unknown[];
+  historical?: HistoricalHours;
+  historicalConflict?: boolean;
 }
 type PolicySource = {
   id: string;
@@ -128,6 +132,10 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       policy: attendancePolicy,
     });
     if (!day.payrollPolicy) issues.push(`${day.date}: define a payroll policy for the work site.`);
+    if (day.historicalConflict)
+      issues.push(
+        `${day.date}: imported hours conflict with live attendance or the employee’s work site. Live attendance takes precedence.`,
+      );
     if (day.collision)
       issues.push(`${day.date}: split-site attendance needs review before approval.`);
     if (day.pending || day.leave.length > 1)
@@ -150,6 +158,7 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
         fo: time("final_out"),
       },
       ...(day.overtime ? { overtimeApproval: day.overtime } : {}),
+      ...(day.historical ? { historical: day.historical } : {}),
     };
   });
   const result = calculatePayroll({

@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+
+import { DEFAULT_POLICY, NO_EVENTS } from "@/lib/attendance-rules";
+import { calculatePayroll, type PayrollPolicy } from "@/lib/payroll/calculation";
+import {
+  detectHistoryLayout,
+  historyDate,
+  historyMapping,
+  readAttendanceDrafts,
+  reviewAttendanceDrafts,
+} from "@/lib/payroll/historical-workbook";
+
+const roster = [{ id: "a", code: "E-01", name: "Example Worker" }];
+const cells = (grid: (string | number | null)[][]) =>
+  grid.map((row) => row.map((value) => ({ value })));
+
+describe("historical attendance preview", () => {
+  it("expands Sylhet-style dates, skips blanks and keeps payable totals comparison-only", () => {
+    const grid = cells([
+      ["Attendance report"],
+      ["Name", 46_174, "2026-06-02", "2026-07-01", "Net Payable Salary", "Employee ID"],
+      ["Example Worker", 9.5, null, 12, 1250.55555, "E-01"],
+    ]);
+    expect(historyDate("46174")).toBe("2026-06-01");
+    expect(detectHistoryLayout(grid, "2026-06")).toMatchObject({ header: 2, layout: "matrix" });
+    const drafts = readAttendanceDrafts(
+      grid,
+      2,
+      historyMapping(grid[1]!),
+      "2026-06",
+      "matrix",
+      "8",
+    );
+    expect(drafts).toHaveLength(1);
+    expect(reviewAttendanceDrafts(drafts, roster, "2026-06")[0]?.row).toEqual({
+      employeeId: "a",
+      date: "2026-06-01",
+      regularMinutes: 480,
+      additionalMinutes: 90,
+      overtimeMinutes: 0,
+      status: "present",
+      reference: "125056",
+    });
+  });
+
+  it("checks dates, duration and ambiguous or mismatched identities", () => {
+    const grid = cells([
+      [
+        "Employee Name",
+        "Employee ID",
+        "Date",
+        "Regular Hours",
+        "Additional Hours",
+        "Overtime Hours",
+        "Attendance Status",
+      ],
+      ["Example Worker", "TYPO", "2026-06-01", "8:30", null, null, null],
+      ["Example Worker", null, "2026-06-31", "23", "2", null, null],
+      ["Example Worker", null, "2026-06-04", null, null, null, "H"],
+      ["Example Worker", null, "2026-06-05", null, null, null, "A"],
+    ]);
+    const drafts = readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-06", "daily", "");
+    const result = reviewAttendanceDrafts(drafts, roster, "2026-06");
+    expect(result.map(({ row }) => !!row)).toEqual([false, false, false, true]);
+    expect(result[1]?.issues).toHaveLength(2);
+    expect(
+      reviewAttendanceDrafts(drafts, [...roster, { ...roster[0]!, id: "b" }], "2026-06")[3]?.person,
+    ).toBeUndefined();
+  });
+});
+
+describe("payroll with historical duration evidence", () => {
+  const policy: PayrollPolicy = {
+    versionId: "confirmed",
+    confirmed: true,
+    overtime: {
+      eligibility: "approved_minutes",
+      approvalRequired: true,
+      rate: { kind: "multiplier", basisPoints: 20_000 },
+    },
+    payAdditionalAtRegularRate: true,
+    payApprovedLeave: false,
+    payHolidays: false,
+  };
+  function calculate(reviewed: boolean) {
+    return calculatePayroll({
+      policy,
+      calendarDays: 30,
+      adjustments: [],
+      versions: [
+        {
+          id: "v",
+          effectiveFrom: "2026-06-01",
+          category: "worker",
+          method: "hourly",
+          monthlyBasic: 2_400_000n,
+          monthlyMinutes: 14_400,
+          salaryDays: 30,
+          standardDailyMinutes: 480,
+          allowances: [],
+        },
+      ],
+      days: [
+        {
+          date: "2026-06-01",
+          events: NO_EVENTS,
+          attendancePolicy: DEFAULT_POLICY,
+          context: { holiday: false, workingDay: true, leave: null, closed: "past" },
+          historical: {
+            regularMinutes: 480,
+            additionalMinutes: 60,
+            overtimeMinutes: 60,
+            status: "present",
+            overtimeReviewed: reviewed,
+          },
+        },
+      ],
+    });
+  }
+
+  it("uses separate reviewed work durations without inventing punch times", () => {
+    const result = calculate(true);
+    expect(result.days[0]).toMatchObject({
+      attendanceSource: "historical",
+      actualMinutes: 600,
+      regularMinutes: 480,
+      payableOvertimeMinutes: 60,
+    });
+    expect(result.regular).toBe(90_000n);
+    expect(result.overtime).toBe(20_000n);
+    expect(result.issues).toEqual([]);
+  });
+
+  it("keeps unapproved overtime subject to the regular payroll policy", () => {
+    const result = calculate(false);
+    expect(result.overtime).toBe(0n);
+    expect(result.issues).toContain("2026-06-01: overtime approval is pending.");
+  });
+});

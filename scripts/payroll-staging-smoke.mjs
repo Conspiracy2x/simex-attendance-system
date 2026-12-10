@@ -487,6 +487,73 @@ try {
     manager.id,
   ]);
   assert.equal((await req(manager.token, "list", { month })).status, 403);
+  const historyMonth = "2021-04-01";
+  const historyPayload = {
+    p_site: site,
+    p_month: historyMonth,
+    p_rows: [
+      {
+        employeeId: employee,
+        date: "2021-04-04",
+        regularMinutes: 480,
+        additionalMinutes: 30,
+        overtimeMinutes: 60,
+        status: "present",
+        reference: "123456",
+      },
+    ],
+  };
+  const history = (token, action, overrides = {}) =>
+    http(baseRest, "/rpc/historical_attendance_request", token, {
+      ...historyPayload,
+      p_action: action,
+      ...overrides,
+    });
+  assert.equal((await history(pub, "saved")).status, 401);
+  assert.equal((await history(identities.admin.token, "roster")).status, 403);
+  assert.equal(
+    (await history(dev.token, "check", { p_site: site2 })).value[0],
+    "The employee was outside this site or had not joined on that date.",
+  );
+  assert.deepEqual(pass(await history(dev.token, "check"), "check historical attendance"), [null]);
+  assert.deepEqual(pass(await history(dev.token, "saved"), "check does not save attendance"), []);
+  const historyWrites = await Promise.all([history(dev.token, "save"), history(dev.token, "save")]);
+  assert.equal(historyWrites.filter(({ status }) => status === 200).length, 1);
+  assert.deepEqual(
+    pass(await history(dev.token, "saved"), "saved history and comparison amount").map(
+      ({ days, reference }) => ({ days, reference }),
+    ),
+    [{ days: 1, reference: "123456" }],
+  );
+  assert.equal(
+    (await history(dev.token, "check")).value[0],
+    "Historical attendance already exists on this date.",
+  );
+  const closedHistory = await history(dev.token, "save", {
+    p_month: "2020-11-01",
+    p_rows: [{ ...historyPayload.p_rows[0], date: "2020-11-30" }],
+  });
+  assert.match(closedHistory.value.message, /Payroll is already approved or paid/);
+  const historicalInputs = pass(
+    await req(dev.token, "inputs", { employeeId: employee, month: historyMonth }),
+    "historical payroll evidence",
+  );
+  const historicalDay = historicalInputs.evidence.days.find(({ date }) => date === "2021-04-04");
+  assert.equal(historicalDay.historical.overtimeMinutes, 60);
+  assert.equal(historicalDay.historical.overtimeReviewed, false);
+  assert.deepEqual(historicalDay.events, {});
+  assert.equal(
+    (
+      await db.query(
+        "select id from payroll_private.liabilities where employee_id=$1 and month=$2",
+        [employee, historyMonth],
+      )
+    ).rowCount,
+    0,
+  );
+  console.log(
+    "Historical attendance access, completed month, duplicate concurrency, read-only checks, closed payroll and payroll evidence passed.",
+  );
   if (process.env.SIMEX_STAGE_BROWSER === "1") {
     const endpoint = "http://127.0.0.1:55435";
     gateway = createServer(async (incoming, outgoing) => {

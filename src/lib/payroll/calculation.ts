@@ -1,3 +1,4 @@
+import type { HistoricalHours } from "./historical-types";
 import { summarizeDay, type DayContext, type DayEvents, type Policy } from "@/lib/attendance-rules";
 
 import { roundRatio, type Money } from "./money";
@@ -48,6 +49,7 @@ export interface PayrollDayInput {
   attendancePolicy: Policy;
   context: DayContext;
   unpaidLeave?: boolean;
+  historical?: HistoricalHours;
   overtimeApproval?: { status: "approved" | "rejected"; minutes: number };
 }
 
@@ -138,7 +140,12 @@ export function calculatePayroll(input: {
         return [];
       }
       previousSalary = salary;
+      const historical = day.historical;
       const attendance = summarizeDay(events, day.attendancePolicy, context);
+      const actualMinutes = historical
+        ? historical.regularMinutes + historical.additionalMinutes + historical.overtimeMinutes
+        : attendance.worked;
+      const status = historical?.status ?? attendance.status;
       const validTimes = [events.mi, events.mo, events.ai, events.fo].filter(
         (value): value is number => value !== null,
       );
@@ -147,7 +154,7 @@ export function calculatePayroll(input: {
         validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||
         attendance.missing.length ||
         attendance.exceedsMax ||
-        (context.leave === "full" && validTimes.length)
+        (context.leave === "full" && (validTimes.length || (historical && actualMinutes > 0)))
       ) {
         issues.push(`${date}: attendance requires review.`);
         return [];
@@ -157,9 +164,14 @@ export function calculatePayroll(input: {
         return [];
       }
 
-      const actualMinutes = attendance.worked;
-      const eligibleOvertimeMinutes = Math.min(actualMinutes, attendance.overtime);
-      const approval = day.overtimeApproval;
+      const eligibleOvertimeMinutes = historical
+        ? historical.overtimeMinutes
+        : Math.min(actualMinutes, attendance.overtime);
+      const approval =
+        day.overtimeApproval ??
+        (historical?.overtimeReviewed
+          ? { status: "approved", minutes: historical.overtimeMinutes }
+          : undefined);
       const upper =
         policy.overtime.eligibility === "attendance_policy"
           ? eligibleOvertimeMinutes
@@ -167,7 +179,12 @@ export function calculatePayroll(input: {
       const approvedMinutes = approval?.status === "approved" ? approval.minutes : 0;
       if (!quantity(approvedMinutes, 0, upper))
         issues.push(`${date}: overtime approval exceeds eligible work.`);
-      if (policy.overtime.approvalRequired && eligibleOvertimeMinutes > 0 && !approval)
+      if (
+        (policy.overtime.approvalRequired ||
+          (historical && policy.overtime.eligibility === "approved_minutes")) &&
+        eligibleOvertimeMinutes > 0 &&
+        !approval
+      )
         issues.push(`${date}: overtime approval is pending.`);
       const payableOvertimeMinutes = !overtimeValid
         ? 0
@@ -177,11 +194,13 @@ export function calculatePayroll(input: {
             : 0
           : eligibleOvertimeMinutes;
 
-      const additionalMinutes = Math.max(eligibleOvertimeMinutes, payableOvertimeMinutes);
+      const additionalMinutes = Math.max(
+        (historical?.additionalMinutes ?? 0) + eligibleOvertimeMinutes,
+        payableOvertimeMinutes,
+      );
       const regularMinutes = actualMinutes - additionalMinutes;
       const leaveUnits = context.leave === "full" ? 2 : context.leave === "half" ? 1 : 0;
-      const workedUnits =
-        attendance.status === "present" ? 2 : attendance.status === "half_day" ? 1 : 0;
+      const workedUnits = status === "present" ? 2 : status === "half_day" ? 1 : 0;
       const leaveCredit =
         policy.payApprovedLeave && !day.unpaidLeave ? Math.min(2 - workedUnits, leaveUnits) : 0;
       const holidayCredit =
@@ -268,7 +287,8 @@ export function calculatePayroll(input: {
           salaryVersionId: salary.id,
           siteId: day.siteId,
           payrollPolicyId: policy.versionId,
-          status: attendance.status,
+          status,
+          ...(historical ? { attendanceSource: "historical" as const } : {}),
           actualMinutes,
           regularMinutes,
           additionalMinutes,
