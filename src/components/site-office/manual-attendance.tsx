@@ -24,6 +24,7 @@ import {
   fetchCalendar,
   fetchDays,
   fetchTeams,
+  friendlyError,
   indexDays,
   soKeys,
   summarize,
@@ -32,7 +33,7 @@ import {
 import { useSiteOffice } from "./context";
 import { TimeField } from "./time-field";
 import { useGps } from "./use-gps";
-import { inputClass, PageTitle } from "./ui";
+import { inputClass, Notice, PageTitle, Pill } from "./ui";
 
 const FIELDS = {
   mi: "First shift in",
@@ -43,8 +44,7 @@ const FIELDS = {
   oo: "Overtime end",
 } as const;
 const SHIFT_FIELDS = ["mi", "mo", "ai", "fo"] as const;
-const registerColumns =
-  "lg:grid-cols-[minmax(11rem,1.5fr)_minmax(5rem,1fr)_repeat(4,minmax(4.25rem,.7fr))_minmax(4rem,.6fr)_minmax(7rem,1fr)_minmax(6rem,1fr)]";
+
 type FormState = {
   mode: "times" | "hours" | "absent" | "leave";
   times: Record<keyof ManualPunches, string>;
@@ -229,6 +229,7 @@ export function ManualAttendance({ site }: { site: Site }) {
   const [edits, setEdits] = useState<Record<string, FormState>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [outcome, setOutcome] = useState<"warn" | "good" | "bad" | "neutral">("neutral");
   const [checked, setChecked] = useState<HistoricalAttendanceRow[]>([]);
   const [previewEmployee, setPreviewEmployee] = useState("");
   const current = date === now.date;
@@ -276,6 +277,7 @@ export function ManualAttendance({ site }: { site: Site }) {
   async function review(save: boolean) {
     if (busy || !selected.length || !policy) return;
     if (current && !locationVerdict(site, reading, Date.now()).ok) {
+      setOutcome("warn");
       setMessage(
         "Check your location inside the site before reviewing or saving today's attendance.",
       );
@@ -283,6 +285,7 @@ export function ManualAttendance({ site }: { site: Site }) {
     }
     setBusy(true);
     setMessage("");
+    setOutcome("neutral");
     try {
       if (!save) setChecked([]);
       const rows = save
@@ -315,6 +318,7 @@ export function ManualAttendance({ site }: { site: Site }) {
             : [],
         );
         if (issues.length) {
+          setOutcome("warn");
           setMessage(issues.join("\n"));
           return;
         }
@@ -329,10 +333,12 @@ export function ManualAttendance({ site }: { site: Site }) {
           cache.invalidateQueries({ queryKey: soKeys.all }),
           cache.invalidateQueries({ queryKey: ["payroll"] }),
         ]);
+        setOutcome("good");
         setMessage(`Saved ${rows.length} manual attendance entries.`);
       }
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not verify the attendance.");
+      setOutcome("bad");
+      setMessage(friendlyError(error));
     } finally {
       setBusy(false);
     }
@@ -351,7 +357,7 @@ export function ManualAttendance({ site }: { site: Site }) {
     : null;
 
   return (
-    <div className="mx-auto grid max-w-7xl gap-4">
+    <div className="page-flow mx-auto max-w-7xl">
       <PageTitle
         title="Manual attendance"
         description={`${site.name} · Record completed shifts or enter attendance from a past date.`}
@@ -360,7 +366,7 @@ export function ManualAttendance({ site }: { site: Site }) {
           <Link to="/site-office/attendance">Live attendance</Link>
         </Button>
       </PageTitle>
-      <fieldset className="grid gap-3 rounded-lg border bg-card p-3 sm:grid-cols-3" disabled={busy}>
+      <fieldset className="workspace-card grid gap-3 sm:grid-cols-3" disabled={busy}>
         <label className="grid gap-1 text-sm">
           Attendance date
           <input
@@ -430,12 +436,15 @@ export function ManualAttendance({ site }: { site: Site }) {
       {query.isFetching && <p role="status">Loading attendance…</p>}
       {query.data && (
         <>
-          <section className="grid gap-3 rounded-lg border bg-card p-3">
-            <h2 className="font-semibold">Shared attendance settings</h2>
-            <p className="text-sm text-muted-foreground">
-              These values apply to selected employees unless you edit their individual entry.
+          <details className="rounded-xl border bg-card p-3 sm:p-4">
+            <summary className="cursor-pointer rounded-sm text-sm font-semibold">
+              Shared hours and remarks
+            </summary>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Choose employees below, then enter common times or hours here. You can edit individual
+              entries separately.
             </p>
-            <fieldset className="grid gap-3" disabled={busy}>
+            <fieldset className="mt-3 grid gap-3" disabled={busy}>
               <AttendanceFields
                 value={defaults}
                 id="manual-bulk"
@@ -458,8 +467,11 @@ export function ManualAttendance({ site }: { site: Site }) {
                 </Button>
               )}
             </fieldset>
-          </section>
-          <section className="grid gap-2">
+          </details>
+          <section
+            className="attendance-register grid min-w-0 gap-2"
+            aria-label="Employee attendance register"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Button
                 disabled={busy}
@@ -497,9 +509,7 @@ export function ManualAttendance({ site }: { site: Site }) {
               )}
             </div>
             {filtered.length > 0 && (
-              <div
-                className={`hidden gap-2 rounded-lg bg-muted px-3 py-2 text-xs font-medium lg:grid ${registerColumns}`}
-              >
+              <div className="register-header register-row gap-2.5 rounded-lg bg-muted py-2.5 text-xs font-medium">
                 <span>Employee</span>
                 <span>Team</span>
                 <span>First in</span>
@@ -528,11 +538,11 @@ export function ManualAttendance({ site }: { site: Site }) {
                       ? "Half day"
                       : selectedValues
                         ? "Draft"
-                        : "—";
+                        : "Not recorded";
               return (
                 <div
                   key={person.id}
-                  className={`grid items-center gap-2 rounded-lg border bg-card p-3 sm:grid-cols-[minmax(0,1fr)_auto] ${registerColumns}`}
+                  className="register-row workspace-card grid min-w-0 items-center gap-2.5"
                 >
                   <label className="flex min-h-10 items-center gap-2">
                     <input
@@ -552,13 +562,13 @@ export function ManualAttendance({ site }: { site: Site }) {
                       {person.name} · {person.code}
                     </span>
                   </label>
-                  <span className="hidden break-words text-xs lg:block">
+                  <span className="register-cell break-words text-xs">
                     {teamName ?? "Unassigned"}
                   </span>
                   {SHIFT_FIELDS.map((key) => (
                     <span
                       key={key}
-                      className="hidden whitespace-nowrap text-xs tabular-nums lg:block"
+                      className="register-cell whitespace-nowrap text-xs tabular-nums"
                     >
                       {formatClock(
                         summary?.events[key] ??
@@ -568,48 +578,48 @@ export function ManualAttendance({ site }: { site: Site }) {
                       )}
                     </span>
                   ))}
-                  <span className="hidden text-xs tabular-nums lg:block">
+                  <span className="register-cell text-xs tabular-nums">
                     {summary ? formatDuration(summary.worked) : "—"}
                   </span>
-                  <span className="hidden text-xs lg:block">{status}</span>
+                  <span className="register-cell text-xs">{status}</span>
                   <span
-                    className="hidden truncate text-xs lg:block"
+                    className="register-cell truncate text-xs"
                     title={existing?.reviewed?.remarks ?? selectedValues?.remarks}
                   >
                     {existing?.reviewed?.remarks || selectedValues?.remarks || "—"}
                   </span>
                   {summary ? (
-                    <div className="text-sm lg:col-span-full lg:flex lg:justify-end lg:gap-2 lg:text-xs">
-                      <span className="lg:hidden">
+                    <div className="text-sm register-details">
+                      <span className="register-mobile">
                         {STATUS_TEXT[summary.status]} · {formatDuration(summary.worked)} ·{" "}
                       </span>
                       {summary.source}
-                      <p className="lg:hidden">
+                      <p className="register-mobile">
                         {SHIFT_FIELDS.map((key) => formatClock(summary.events[key])).join(" / ")}
                       </p>
                       <Link to="/site-office/corrections" className="underline">
                         Review corrections
                       </Link>
                     </div>
+                  ) : selectedValues ? (
+                    <details className="col-span-full">
+                      <summary className="cursor-pointer py-2 text-sm">Edit this employee</summary>
+                      <fieldset disabled={busy}>
+                        <AttendanceFields
+                          value={selectedValues}
+                          id={person.id}
+                          current={current}
+                          change={(next) => {
+                            setEdits({ ...edits, [person.id]: next });
+                            setChecked([]);
+                          }}
+                        />
+                      </fieldset>
+                    </details>
                   ) : (
-                    selectedValues && (
-                      <details className="sm:col-span-2 lg:col-span-full">
-                        <summary className="cursor-pointer py-2 text-sm">
-                          Edit this employee
-                        </summary>
-                        <fieldset disabled={busy}>
-                          <AttendanceFields
-                            value={selectedValues}
-                            id={person.id}
-                            current={current}
-                            change={(next) => {
-                              setEdits({ ...edits, [person.id]: next });
-                              setChecked([]);
-                            }}
-                          />
-                        </fieldset>
-                      </details>
-                    )
+                    <span className="register-mobile text-sm">
+                      <Pill>Not recorded</Pill>
+                    </span>
                   )}
                 </div>
               );
@@ -617,9 +627,9 @@ export function ManualAttendance({ site }: { site: Site }) {
             {filtered.length === 0 && <p className="text-sm">No matching employees.</p>}
           </section>
           {message && (
-            <p className="whitespace-pre-line rounded-lg border p-3 text-sm" role="status">
-              {message}
-            </p>
+            <Notice tone={outcome}>
+              <p className="whitespace-pre-line">{message}</p>
+            </Notice>
           )}
           {checked.length > 0 && (
             <ul className="max-h-52 overflow-auto rounded-lg border p-3 text-sm">
@@ -684,13 +694,13 @@ export function ManualAttendance({ site }: { site: Site }) {
               })}
             </ul>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="attendance-action flex flex-wrap gap-2">
             <Button
               disabled={busy || selected.length === 0 || (current && !gpsVerdict?.ok)}
               variant="outline"
               onClick={() => void review(false)}
             >
-              Check entries
+              Review entries
             </Button>
             <Button
               disabled={busy || checked.length === 0 || (current && !gpsVerdict?.ok)}

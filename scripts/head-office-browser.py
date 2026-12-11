@@ -127,6 +127,8 @@ with sync_playwright() as playwright:
         expect(page.get_by_text("1 new entries ready for review.")).to_be_visible()
         page.get_by_role("button",name="Confirm Excel import").click()
         expect(page.get_by_role("status")).to_contain_text("Saved 1 attendance entry.")
+        if width < 1024:
+            page.get_by_role("button",name="More",exact=True).click()
         page.get_by_role("link",name="Reports",exact=True).click()
         page.get_by_label("From",exact=True).fill(past)
         page.get_by_label("To",exact=True).fill(past)

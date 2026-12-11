@@ -415,12 +415,19 @@ export function summarize(
 }
 
 export function friendlyError(error: unknown): string {
-  const msg = error instanceof Error ? error.message : String(error ?? "");
-  if (/duplicate key|already exists/i.test(msg)) return "That ID, code or name is already in use.";
+  const msg =
+    error && typeof error === "object" && "message" in error
+      ? String(error.message)
+      : String(error ?? "");
+  if (/duplicate key/i.test(msg)) return "That ID, code or name is already in use.";
   if (/row-level security|permission denied|not allowed/i.test(msg))
     return "You do not have permission to do that.";
   if (/failed to fetch|network/i.test(msg))
     return "No internet connection. Check your connection and try again.";
+  if (/schema cache|relation .* does not exist|function .* does not exist/i.test(msg))
+    return "This action is unavailable right now. Ask your administrator to check the system setup.";
+  if (/violates .* constraint|invalid input syntax|unexpected token/i.test(msg))
+    return "Some values could not be accepted. Check the form and try again.";
   return msg ? clockTo12Hour(msg) : "Something went wrong. Try again.";
 }
 

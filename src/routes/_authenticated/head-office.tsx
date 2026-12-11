@@ -1,6 +1,17 @@
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { z } from "zod";
+import {
+  Banknote,
+  BarChart3,
+  CalendarDays,
+  ClipboardCheck,
+  Clock,
+  LayoutDashboard,
+  ListChecks,
+  Settings,
+  Users,
+} from "lucide-react";
 
 import { OfficeAttendanceView } from "@/components/head-office/attendance";
 import { OfficeReports } from "@/components/head-office/reports";
@@ -8,6 +19,7 @@ import { OfficeSettings } from "@/components/head-office/settings";
 import { SiteOfficeProvider, useSiteOffice } from "@/components/site-office/context";
 import { PayrollWorkspace } from "@/components/site-office/payroll-workspace";
 import { Empty } from "@/components/site-office/ui";
+import { WorkspaceShell } from "@/components/workspace-shell";
 import { canAdministerSites, visibleModules } from "@/lib/access";
 import { usePayrollAccess } from "@/lib/payroll/api";
 import { EmployeesView } from "./site-office.employees";
@@ -16,17 +28,23 @@ import { OvertimeView } from "./site-office.overtime";
 import { TeamsView } from "./site-office.teams";
 
 const tabs = {
-  dashboard: "Dashboard",
-  attendance: "Attendance",
-  daily: "Daily attendance",
-  employees: "Employees",
-  overtime: "Overtime",
-  leave: "Leave & holidays",
-  payroll: "Salary & payroll",
-  reports: "Reports",
-  settings: "Settings",
+  dashboard: { label: "Dashboard", short: "Home", icon: LayoutDashboard },
+  attendance: { label: "Attendance", short: "Record", icon: ClipboardCheck },
+  daily: { label: "Daily attendance", icon: ListChecks },
+  employees: { label: "Employees", short: "People", icon: Users },
+  overtime: { label: "Overtime", icon: Clock },
+  leave: { label: "Leave & holidays", icon: CalendarDays },
+  payroll: { label: "Salary & payroll", short: "Payroll", icon: Banknote },
+  reports: { label: "Reports", icon: BarChart3 },
+  settings: { label: "Settings", icon: Settings },
 } as const;
 type Tab = keyof typeof tabs;
+const GROUPS = [
+  { label: "Daily work", keys: ["dashboard", "attendance", "daily"] },
+  { label: "People", keys: ["employees", "leave"] },
+  { label: "Payroll & reports", keys: ["payroll", "overtime", "reports"] },
+  { label: "Setup", keys: ["settings"] },
+] as const;
 
 export const Route = createFileRoute("/_authenticated/head-office")({
   validateSearch: z.object({
@@ -80,7 +98,8 @@ function OfficeWorkspace() {
   const navigate = Route.useNavigate();
   const payroll = usePayrollAccess();
   const payrollVisible = payroll.isSuccess && payroll.data.capabilities.includes("view");
-  const open = (next: Tab) => void navigate({ search: { view: next } });
+  const open = (next: Tab, date?: string) =>
+    void navigate({ search: { view: next, ...(date ? { date } : {}) } });
   if (loading) return <PanelLoading />;
   if (failed) return <PanelError onRetry={retry} />;
   if (!site)
@@ -90,32 +109,23 @@ function OfficeWorkspace() {
       </Empty>
     );
 
+  const allowed = (tab: Tab) =>
+    (tab !== "settings" || isAdmin) && (tab !== "payroll" || payrollVisible);
+  const itemFor = (tab: Tab) => ({
+    ...tabs[tab],
+    to: "/head-office",
+    search: { view: tab },
+    active: tab === view,
+  });
+  const groups = GROUPS.map((group) => ({
+    label: group.label,
+    items: group.keys.filter(allowed).map(itemFor),
+  }));
+  const primary = (["dashboard", "attendance", "employees", "payroll"] as const)
+    .filter(allowed)
+    .map(itemFor);
   return (
-    <div className="mx-auto min-w-0 max-w-7xl space-y-5">
-      <div>
-        <Link className="text-sm text-primary hover:underline" to="/modules">
-          All departments
-        </Link>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight">Head Office</h1>
-      </div>
-      <nav
-        aria-label="Head Office pages"
-        className="flex flex-wrap gap-1.5 rounded-lg border bg-card p-2"
-      >
-        {(Object.keys(tabs) as Tab[])
-          .filter((tab) => (tab !== "settings" || isAdmin) && (tab !== "payroll" || payrollVisible))
-          .map((tab) => (
-            <Link
-              key={tab}
-              to="/head-office"
-              search={{ view: tab }}
-              aria-current={tab === view ? "page" : undefined}
-              className={`inline-flex min-h-10 items-center rounded-md px-2.5 text-sm sm:px-3 ${tab === view ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
-            >
-              {tabs[tab]}
-            </Link>
-          ))}
-      </nav>
+    <WorkspaceShell department="Head Office" groups={groups} primary={primary}>
       {view === "dashboard" && (
         <OfficeAttendanceView key="dashboard" site={site} dashboard open={open} />
       )}
@@ -158,6 +168,6 @@ function OfficeWorkspace() {
             <p>Ask the Developer if you need to work with office payroll.</p>
           </Empty>
         ))}
-    </div>
+    </WorkspaceShell>
   );
 }

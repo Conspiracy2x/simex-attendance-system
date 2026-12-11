@@ -23,14 +23,14 @@ export function AuthShell({
           <Wordmark />
           <span className="text-xs font-medium text-muted-foreground">Attendance System</span>
         </header>
-        <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-10">
-          <h1 className="break-words text-2xl font-semibold text-foreground">{title}</h1>
+        <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-7 sm:py-10">
+          <h1 className="break-words text-3xl font-semibold tracking-tight text-navy">{title}</h1>
           {description ? (
             <p className="mt-2 break-words text-sm leading-6 text-muted-foreground">
               {description}
             </p>
           ) : null}
-          <div className="mt-7">{children}</div>
+          <div className="mt-6">{children}</div>
           {footer ? <div className="mt-6 text-sm text-muted-foreground">{footer}</div> : null}
         </div>
         <p className="text-center text-xs text-muted-foreground">
@@ -44,9 +44,8 @@ export function AuthShell({
           className="absolute inset-0 h-full w-full object-cover opacity-55"
         />
         <div className="absolute inset-x-0 bottom-0 bg-navy/85 p-10">
-          <div className="h-1 w-12 rounded-sm bg-brand" />
           <p className="mt-5 max-w-md text-2xl font-semibold leading-snug text-navy-foreground">
-            Site attendance for every team, on every project.
+            Attendance and payroll for SIMEX teams.
           </p>
           <p className="mt-2 max-w-md text-sm leading-6 text-navy-foreground/75">
             Access is by invitation and approved individually by {branding.company}.

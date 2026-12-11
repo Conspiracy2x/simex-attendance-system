@@ -28,15 +28,13 @@ function ModulesPage() {
   const { access } = Route.useRouteContext();
   const modules = visibleModules(access);
   return (
-    <div className="mx-auto max-w-3xl">
-      <h1 className="text-xl font-semibold tracking-tight text-foreground">
-        Welcome{access.fullName ? `, ${access.fullName.split(" ")[0]}` : ""}
-      </h1>
-      <p className="mt-1 text-sm text-muted-foreground">Choose where you want to work.</p>
+    <div className="mx-auto max-w-5xl">
+      <h1 className="text-3xl font-semibold tracking-tight text-navy">Choose a department</h1>
+      <p className="mt-1 text-sm text-muted-foreground">Open the workspace you need.</p>
 
       {modules.length === 0 ? (
         <p className="mt-6 rounded-lg border bg-card p-5 text-sm leading-6 text-muted-foreground">
-          No modules are assigned to your account yet. Ask the SIMEX Developer to assign one.
+          No departments are assigned to your account yet. Ask the SIMEX Developer to assign one.
         </p>
       ) : (
         <ul className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -53,10 +51,10 @@ function ModulesPage() {
                     <Icon className="size-6" aria-hidden="true" />
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-base font-semibold text-foreground">
+                    <span className="block break-words text-base font-semibold text-foreground">
                       {MODULE_LABELS[id]}
                     </span>
-                    <span className="block truncate text-sm text-muted-foreground">{note}</span>
+                    <span className="block break-words text-sm text-muted-foreground">{note}</span>
                   </span>
                   <ChevronRight
                     className="size-5 shrink-0 text-muted-foreground sm:hidden"
@@ -77,7 +75,7 @@ function ModulesPage() {
           <ShieldCheck className="size-6 shrink-0" aria-hidden="true" />
           <span className="min-w-0">
             <span className="block font-semibold">Developer control panel</span>
-            <span className="block truncate text-sm text-navy-foreground/75">
+            <span className="block break-words text-sm text-navy-foreground/75">
               Invitations, approvals and account activity
             </span>
           </span>

@@ -1,10 +1,17 @@
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useSiteOffice } from "@/components/site-office/context";
 import { TimeField } from "@/components/site-office/time-field";
-import { Empty, inputClass, PageTitle, Stat } from "@/components/site-office/ui";
+import {
+  AttendanceTotals,
+  Empty,
+  inputClass,
+  Notice,
+  PageTitle,
+  Stat,
+} from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
 import { formatClock, formatDuration, toMinutes } from "@/lib/attendance-rules";
 import {
@@ -22,6 +29,7 @@ import {
 import {
   downloadBlob,
   fetchCalendar,
+  friendlyError,
   refreshAttendance,
   soKeys,
   type Site,
@@ -96,9 +104,10 @@ export function OfficeAttendanceView({
 }: {
   site: Site;
   dashboard?: boolean;
-  open: (view: "attendance" | "settings" | "reports") => void;
+  open: (view: "attendance" | "settings" | "reports" | "daily", date?: string) => void;
 }) {
   const { now, isAdmin } = useSiteOffice();
+  const importPanel = useRef<HTMLDetailsElement>(null);
   const [chosenDate, setChosenDate] = useState("");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -139,7 +148,7 @@ export function OfficeAttendanceView({
         refreshAttendance(cache),
       ]);
     },
-    onError: (error) => setNotice(error.message || "Attendance could not be saved."),
+    onError: (error) => setNotice(friendlyError(error)),
   });
   function save(entries: OfficeEntry[], remove = false) {
     setNotice("");
@@ -181,6 +190,7 @@ export function OfficeAttendanceView({
     return true;
   });
   const checked = new Set(selected);
+  const unrecorded = people.filter((person) => !person.attendance).length;
 
   async function load(file: File) {
     setNotice("");
@@ -211,7 +221,7 @@ export function OfficeAttendanceView({
     return <PanelError onRetry={() => void Promise.all([roster.refetch(), calendar.refetch()])} />;
 
   return (
-    <div className="grid gap-4">
+    <div className="page-flow">
       <PageTitle
         title={dashboard ? "Head Office dashboard" : "Office attendance"}
         description={
@@ -238,6 +248,14 @@ export function OfficeAttendanceView({
           </label>
         )}
       </PageTitle>
+      <AttendanceTotals
+        employees={people.length}
+        present={present}
+        absent={absent}
+        late={late}
+        leave={onLeave}
+        unrecorded={unrecorded}
+      />
       {!schedule && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3 text-sm">
           <p>Set an effective office schedule before recording attendance for this date.</p>
@@ -250,14 +268,13 @@ export function OfficeAttendanceView({
       )}
       {dashboard ? (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Employees" value={people.length} />
-            <Stat label="Present today" value={present} />
-            <Stat label="Marked absent" value={absent} />
-            <Stat label="Late arrivals" value={late} />
-            <Stat label="On leave" value={onLeave} />
+          <div className="grid grid-cols-2 gap-3">
             <Stat label="Worked today" value={formatDuration(minutes)} />
-            <Stat label="Needs attention" value={attention} />
+            <Stat
+              label="Needs attention"
+              value={attention}
+              hint="Not recorded or waiting for checkout"
+            />
           </div>
           <Button className="justify-self-start" variant="outline" onClick={() => open("reports")}>
             Open reports and Excel downloads
@@ -266,6 +283,25 @@ export function OfficeAttendanceView({
       ) : (
         <>
           <div className="flex flex-wrap gap-2">
+            {schedule && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (importPanel.current) {
+                    importPanel.current.open = true;
+                    importPanel.current.scrollIntoView({ block: "start" });
+                    importPanel.current.querySelector("summary")?.focus({ preventScroll: true });
+                  }
+                }}
+              >
+                Import Excel
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => open("daily", date)}>
+              Download Excel
+            </Button>
+          </div>
+          <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_12rem]">
             <input
               className={`${inputClass} min-w-0 flex-1`}
               aria-label="Search employees"
@@ -284,7 +320,7 @@ export function OfficeAttendanceView({
             </select>
           </div>
           {schedule && (
-            <div className="grid gap-2 rounded-lg border bg-card p-3">
+            <div className="workspace-card grid gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
@@ -368,9 +404,9 @@ export function OfficeAttendanceView({
             </div>
           )}
           {notice && (
-            <p className="rounded-lg border bg-card p-3 text-sm" role="status">
+            <Notice tone={mutation.isError ? "bad" : mutation.isSuccess ? "good" : "neutral"}>
               {notice}
-            </p>
+            </Notice>
           )}
           {!filtered.length && (
             <Empty title="No employees found">
@@ -383,7 +419,7 @@ export function OfficeAttendanceView({
               return (
                 <article
                   key={person.id}
-                  className="grid min-w-0 items-center gap-2 rounded-lg border bg-card p-3 lg:grid-cols-[minmax(11rem,1.5fr)_1fr_1fr_auto]"
+                  className="workspace-card grid min-w-0 items-center gap-3 lg:grid-cols-[minmax(12rem,1.5fr)_1fr_1fr_auto]"
                 >
                   <label className="flex min-h-10 items-center gap-2">
                     <input
@@ -403,7 +439,7 @@ export function OfficeAttendanceView({
                       <strong>{person.name}</strong> · {person.code}
                     </span>
                   </label>
-                  <span className="text-sm">{saved ? officeStatus(saved) : "Unmarked"}</span>
+                  <span className="text-sm">{saved ? officeStatus(saved) : "Not recorded"}</span>
                   <span className="text-sm text-muted-foreground">
                     {saved?.office.checkIn != null
                       ? `${formatClock(saved.office.checkIn)} · ${formatClock(saved.office.checkout)}`
@@ -523,7 +559,7 @@ export function OfficeAttendanceView({
             })}
           </div>
           {schedule && (
-            <details className="rounded-lg border bg-card p-3">
+            <details ref={importPanel} className="scroll-mt-24 rounded-lg border bg-card p-3">
               <summary className="cursor-pointer font-medium">Import attendance from Excel</summary>
               <div className="mt-3 grid gap-2">
                 <p className="text-sm">

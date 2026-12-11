@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { ArrowRight, CalendarDays, Check, CircleHelp } from "lucide-react";
+import { ArrowRight, CalendarDays, Settings2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
@@ -13,7 +13,14 @@ import { formatMoney } from "@/lib/payroll/money";
 import type { SavedPayrollPolicy } from "@/lib/payroll/policy-settings";
 import { salaryMethodName, type SalaryRevision } from "@/lib/payroll/presentation";
 import { runPayroll, runPayrollBatch } from "@/lib/payroll/payroll.functions";
-import { downloadBlob, fetchEmployees, fetchStaff, fetchTeams, soKeys } from "@/lib/site-office";
+import {
+  downloadBlob,
+  fetchEmployees,
+  fetchStaff,
+  fetchTeams,
+  friendlyError,
+  soKeys,
+} from "@/lib/site-office";
 import { useSiteOffice } from "./context";
 import { fetchHistoricalSalaryTotals } from "@/lib/reviewed-attendance";
 import { HistoricalAttendanceLink } from "./historical-attendance-link";
@@ -21,7 +28,7 @@ import { Control, GrantForm, PayrollForm, StructureForm } from "./payroll-forms"
 import { PayrollImport, type NewImportEmployee } from "./payroll-import";
 import { PayrollPolicies } from "./payroll-policies";
 import { DailyPayroll, PayrollFigures, PayrollStatus } from "./payroll-presentation";
-import { Empty, PageTitle, Stat, inputClass } from "./ui";
+import { Empty, Notice, PageTitle, Stat, inputClass } from "./ui";
 
 type PayrollSection = "overview" | "employees" | "payroll" | "reports" | "settings";
 type RosterFilter =
@@ -177,7 +184,7 @@ function reportTable(kind: ReportKind, records: Report[]) {
 function Alert({ error }: { error: unknown }) {
   return error ? (
     <p className="text-sm text-destructive" role="alert">
-      {error instanceof Error ? error.message : String(error)}
+      {friendlyError(error)}
     </p>
   ) : null;
 }
@@ -198,7 +205,7 @@ export function PayrollWorkspace({
   const [search, setSearch] = useState("");
   const [team, setTeam] = useState("");
   const [category, setCategory] = useState("");
-  const [tab, setTab] = useState<PayrollSection>(initialEmployee ? "payroll" : "overview");
+  const [tab, setTab] = useState<PayrollSection>("payroll");
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>("all");
   const [employeePanel, setEmployeePanel] = useState<"roster" | "import">("roster");
   const [paymentShortcut, setPaymentShortcut] = useState(false);
@@ -309,7 +316,7 @@ export function PayrollWorkspace({
   const policies = useQuery({
     queryKey: [...scope, "policies"],
     queryFn: () => requestPayroll<SavedPayrollPolicy[]>(id, "policy_list"),
-    enabled: canView && tab === "settings",
+    enabled: canView && (tab === "settings" || tab === "payroll"),
     gcTime: 0,
   });
   const staff = useQuery({
@@ -388,6 +395,13 @@ export function PayrollWorkspace({
     directoryWorkers.find((item) => item.id === employee);
   const missingCount = directory.data?.filter((item) => item.category === null).length;
   const workerCount = directory.data?.length;
+  const showPolicyStatus = policies.isSuccess
+    ? Boolean(
+        policies.data
+          .filter((policy) => policy.effective_from.slice(0, 7) <= month)
+          .sort((a, b) => b.effective_from.localeCompare(a.effective_from))[0]?.confirmed_at,
+      )
+    : undefined;
   const openSection = (next: PayrollSection, filter: RosterFilter = "all") => {
     setTab(next);
     setRosterFilter(filter);
@@ -634,19 +648,19 @@ export function PayrollWorkspace({
   };
 
   return (
-    <section className="space-y-4">
+    <section className="page-flow">
       <PageTitle
         title="Salary & Payroll"
         description="Manage employee salaries, run payroll and record payments."
       >
         {(permissions.includes("policies") || access.data?.developer) && (
           <Button type="button" variant="outline" size="sm" onClick={() => openSection("settings")}>
-            Settings
+            <Settings2 aria-hidden="true" /> Salary settings
           </Button>
         )}
       </PageTitle>
       <div
-        className="grid grid-cols-2 gap-1 rounded-xl border bg-muted/50 p-1.5 sm:grid-cols-4"
+        className="grid grid-cols-2 gap-1.5 rounded-xl border bg-card p-1.5 sm:grid-cols-4"
         role="navigation"
         aria-label="Payroll sections"
       >
@@ -656,22 +670,18 @@ export function PayrollWorkspace({
             <Button
               key={item.value}
               type="button"
-              variant={tab === item.value ? "default" : "outline"}
+              variant={tab === item.value ? "secondary" : "ghost"}
               aria-current={tab === item.value ? "page" : undefined}
-              className="h-auto min-h-11 whitespace-normal px-2 text-center leading-tight"
+              className="h-auto min-h-11 min-w-0 whitespace-normal px-2 text-center leading-tight aria-[current=page]:font-semibold aria-[current=page]:text-navy"
               onClick={() => openSection(item.value)}
             >
               {item.text}
             </Button>
           ))}
       </div>
-      {message && (
-        <p role="status" className="rounded-md border p-2 text-sm">
-          {message}
-        </p>
-      )}
+      {message && <Notice>{message}</Notice>}
       {!showImport && tab !== "settings" && (
-        <label className="grid max-w-xs gap-1 text-sm">
+        <label className="grid max-w-xs gap-1 text-sm font-medium">
           Payroll month
           <input
             className={inputClass}
@@ -693,20 +703,19 @@ export function PayrollWorkspace({
               overview.error ?? historicalTotals.error ?? directory.error ?? advancesThisMonth.error
             }
           />
-          <div className="rounded-xl border bg-card p-4 sm:p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+          <section className="rounded-xl border bg-card p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold">Payroll for selected month</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  Choose a total to see the employees or records behind it.
+                  Open a total to see the matching records.
                 </p>
               </div>
               <Button onClick={() => openRoster("payroll")}>
-                {overview.data?.drafts ? "Resume monthly payroll" : "Open monthly payroll"}{" "}
-                <ArrowRight className="size-4" />
+                Open monthly payroll <ArrowRight aria-hidden="true" />
               </Button>
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-4">
+            <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
               {(
                 [
                   [
@@ -714,125 +723,77 @@ export function PayrollWorkspace({
                     historicalTotals.data && money(historicalTotals.data.net),
                     () => openRoster("payroll", "historical"),
                     historicalTotals.data
-                      ? `${historicalTotals.data.employees} employees · imported net salary · payment status separate`
-                      : "Imported net salary",
+                      ? `${historicalTotals.data.employees} imported salaries`
+                      : "Imported records",
                   ],
                   [
-                    "Estimated salary",
+                    "Draft salaries",
                     overview.data && money(overview.data.estimated),
                     () => openRoster("payroll", "draft"),
-                    "Saved draft calculations",
+                    "Calculated and awaiting approval",
                   ],
                   [
-                    "Total approved salary",
+                    "Finalized",
                     overview.data && money(overview.data.payable),
                     () => openRoster("payroll", "approved"),
-                    "Approved and ready to pay",
+                    "Approved salaries",
                   ],
                   [
-                    "Paid salary",
+                    "Paid",
                     overview.data && money(overview.data.paid),
                     () =>
                       hasReports
                         ? (openSection("reports"), setReportKind("payments"), setReportOffset(0))
                         : openRoster("payroll", "approved"),
-                    "Payments against this payroll month",
+                    "Recorded payments",
                   ],
                   [
-                    "Unpaid salary",
+                    "Still due",
                     overview.data && money(overview.data.outstanding),
                     openPayments,
-                    "Approved amount still due",
+                    "Approved amount outstanding",
                   ],
-                  [
-                    "Total employees",
-                    workerCount,
-                    () => openRoster("employees"),
-                    "Employees in the monthly roster",
-                  ],
-                  [
-                    "Missing salary information",
-                    missingCount,
-                    () => openRoster("employees", "missing"),
-                    "Set up salary details",
-                  ],
-                  [
-                    "Pending approvals",
-                    overview.data?.drafts,
-                    () => openRoster("payroll", "draft"),
-                    "Check figures before approval",
-                  ],
-                  ...(hasReports
-                    ? [
-                        [
-                          "Salary advances",
-                          advancesThisMonth.data && money(advancesThisMonth.data.issued),
-                          () => {
-                            openSection("reports");
-                            setReportKind("advances");
-                            setReportOffset(0);
-                          },
-                          "Advances issued this month",
-                        ] as const,
-                      ]
-                    : []),
                 ] as const
               ).map(([label, value, action, hint]) => (
                 <button
                   key={label}
                   type="button"
-                  className="min-w-0 rounded-lg text-left [&_p]:break-words"
+                  className="min-w-0 rounded-lg text-left"
                   onClick={action}
                 >
                   <Stat label={label} value={value ?? "—"} hint={hint} interactive />
                 </button>
               ))}
             </div>
-          </div>
-          <section className="rounded-xl border bg-card p-4 sm:p-5">
-            <h2 className="flex items-center gap-2 font-semibold">
-              <CircleHelp className="size-4 text-primary" /> What needs attention
-              {attentionCount !== undefined ? ` (${attentionCount} tasks)` : ""}
-            </h2>
-            {missingCount ? (
-              <Button variant="link" onClick={() => openRoster("employees", "missing")}>
-                Set up salaries for {missingCount} employees
-              </Button>
-            ) : null}
-            {!!overview.data?.drafts && (
-              <Button variant="link" onClick={() => openRoster("payroll", "draft")}>
-                Review {overview.data.drafts} payroll drafts
-              </Button>
-            )}
-            {attentionCount === 0 && (
-              <p className="mt-2 text-sm text-muted-foreground">
-                No missing salary settings or saved drafts for this month.
-              </p>
-            )}
-            {attentionCount === undefined && !directory.isError && !overview.isError && (
-              <p role="status" className="mt-2 text-sm text-muted-foreground">
-                Checking the monthly roster…
-              </p>
-            )}
           </section>
-          <section className="rounded-xl border bg-card p-4 sm:p-5">
-            <h2 className="mb-3 font-semibold">Quick actions</h2>
+          <section className="grid gap-3 rounded-xl border bg-card p-4 sm:p-5">
+            <div>
+              <h2 className="font-semibold">What needs attention</h2>
+              {attentionCount === 0 && (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  No missing salaries or saved drafts this month.
+                </p>
+              )}
+              {attentionCount === undefined && !directory.isError && !overview.isError && (
+                <p role="status" className="mt-1 text-sm text-muted-foreground">
+                  Checking the monthly roster…
+                </p>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={() => openRoster("payroll")}>
-                Calculate salaries
-              </Button>
+              {!!missingCount && (
+                <Button variant="outline" onClick={() => openRoster("employees", "missing")}>
+                  Set up salaries for {missingCount} employees
+                </Button>
+              )}
+              {!!overview.data?.drafts && (
+                <Button variant="outline" onClick={() => openRoster("payroll", "draft")}>
+                  Review {overview.data.drafts} salary drafts
+                </Button>
+              )}
               {permissions.includes("import") && (
                 <Button variant="outline" onClick={openImport}>
                   Import salaries
-                </Button>
-              )}
-              <Button variant="outline" onClick={() => openRoster("employees")}>
-                Manage employee salaries
-              </Button>
-              <HistoricalAttendanceLink />
-              {permissions.includes("payments") && (
-                <Button variant="outline" onClick={openPayments}>
-                  Record a payment
                 </Button>
               )}
               {hasReports && (
@@ -840,11 +801,12 @@ export function PayrollWorkspace({
                   variant="outline"
                   onClick={() => {
                     openSection("reports");
-                    setReportKind("summary");
+                    setReportKind("advances");
                     setReportOffset(0);
                   }}
                 >
-                  View reports
+                  Salary advances
+                  {advancesThisMonth.data ? ` · ${money(advancesThisMonth.data.issued)}` : ""}
                 </Button>
               )}
             </div>
@@ -864,528 +826,556 @@ export function PayrollWorkspace({
       )}
       {tab === "payroll" && (
         <PayrollGuide
+          employees={
+            rosterQuery.isSuccess
+              ? Boolean(worker || visibleWorkers?.length || directoryWorkers.length)
+              : undefined
+          }
+          filtered={Boolean(search || team || category || rosterFilter !== "all")}
           selected={!!employee && detail.isSuccess}
           configured={
             activity?.structures.some((item) => item.effective_from.slice(0, 7) <= month) ?? false
           }
-          calculated={!!current}
+          attendance={
+            liveEstimate.data ? liveEstimate.data.attendanceDays > 0 : payable ? true : undefined
+          }
+          policy={
+            liveEstimate.data
+              ? !liveEstimate.data.missingPolicy && !liveEstimate.data.unconfirmedPolicy
+              : showPolicyStatus
+          }
+          calculated={Boolean(current && current.status !== "historical")}
           approved={!!payable}
-          paid={current?.status === "paid"}
           historical={current?.status === "historical"}
           issues={current?.calculation.issues?.length ?? liveEstimate.data?.issueCount ?? 0}
           open={(section) => openSection(section)}
           hasReports={hasReports}
-          canCalculate={permissions.includes("generate")}
-          canApprove={permissions.includes("approve")}
-          canPay={permissions.includes("payments")}
         />
       )}
       {showsRoster && (
         <>
-          {tab === "payroll" && (
-            <p className="rounded-lg border bg-card p-3 text-sm">
-              Select an employee to review attendance, record adjustments or finalize salary.
-            </p>
-          )}
-          <label className="grid max-w-md gap-1 text-sm">
-            Find employee
-            <input
-              className={inputClass}
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setPage(0);
-              }}
-            />
-          </label>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="grid gap-1 text-sm">
-              Team
-              <select
+          <div className="workspace-card grid min-w-0 gap-4">
+            <h2 className="font-semibold">Employees</h2>
+            <label className="grid max-w-lg gap-1 text-sm">
+              Find employee
+              <input
                 className={inputClass}
-                value={team}
+                value={search}
                 onChange={(event) => {
-                  setTeam(event.target.value);
+                  setSearch(event.target.value);
                   setPage(0);
                 }}
-              >
-                <option value="">All teams</option>
-                {teams.data?.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
-            <label className="grid gap-1 text-sm">
-              Salary category
-              <select
-                className={inputClass}
-                value={category}
-                onChange={(event) => {
-                  setCategory(event.target.value);
-                  setPage(0);
-                }}
-              >
-                <option value="">All categories</option>
-                {PAYROLL_CATEGORIES.map((item) => (
-                  <option key={item} value={item}>
-                    {label(item)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1 text-sm">
-              Payroll status
-              <select
-                className={inputClass}
-                value={rosterFilter}
-                onChange={(event) => {
-                  setRosterFilter(event.target.value as RosterFilter);
-                  setPage(0);
-                }}
-              >
-                <option value="all">All employees</option>
-                <option value="missing">Salary information missing</option>
-                <option value="uncalculated">Ready to calculate</option>
-                <option value="draft">Pending approvals</option>
-                <option value="approved">All approved salaries</option>
-                <option value="unpaid">Unpaid or partly paid</option>
-                <option value="paid">Paid</option>
-              </select>
-            </label>
-            {tab === "payroll" && permissions.includes("generate") && rosterFilter === "all" && (
-              <Button
-                variant={employee ? "outline" : "default"}
-                disabled={busy}
-                onClick={() => void generateFiltered()}
-              >
-                Generate all matching drafts
-              </Button>
-            )}
-          </div>
-          <Alert error={rosterQuery.error} />
-          {rosterQuery.isPending && <p role="status">Loading employees…</p>}
-          {rosterQuery.isSuccess && !visibleWorkers?.length && (
-            <Empty title="No employees match">
-              <p>Try another status, team, category or search term.</p>
-            </Empty>
-          )}
-          <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {visibleWorkers?.map((person) => (
-              <li key={person.id}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmployee(person.id);
-                    setConfirming(false);
-                    window.requestAnimationFrame(() => {
-                      employeeDetail.current?.focus({ preventScroll: true });
-                      employeeDetail.current?.scrollIntoView({ block: "start" });
-                    });
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[repeat(3,minmax(0,1fr))_auto] xl:items-end">
+              <label className="grid min-w-0 gap-1 text-sm">
+                Team
+                <select
+                  className={inputClass}
+                  value={team}
+                  onChange={(event) => {
+                    setTeam(event.target.value);
+                    setPage(0);
                   }}
-                  aria-pressed={person.id === employee}
-                  className="w-full rounded-md border bg-card p-3 text-left aria-pressed:border-primary"
                 >
-                  <span className="block font-medium">{person.full_name}</span>
-                  <span className="block text-sm text-muted-foreground">
-                    {person.employee_code}
-                    {person.designation ? ` · ${person.designation}` : ""}
-                  </span>
-                  <span className="mt-1 block">
-                    <PayrollStatus status={person.status} configured={!!person.category} />
-                  </span>
-                  {person.net && <span className="block text-sm">{money(person.net)}</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-          <div className="flex gap-2">
-            <Button variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>
-              Previous
-            </Button>
-            <Button
-              variant="outline"
-              disabled={
-                rosterFilter === "all"
-                  ? (visibleWorkers?.length ?? 0) < 100
-                  : (page + 1) * 100 >= matchingWorkers.length
-              }
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </Button>
-          </div>
-          {employee && (
-            <section
-              key={`${employee}/${period}`}
-              aria-label="Employee payroll"
-              ref={employeeDetail}
-              tabIndex={-1}
-              className="scroll-mt-20 space-y-3 rounded-xl border bg-card p-3 sm:p-4"
-            >
-              <h2 className="text-lg font-semibold">{worker?.full_name ?? "Employee payroll"}</h2>
-              <Alert error={detail.error} />
-              {detail.isPending && <p role="status">Loading employee salary information…</p>}
-              <Alert error={liveEstimate.error} />
-              {liveEstimate.data && (
-                <p className="rounded-md border p-2 text-sm">
-                  {current?.status === "historical"
-                    ? "Unposted comparison draft"
-                    : "Attendance estimate"}{" "}
-                  · {money(liveEstimate.data.net)}
-                  {current?.status === "historical" &&
-                    ` · Difference ${money((BigInt(liveEstimate.data.net) - BigInt(current.net)).toString())}`}
-                  {liveEstimate.data.issueCount
-                    ? ` · ${liveEstimate.data.issueCount} items to review`
-                    : ""}
-                </p>
+                  <option value="">All teams</option>
+                  {teams.data?.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm">
+                Salary category
+                <select
+                  className={inputClass}
+                  value={category}
+                  onChange={(event) => {
+                    setCategory(event.target.value);
+                    setPage(0);
+                  }}
+                >
+                  <option value="">All categories</option>
+                  {PAYROLL_CATEGORIES.map((item) => (
+                    <option key={item} value={item}>
+                      {label(item)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm">
+                Payroll status
+                <select
+                  className={inputClass}
+                  value={rosterFilter}
+                  onChange={(event) => {
+                    setRosterFilter(event.target.value as RosterFilter);
+                    setPage(0);
+                  }}
+                >
+                  <option value="all">All employees</option>
+                  <option value="missing">Salary information missing</option>
+                  <option value="uncalculated">Ready to calculate</option>
+                  <option value="draft">Draft · needs review</option>
+                  <option value="historical">Imported historical salaries</option>
+                  <option value="approved">All approved salaries</option>
+                  <option value="unpaid">Unpaid or partly paid</option>
+                  <option value="paid">Paid</option>
+                </select>
+              </label>
+              {tab === "payroll" && permissions.includes("generate") && rosterFilter === "all" && (
+                <Button
+                  variant={employee ? "outline" : "default"}
+                  disabled={busy}
+                  onClick={() => void generateFiltered()}
+                >
+                  Generate all matching drafts
+                </Button>
               )}
-              {liveEstimate.data &&
-                (!liveEstimate.data.attendanceDays ||
-                  liveEstimate.data.missingPolicy ||
-                  liveEstimate.data.unconfirmedPolicy) && (
-                  <div className="grid gap-2 rounded-lg border p-3 text-sm">
-                    {!liveEstimate.data.attendanceDays && (
-                      <p>Attendance is missing for this month. The estimate may be incomplete.</p>
-                    )}
-                    {liveEstimate.data.missingPolicy && (
-                      <p>A payroll policy is missing for one or more dates.</p>
-                    )}
-                    {liveEstimate.data.unconfirmedPolicy && (
-                      <p>A payroll policy needs confirmation.</p>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      <HistoricalAttendanceLink />
-                      {permissions.includes("policies") && (
-                        <Button variant="outline" onClick={() => openSection("settings")}>
-                          Configure payroll
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+            </div>
+          </div>
+          <div
+            className={
+              employee
+                ? "grid min-w-0 items-start gap-3 xl:grid-cols-[minmax(13rem,1fr)_minmax(0,2fr)]"
+                : "grid min-w-0 gap-3"
+            }
+          >
+            <div className="min-w-0 space-y-2">
+              <Alert error={rosterQuery.error} />
+              {rosterQuery.isPending && <p role="status">Loading employees…</p>}
+              {rosterQuery.isSuccess && !visibleWorkers?.length && (
+                <Empty title="No employees match">
+                  <p>Try another status, team, category or search term.</p>
+                </Empty>
+              )}
+              <ul
+                className={
+                  employee
+                    ? "grid gap-2 sm:grid-cols-2 xl:grid-cols-1"
+                    : "grid gap-2 sm:grid-cols-2 xl:grid-cols-3"
+                }
+              >
+                {visibleWorkers?.map((person) => (
+                  <li key={person.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmployee(person.id);
+                        setConfirming(false);
+                        window.requestAnimationFrame(() => {
+                          employeeDetail.current?.focus({ preventScroll: true });
+                          if (!window.matchMedia("(min-width: 1280px)").matches)
+                            employeeDetail.current?.scrollIntoView({ block: "start" });
+                        });
+                      }}
+                      aria-pressed={person.id === employee}
+                      className="w-full rounded-md border bg-card p-3 text-left aria-pressed:border-primary"
+                    >
+                      <span className="block font-medium">{person.full_name}</span>
+                      <span className="block text-sm text-muted-foreground">
+                        {person.employee_code}
+                        {person.designation ? ` · ${person.designation}` : ""}
+                      </span>
+                      <span className="mt-1 block">
+                        <PayrollStatus status={person.status} configured={!!person.category} />
+                      </span>
+                      {person.net && <span className="block text-sm">{money(person.net)}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {(page > 0 || (visibleWorkers?.length ?? 0) >= 100) && (
+                <div className="flex gap-2">
+                  <Button variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>
+                    Previous
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={
+                      rosterFilter === "all"
+                        ? (visibleWorkers?.length ?? 0) < 100
+                        : (page + 1) * 100 >= matchingWorkers.length
+                    }
+                    onClick={() => setPage(page + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
+            </div>
+            {employee && (
+              <section
+                key={`${employee}/${period}`}
+                aria-label="Employee payroll"
+                ref={employeeDetail}
+                tabIndex={-1}
+                className="scroll-mt-20 workspace-card space-y-4"
+              >
+                <h2 className="text-lg font-semibold">{worker?.full_name ?? "Employee payroll"}</h2>
+                <Alert error={detail.error} />
+                {detail.isPending && <p role="status">Loading employee salary information…</p>}
+                <Alert error={liveEstimate.error} />
+                {liveEstimate.data && liveEstimate.data.attendanceDays > 0 && (
+                  <p className="rounded-md border p-2 text-sm">
+                    {current?.status === "historical"
+                      ? "Unposted comparison draft"
+                      : "Attendance estimate"}{" "}
+                    · {money(liveEstimate.data.net)}
+                    {current?.status === "historical" &&
+                      ` · Difference ${money((BigInt(liveEstimate.data.net) - BigInt(current.net)).toString())}`}
+                    {liveEstimate.data.issueCount
+                      ? ` · ${liveEstimate.data.issueCount} items to review`
+                      : ""}
+                  </p>
                 )}
-              {activity && (
-                <>
-                  {current ? (
-                    <>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div>
-                          <p className="text-sm text-muted-foreground">
-                            {current.status === "draft"
-                              ? "Estimated payable"
-                              : current.status === "historical"
-                                ? "Imported payable"
-                                : "Approved salary"}
-                          </p>
-                          <p className="font-semibold">{money(current.net)}</p>
-                        </div>
-                        <div>
-                          <p className="text-sm text-muted-foreground">Paid so far</p>
-                          <p>
-                            {current.status === "historical" && BigInt(current.paid) === 0n
-                              ? "Not recorded"
-                              : money(current.paid)}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-sm text-muted-foreground">Still to pay</p>
-                          <p>{payable ? money(unpaid) : "—"}</p>
-                        </div>
+                {liveEstimate.data &&
+                  (!liveEstimate.data.attendanceDays ||
+                    liveEstimate.data.missingPolicy ||
+                    liveEstimate.data.unconfirmedPolicy) && (
+                    <div className="grid gap-2 rounded-lg border p-3 text-sm">
+                      {!liveEstimate.data.attendanceDays && (
+                        <p>Attendance is missing for this month. The estimate may be incomplete.</p>
+                      )}
+                      {liveEstimate.data.missingPolicy && (
+                        <p>A payroll policy is missing for one or more dates.</p>
+                      )}
+                      {liveEstimate.data.unconfirmedPolicy && (
+                        <p>A payroll policy needs confirmation.</p>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        <HistoricalAttendanceLink />
+                        {permissions.includes("policies") && (
+                          <Button variant="outline" onClick={() => openSection("settings")}>
+                            Configure payroll
+                          </Button>
+                        )}
                       </div>
-                      <details className="rounded-lg border p-3">
-                        <summary className="cursor-pointer py-1 text-sm font-medium">
-                          How this salary was calculated
-                        </summary>
-                        <PayrollFigures
-                          items={breakdownNames.map((name) => [
-                            name === "gross"
-                              ? "Total before deductions"
-                              : name === "regular"
-                                ? "Regular earnings"
-                                : label(name),
-                            money(current.calculation[name]),
-                          ])}
-                        />
-                      </details>
-                      {current.calculation.issues?.length ? (
-                        <aside
-                          className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
-                          role="alert"
-                        >
-                          <p className="font-medium">
-                            Resolve these items before approving payroll
-                          </p>
-                          <ul className="mt-2 list-inside list-disc text-destructive">
-                            {current.calculation.issues.map((issue) => (
-                              <li key={issue}>{issue}</li>
-                            ))}
-                          </ul>
-                          <p className="mt-2">
-                            Update the employee’s salary, attendance or payroll settings, then
-                            recalculate the draft.
-                          </p>
-                        </aside>
-                      ) : null}
-                      {current.calculation.days?.length ? (
-                        <DailyPayroll
-                          days={current.calculation.days}
-                          dateLabel={(date) =>
-                            worker && site?.department === "head_office" ? (
-                              <Link
-                                className="text-primary underline"
-                                to="/head-office"
-                                search={{ view: "daily", date, q: worker.employee_code }}
-                              >
-                                {date}
-                              </Link>
-                            ) : worker ? (
-                              <Link
-                                className="text-primary underline"
-                                to="/site-office/day"
-                                search={{ date, q: worker.employee_code }}
-                              >
-                                {date}
-                              </Link>
-                            ) : (
-                              date
-                            )
-                          }
-                        />
-                      ) : null}
-                    </>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No payroll has been generated for this month.
-                    </p>
+                    </div>
                   )}
-                  <div className="flex flex-wrap gap-2">
-                    {current &&
-                      !draft &&
-                      permissions.includes("reports") &&
-                      permissions.includes("export") && (
-                        <Button
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => void exportReport(true, employee)}
-                        >
-                          Print salary slip
-                        </Button>
-                      )}
-                    {tab === "payroll" &&
-                      permissions.includes("generate") &&
-                      (!current || draft) && (
-                        <Button disabled={busy} onClick={() => void calculate()}>
-                          {current ? "Recalculate draft" : "Generate draft"}
-                        </Button>
-                      )}
-                    {tab === "payroll" &&
-                      permissions.includes("approve") &&
-                      draft &&
-                      !current.calculation.issues?.length &&
-                      (confirming ? (
-                        <div className="grid gap-2 rounded-lg border p-3">
-                          <p className="text-sm">
-                            Approval locks the salary calculation. Check the amount and hours before
-                            confirming.
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            <Button disabled={busy} onClick={() => void calculate(true)}>
-                              Confirm approval and lock
-                            </Button>
-                            <Button
-                              variant="outline"
-                              disabled={busy}
-                              onClick={() => setConfirming(false)}
-                            >
-                              Cancel
-                            </Button>
+                {activity && (
+                  <>
+                    {current ? (
+                      <>
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <div>
+                            <p className="text-sm text-muted-foreground">
+                              {current.status === "draft"
+                                ? "Estimated payable"
+                                : current.status === "historical"
+                                  ? "Imported payable"
+                                  : "Approved salary"}
+                            </p>
+                            <p className="font-semibold">{money(current.net)}</p>
+                          </div>
+                          <div>
+                            <p className="text-sm text-muted-foreground">Paid so far</p>
+                            <p>
+                              {current.status === "historical" && BigInt(current.paid) === 0n
+                                ? "Not recorded"
+                                : money(current.paid)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-sm text-muted-foreground">Still to pay</p>
+                            <p>{payable ? money(unpaid) : "—"}</p>
                           </div>
                         </div>
-                      ) : (
-                        <Button
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => setConfirming(true)}
-                        >
-                          Approve payroll
-                        </Button>
-                      ))}
-                  </div>
-                  {tab === "employees" && permissions.includes("structures") && (
-                    <StructureForm key={employee} employeeId={employee} submit={submit} />
-                  )}
-                  {tab === "payroll" &&
-                    !current &&
-                    !activity.structures.some(
-                      (item) => item.effective_from.slice(0, 7) <= month,
-                    ) && (
-                      <div className="rounded-lg border p-3 text-sm">
-                        <p>
-                          No salary revision at this site applies to the selected month. Review the
-                          employee’s salary setup; transferred employees may have a revision at
-                          another site.
-                        </p>
-                        <Button variant="link" onClick={() => openSection("employees")}>
-                          Review salary setup
-                        </Button>
-                      </div>
+                        <details className="rounded-lg border p-3">
+                          <summary className="cursor-pointer py-1 text-sm font-medium">
+                            How this salary was calculated
+                          </summary>
+                          <PayrollFigures
+                            items={breakdownNames.map((name) => [
+                              name === "gross"
+                                ? "Total before deductions"
+                                : name === "regular"
+                                  ? "Regular earnings"
+                                  : label(name),
+                              money(current.calculation[name]),
+                            ])}
+                          />
+                        </details>
+                        {current.calculation.issues?.length ? (
+                          <aside
+                            className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
+                            role="alert"
+                          >
+                            <p className="font-medium">
+                              Resolve these items before approving payroll
+                            </p>
+                            <ul className="mt-2 list-inside list-disc text-destructive">
+                              {current.calculation.issues.map((issue) => (
+                                <li key={issue}>{issue}</li>
+                              ))}
+                            </ul>
+                            <p className="mt-2">
+                              Update the employee’s salary, attendance or payroll settings, then
+                              recalculate the draft.
+                            </p>
+                          </aside>
+                        ) : null}
+                        {current.calculation.days?.length ? (
+                          <DailyPayroll
+                            days={current.calculation.days}
+                            dateLabel={(date) =>
+                              worker && site?.department === "head_office" ? (
+                                <Link
+                                  className="text-primary underline"
+                                  to="/head-office"
+                                  search={{ view: "daily", date, q: worker.employee_code }}
+                                >
+                                  {date}
+                                </Link>
+                              ) : worker ? (
+                                <Link
+                                  className="text-primary underline"
+                                  to="/site-office/day"
+                                  search={{ date, q: worker.employee_code }}
+                                >
+                                  {date}
+                                </Link>
+                              ) : (
+                                date
+                              )
+                            }
+                          />
+                        ) : null}
+                      </>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        No payroll has been generated for this month.
+                      </p>
                     )}
-                  <details className="rounded border p-2">
-                    <summary className="cursor-pointer">Salary revision history</summary>
-                    <ul className="space-y-1 text-sm">
-                      {activity.structures.map((revision) => (
-                        <li key={revision.id}>
-                          {revision.effective_from} · {label(revision.category)} ·{" "}
-                          {salaryMethodName(revision.method)} · {money(revision.monthly_basic)}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                  {tab === "payroll" &&
-                    permissions.includes("adjustments") &&
-                    (!current || draft) && (
-                      <PayrollForm
-                        title="Record allowance or deduction"
-                        submit={(data) =>
-                          submit("adjustment", {
-                            employeeId: employee,
-                            month: period,
-                            id: crypto.randomUUID(),
-                            kind: field(data, "kind"),
-                            amount: rupees(field(data, "amount")),
-                            reason: field(data, "reason"),
-                          })
-                        }
-                      >
-                        <Control label="Type" name="kind" options={["allowance", "deduction"]} />
-                        <Control label="Amount (BDT)" name="amount" />
-                        <Control label="Reason" name="reason" />
-                      </PayrollForm>
+                    <div className="flex flex-wrap gap-2">
+                      {current &&
+                        !draft &&
+                        permissions.includes("reports") &&
+                        permissions.includes("export") && (
+                          <Button
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void exportReport(true, employee)}
+                          >
+                            Print salary slip
+                          </Button>
+                        )}
+                      {tab === "payroll" &&
+                        permissions.includes("generate") &&
+                        (!current || draft) && (
+                          <Button disabled={busy} onClick={() => void calculate()}>
+                            {current ? "Recalculate draft" : "Generate draft"}
+                          </Button>
+                        )}
+                      {tab === "payroll" &&
+                        permissions.includes("approve") &&
+                        draft &&
+                        !current.calculation.issues?.length &&
+                        (confirming ? (
+                          <div className="grid gap-2 rounded-lg border p-3">
+                            <p className="text-sm">
+                              Approval locks the salary calculation. Check the amount and hours
+                              before confirming.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <Button disabled={busy} onClick={() => void calculate(true)}>
+                                Confirm approval and lock
+                              </Button>
+                              <Button
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => setConfirming(false)}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => setConfirming(true)}
+                          >
+                            Approve payroll
+                          </Button>
+                        ))}
+                    </div>
+                    {tab === "employees" && permissions.includes("structures") && (
+                      <StructureForm key={employee} employeeId={employee} submit={submit} />
                     )}
-                  {activity.adjustments.length > 0 && (
-                    <ul className="text-sm">
-                      {activity.adjustments.map((item) => (
-                        <li key={item.id}>
-                          {label(item.kind)} · {money(item.amount)} · {item.reason}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {tab === "payroll" && permissions.includes("advances") && (
-                    <>
-                      <PayrollForm
-                        title="Record salary advance"
-                        submit={(data) =>
-                          submit("advance", {
-                            employeeId: employee,
-                            id: crypto.randomUUID(),
-                            issuedOn: field(data, "date"),
-                            amount: rupees(field(data, "amount")),
-                            reason: field(data, "reason"),
-                          })
-                        }
-                      >
-                        <Control label="Issued on" name="date" type="date" />
-                        <Control label="Advance (BDT)" name="amount" />
-                        <Control label="Reason" name="reason" />
-                      </PayrollForm>
-                      {activity.advances.length > 0 && (!current || draft) && (
+                    {tab === "payroll" &&
+                      !current &&
+                      !activity.structures.some(
+                        (item) => item.effective_from.slice(0, 7) <= month,
+                      ) && (
+                        <div className="rounded-lg border p-3 text-sm">
+                          <p>
+                            No salary revision at this site applies to the selected month. Review
+                            the employee’s salary setup; transferred employees may have a revision
+                            at another site.
+                          </p>
+                          <Button variant="link" onClick={() => openSection("employees")}>
+                            Review salary setup
+                          </Button>
+                        </div>
+                      )}
+                    <details className="rounded border p-2">
+                      <summary className="cursor-pointer">Salary revision history</summary>
+                      <ul className="space-y-1 text-sm">
+                        {activity.structures.map((revision) => (
+                          <li key={revision.id}>
+                            {revision.effective_from} · {label(revision.category)} ·{" "}
+                            {salaryMethodName(revision.method)} · {money(revision.monthly_basic)}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                    {tab === "payroll" &&
+                      permissions.includes("adjustments") &&
+                      (!current || draft) && (
                         <PayrollForm
-                          title="Schedule an advance repayment"
+                          title="Record allowance or deduction"
                           submit={(data) =>
-                            submit("repayment", {
+                            submit("adjustment", {
                               employeeId: employee,
-                              id: crypto.randomUUID(),
                               month: period,
-                              advanceId: field(data, "advance"),
+                              id: crypto.randomUUID(),
+                              kind: field(data, "kind"),
                               amount: rupees(field(data, "amount")),
+                              reason: field(data, "reason"),
                             })
                           }
                         >
-                          <Control
-                            label="Advance"
-                            name="advance"
-                            options={activity.advances.map((item) => ({
-                              value: item.id,
-                              label: `${item.issued_on} · ${money(item.balance)} outstanding`,
-                            }))}
-                          />
-                          <Control label="Repayment (BDT)" name="amount" />
+                          <Control label="Type" name="kind" options={["allowance", "deduction"]} />
+                          <Control label="Amount (BDT)" name="amount" />
+                          <Control label="Reason" name="reason" />
                         </PayrollForm>
                       )}
-                    </>
-                  )}
-                  {activity.advances.length > 0 && (
-                    <details className="rounded border p-2">
-                      <summary className="cursor-pointer">Advances and repayments</summary>
+                    {activity.adjustments.length > 0 && (
                       <ul className="text-sm">
-                        {activity.advances.map((item) => (
+                        {activity.adjustments.map((item) => (
                           <li key={item.id}>
-                            {item.issued_on} · {money(item.amount)} issued · {money(item.balance)}{" "}
-                            outstanding
-                            <ul className="ml-4 list-disc">
-                              {item.repayments.map((repayment) => (
-                                <li key={repayment.id}>
-                                  {repayment.month} · {money(repayment.amount)} ·{" "}
-                                  {repayment.posted_at ? "Posted" : "Scheduled"}
-                                </li>
-                              ))}
-                            </ul>
+                            {label(item.kind)} · {money(item.amount)} · {item.reason}
                           </li>
                         ))}
                       </ul>
-                    </details>
-                  )}
-                  {tab === "payroll" &&
-                    permissions.includes("payments") &&
-                    payable &&
-                    unpaid !== "0" && (
-                      <PayrollForm
-                        key={employee}
-                        title="Mark remaining salary as paid"
-                        open={paymentShortcut}
-                        button="Mark as paid"
-                        submit={(data) =>
-                          submit("payment", {
-                            liabilityId: current.id,
-                            id: crypto.randomUUID(),
-                            amount: unpaid,
-                            paidOn: field(data, "date"),
-                            method: field(data, "method"),
-                            reference: field(data, "ref"),
-                            notes: field(data, "notes"),
-                          })
-                        }
-                      >
-                        <p className="text-sm">Outstanding amount {money(unpaid)}</p>
-                        <Control label="Payment date" name="date" type="date" />
-                        <Control
-                          label="Payment method"
-                          name="method"
-                          options={["cash", "bank", "mobile", "other"]}
-                        />
-                        <Control label="Payment reference" name="ref" />
-                        <Control label="Notes" name="notes" required={false} />
-                      </PayrollForm>
                     )}
-                  {activity.payments.length > 0 && (
-                    <details className="rounded border p-2">
-                      <summary className="cursor-pointer">Payment history</summary>
-                      <ul className="text-sm">
-                        {activity.payments.map((payment) => (
-                          <li key={payment.id}>
-                            {payment.paid_on} · {money(payment.amount)} · {payment.reference}
-                            {payment.reverses ? " · Reversal" : ""}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                </>
-              )}
-            </section>
-          )}
+                    {tab === "payroll" && permissions.includes("advances") && (
+                      <>
+                        <PayrollForm
+                          title="Record salary advance"
+                          submit={(data) =>
+                            submit("advance", {
+                              employeeId: employee,
+                              id: crypto.randomUUID(),
+                              issuedOn: field(data, "date"),
+                              amount: rupees(field(data, "amount")),
+                              reason: field(data, "reason"),
+                            })
+                          }
+                        >
+                          <Control label="Issued on" name="date" type="date" />
+                          <Control label="Advance (BDT)" name="amount" />
+                          <Control label="Reason" name="reason" />
+                        </PayrollForm>
+                        {activity.advances.length > 0 && (!current || draft) && (
+                          <PayrollForm
+                            title="Schedule an advance repayment"
+                            submit={(data) =>
+                              submit("repayment", {
+                                employeeId: employee,
+                                id: crypto.randomUUID(),
+                                month: period,
+                                advanceId: field(data, "advance"),
+                                amount: rupees(field(data, "amount")),
+                              })
+                            }
+                          >
+                            <Control
+                              label="Advance"
+                              name="advance"
+                              options={activity.advances.map((item) => ({
+                                value: item.id,
+                                label: `${item.issued_on} · ${money(item.balance)} outstanding`,
+                              }))}
+                            />
+                            <Control label="Repayment (BDT)" name="amount" />
+                          </PayrollForm>
+                        )}
+                      </>
+                    )}
+                    {activity.advances.length > 0 && (
+                      <details className="rounded border p-2">
+                        <summary className="cursor-pointer">Advances and repayments</summary>
+                        <ul className="text-sm">
+                          {activity.advances.map((item) => (
+                            <li key={item.id}>
+                              {item.issued_on} · {money(item.amount)} issued · {money(item.balance)}{" "}
+                              outstanding
+                              <ul className="ml-4 list-disc">
+                                {item.repayments.map((repayment) => (
+                                  <li key={repayment.id}>
+                                    {repayment.month} · {money(repayment.amount)} ·{" "}
+                                    {repayment.posted_at ? "Posted" : "Scheduled"}
+                                  </li>
+                                ))}
+                              </ul>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                    {tab === "payroll" &&
+                      permissions.includes("payments") &&
+                      payable &&
+                      unpaid !== "0" && (
+                        <PayrollForm
+                          key={employee}
+                          title="Mark remaining salary as paid"
+                          open={paymentShortcut}
+                          button="Mark as paid"
+                          submit={(data) =>
+                            submit("payment", {
+                              liabilityId: current.id,
+                              id: crypto.randomUUID(),
+                              amount: unpaid,
+                              paidOn: field(data, "date"),
+                              method: field(data, "method"),
+                              reference: field(data, "ref"),
+                              notes: field(data, "notes"),
+                            })
+                          }
+                        >
+                          <p className="text-sm">Outstanding amount {money(unpaid)}</p>
+                          <Control label="Payment date" name="date" type="date" />
+                          <Control
+                            label="Payment method"
+                            name="method"
+                            options={["cash", "bank", "mobile", "other"]}
+                          />
+                          <Control label="Payment reference" name="ref" />
+                          <Control label="Notes" name="notes" required={false} />
+                        </PayrollForm>
+                      )}
+                    {activity.payments.length > 0 && (
+                      <details className="rounded border p-2">
+                        <summary className="cursor-pointer">Payment history</summary>
+                        <ul className="text-sm">
+                          {activity.payments.map((payment) => (
+                            <li key={payment.id}>
+                              {payment.paid_on} · {money(payment.amount)} · {payment.reference}
+                              {payment.reverses ? " · Reversal" : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+          </div>
         </>
       )}
       {tab === "settings" && (
@@ -1535,107 +1525,127 @@ export function PayrollWorkspace({
 }
 
 function PayrollGuide({
+  employees,
+  filtered,
   selected,
   configured,
+  attendance,
+  policy,
   calculated,
   approved,
-  paid,
   historical,
   issues,
   open,
   hasReports,
-  canCalculate,
-  canApprove,
-  canPay,
 }: {
+  employees: boolean | undefined;
+  filtered: boolean;
   selected: boolean;
   configured: boolean;
+  attendance: boolean | undefined;
+  policy: boolean | undefined;
   calculated: boolean;
   approved: boolean;
-  paid: boolean;
   historical: boolean;
   issues: number;
   open: (section: PayrollSection) => void;
   hasReports: boolean;
-  canCalculate: boolean;
-  canApprove: boolean;
-  canPay: boolean;
 }) {
-  const current = !configured && !calculated ? 0 : !calculated ? 1 : !approved ? 4 : 5;
-  const steps = [
-    ["Set up employee salaries", "employees"],
-    ["Review attendance and working hours", null],
-    ["Review allowances, advances and deductions", "payroll"],
-    ["Calculate salaries", null],
-    ["Review and approve payroll", null],
-    ["Record payments and download salary sheets", hasReports ? "reports" : null],
+  const { department } = useSiteOffice();
+  const rows = [
+    [
+      "Employees added",
+      employees ? "Ready" : employees === false && !filtered ? "Add employees" : "Check roster",
+      employees || filtered ? null : department === "head_office" ? (
+        <Link to="/head-office" search={{ view: "employees" }}>
+          Add employees
+        </Link>
+      ) : (
+        <Link to="/site-office/employees">Add employees</Link>
+      ),
+    ],
+    [
+      "Salary information",
+      !selected ? "Select an employee" : configured ? "Ready" : "Missing",
+      <button type="button" onClick={() => open("employees")}>
+        Employee salaries
+      </button>,
+    ],
+    [
+      "Attendance available",
+      attendance === true ? "Ready" : attendance === false ? "Missing" : "Review attendance",
+      <PayrollAttendanceLink>Open daily attendance</PayrollAttendanceLink>,
+    ],
+    [
+      "Salary policy confirmed",
+      policy === true ? "Ready" : policy === false ? "Needs confirmation" : "Check settings",
+      <button type="button" onClick={() => open("settings")}>
+        Salary settings
+      </button>,
+    ],
+    [
+      "Salaries calculated",
+      !selected
+        ? "Select an employee"
+        : historical
+          ? "Historical import"
+          : calculated
+            ? "Draft saved"
+            : "Calculate a draft",
+      null,
+    ],
+    [
+      "Reviewed and finalized",
+      approved ? "Finalized" : issues ? `${issues} items to review` : "Awaiting review",
+      hasReports ? (
+        <button type="button" onClick={() => open("reports")}>
+          Salary sheets
+        </button>
+      ) : null,
+    ],
   ] as const;
-  const complete = [configured, approved, approved, calculated, approved, paid];
-  const next = !selected
-    ? canCalculate
-      ? "Choose an employee to see their progress, or calculate drafts for the matching roster."
-      : "Choose an employee to see their payroll progress."
-    : historical
-      ? "This salary was imported for reference. Open the salary slip or browse another month."
-      : paid
-        ? "Salary is fully paid. Open Reports or print the salary slip from the employee’s payroll."
-        : approved
-          ? canPay
-            ? "The salary is approved. Record each payment when it is made."
-            : "The salary is approved. Ask a payroll administrator to record payments."
-          : issues
-            ? `Review ${issues} flagged items in the employee details before approving.`
-            : !configured && !calculated
-              ? "Start by reviewing the employee’s salary settings."
-              : !calculated
-                ? canCalculate
-                  ? "Check working hours and adjustments, then generate a draft."
-                  : "Ask a payroll administrator to calculate this salary."
-                : canApprove
-                  ? "Review the saved draft and its daily earnings before approving."
-                  : "The draft is ready for a payroll approver to review.";
+  const ready = (value: string) => ["Ready", "Draft saved", "Finalized"].includes(value);
   return (
-    <section className="rounded-xl border bg-card p-4 sm:p-5" aria-label="Monthly payroll guide">
-      <h2 className="flex items-center gap-2 font-semibold">
-        <CalendarDays className="size-4 text-primary" /> Monthly payroll checklist
+    <section className="workspace-card" aria-label="Monthly payroll guide">
+      <h2 className="flex items-center gap-2 text-base font-semibold">
+        <CalendarDays className="size-4 text-muted-foreground" aria-hidden="true" /> Monthly payroll
+        checklist
       </h2>
-      <p className="mt-2 text-sm text-muted-foreground">{next}</p>
-      <ol className="mt-4 grid grid-cols-2 gap-2 xl:grid-cols-3">
-        {steps.map(([text, section], index) => {
-          const done = selected && !!complete[index];
-          const active = selected && !historical && !done && current === index;
-          return (
-            <li
-              key={text}
-              aria-current={active ? "step" : undefined}
-              className="flex min-w-0 items-start gap-2 rounded-lg border p-2.5 aria-[current=step]:border-primary aria-[current=step]:bg-brand-soft"
+      <p className="mt-1 text-sm text-muted-foreground">
+        {selected
+          ? historical
+            ? "Imported for reference. Payment history is shown separately."
+            : issues
+              ? "Resolve the flagged items in the employee’s salary before finalizing."
+              : "Review the selected employee’s salary and working hours below."
+          : "Choose an employee below to check their salary, attendance and progress."}
+      </p>
+      <ol className="mt-3 grid min-w-0 gap-x-5 sm:grid-cols-2">
+        {rows.map(([label, state, action], index) => (
+          <li key={label} className="flex min-w-0 items-start gap-2 border-t py-2.5 text-sm">
+            <span
+              className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-xs font-semibold"
+              aria-hidden="true"
             >
-              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold">
-                {done ? (
-                  <Check className="size-4 text-success" aria-label="Completed" />
-                ) : (
-                  index + 1
+              {index + 1}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">{label}</p>
+              <div className="mt-0.5 flex flex-wrap gap-x-2.5 gap-y-1 text-xs">
+                <span
+                  className={ready(state) ? "font-semibold text-success" : "text-muted-foreground"}
+                >
+                  {state}
+                </span>
+                {action && (
+                  <span className="font-medium text-navy [&_a]:underline [&_a]:underline-offset-2 [&_button]:underline [&_button]:underline-offset-2">
+                    {action}
+                  </span>
                 )}
-              </span>
-              <div className="min-w-0 self-center">
-                {section ? (
-                  <button
-                    className="text-left text-sm font-medium hover:underline"
-                    type="button"
-                    onClick={() => open(section)}
-                  >
-                    {text}
-                  </button>
-                ) : index === 1 ? (
-                  <PayrollAttendanceLink>{text}</PayrollAttendanceLink>
-                ) : (
-                  <span className="text-sm font-medium">{text}</span>
-                )}
-                {active && <p className="text-xs text-primary">Next step</p>}
               </div>
-            </li>
-          );
-        })}
+            </div>
+          </li>
+        ))}
       </ol>
     </section>
   );

@@ -27,8 +27,14 @@ export function AppHeader({ access }: { access: AccessState }) {
   };
   return (
     <header className="sticky top-0 z-30 border-b bg-card pt-[env(safe-area-inset-top)] print:hidden">
-      <div className="mx-auto grid h-14 w-full max-w-7xl grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 sm:px-6">
-        <Link to="/modules" aria-label="Modules" className="min-w-0">
+      <div className="mx-auto grid h-14 w-full max-w-[100rem] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 sm:px-6 lg:px-8">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:rounded-md focus:bg-card focus:px-3 focus:py-2"
+        >
+          Skip to content
+        </a>
+        <Link to="/modules" aria-label="Departments" className="min-w-0">
           <Wordmark />
         </Link>
         <div className="flex items-center gap-3">
@@ -43,7 +49,7 @@ export function AppHeader({ access }: { access: AccessState }) {
             variant="outline"
             size="sm"
             onClick={() => (pending > 0 ? setConfirm(true) : void signOut())}
-            className="h-10 shrink-0 gap-2"
+            className="h-11 shrink-0 gap-2 px-2.5 sm:px-3"
           >
             <LogOut className="size-4" aria-hidden="true" />
             Sign out
