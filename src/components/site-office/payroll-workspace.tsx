@@ -1131,7 +1131,15 @@ export function PayrollWorkspace({
                         <DailyPayroll
                           days={current.calculation.days}
                           dateLabel={(date) =>
-                            worker ? (
+                            worker && site?.department === "head_office" ? (
+                              <Link
+                                className="text-primary underline"
+                                to="/head-office"
+                                search={{ view: "daily", date, q: worker.employee_code }}
+                              >
+                                {date}
+                              </Link>
+                            ) : worker ? (
                               <Link
                                 className="text-primary underline"
                                 to="/site-office/day"
@@ -1619,9 +1627,7 @@ function PayrollGuide({
                     {text}
                   </button>
                 ) : index === 1 ? (
-                  <Link className="text-sm font-medium hover:underline" to="/site-office/day">
-                    {text}
-                  </Link>
+                  <PayrollAttendanceLink>{text}</PayrollAttendanceLink>
                 ) : (
                   <span className="text-sm font-medium">{text}</span>
                 )}
@@ -1632,6 +1638,23 @@ function PayrollGuide({
         })}
       </ol>
     </section>
+  );
+}
+
+function PayrollAttendanceLink({ children }: { children: string }) {
+  const { department } = useSiteOffice();
+  return department === "head_office" ? (
+    <Link
+      className="text-sm font-medium hover:underline"
+      to="/head-office"
+      search={{ view: "daily" }}
+    >
+      {children}
+    </Link>
+  ) : (
+    <Link className="text-sm font-medium hover:underline" to="/site-office/day">
+      {children}
+    </Link>
   );
 }
 

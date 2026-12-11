@@ -19,6 +19,7 @@ import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as VerifyEmailRouteImport } from './routes/verify-email'
 import { Route as AuthenticatedDeveloperRouteImport } from './routes/_authenticated/developer'
+import { Route as AuthenticatedHeadOfficeRouteImport } from './routes/_authenticated/head-office'
 import { Route as AuthenticatedModulesRouteImport } from './routes/_authenticated/modules'
 import { Route as AuthenticatedSiteOfficeRouteImport } from './routes/_authenticated/site-office'
 import { Route as AuthenticatedModuleModuleIdRouteImport } from './routes/_authenticated/module.$moduleId'
@@ -82,6 +83,11 @@ const VerifyEmailRoute = VerifyEmailRouteImport.update({
 const AuthenticatedDeveloperRoute = AuthenticatedDeveloperRouteImport.update({
   id: '/developer',
   path: '/developer',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
+const AuthenticatedHeadOfficeRoute = AuthenticatedHeadOfficeRouteImport.update({
+  id: '/head-office',
+  path: '/head-office',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
 const AuthenticatedModulesRoute = AuthenticatedModulesRouteImport.update({
@@ -183,6 +189,7 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof ResetPasswordRoute
   '/verify-email': typeof VerifyEmailRoute
   '/developer': typeof AuthenticatedDeveloperRoute
+  '/head-office': typeof AuthenticatedHeadOfficeRoute
   '/modules': typeof AuthenticatedModulesRoute
   '/site-office': typeof AuthenticatedSiteOfficeRouteWithChildren
   '/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
@@ -209,6 +216,7 @@ export interface FileRoutesByTo {
   '/reset-password': typeof ResetPasswordRoute
   '/verify-email': typeof VerifyEmailRoute
   '/developer': typeof AuthenticatedDeveloperRoute
+  '/head-office': typeof AuthenticatedHeadOfficeRoute
   '/modules': typeof AuthenticatedModulesRoute
   '/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
   '/site-office/attendance': typeof AuthenticatedSiteOfficeAttendanceRoute
@@ -236,6 +244,7 @@ export interface FileRoutesById {
   '/reset-password': typeof ResetPasswordRoute
   '/verify-email': typeof VerifyEmailRoute
   '/_authenticated/developer': typeof AuthenticatedDeveloperRoute
+  '/_authenticated/head-office': typeof AuthenticatedHeadOfficeRoute
   '/_authenticated/modules': typeof AuthenticatedModulesRoute
   '/_authenticated/site-office': typeof AuthenticatedSiteOfficeRouteWithChildren
   '/_authenticated/module/$moduleId': typeof AuthenticatedModuleModuleIdRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/verify-email'
     | '/developer'
+    | '/head-office'
     | '/modules'
     | '/site-office'
     | '/module/$moduleId'
@@ -290,6 +300,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/verify-email'
     | '/developer'
+    | '/head-office'
     | '/modules'
     | '/module/$moduleId'
     | '/site-office/attendance'
@@ -316,6 +327,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/verify-email'
     | '/_authenticated/developer'
+    | '/_authenticated/head-office'
     | '/_authenticated/modules'
     | '/_authenticated/site-office'
     | '/_authenticated/module/$moduleId'
@@ -415,6 +427,13 @@ declare module '@tanstack/react-router' {
       path: '/developer'
       fullPath: '/developer'
       preLoaderRoute: typeof AuthenticatedDeveloperRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/head-office': {
+      id: '/_authenticated/head-office'
+      path: '/head-office'
+      fullPath: '/head-office'
+      preLoaderRoute: typeof AuthenticatedHeadOfficeRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
     '/_authenticated/modules': {
@@ -566,6 +585,7 @@ const AuthenticatedSiteOfficeRouteWithChildren =
 
 interface AuthenticatedRouteChildren {
   AuthenticatedDeveloperRoute: typeof AuthenticatedDeveloperRoute
+  AuthenticatedHeadOfficeRoute: typeof AuthenticatedHeadOfficeRoute
   AuthenticatedModulesRoute: typeof AuthenticatedModulesRoute
   AuthenticatedSiteOfficeRoute: typeof AuthenticatedSiteOfficeRouteWithChildren
   AuthenticatedModuleModuleIdRoute: typeof AuthenticatedModuleModuleIdRoute
@@ -573,6 +593,7 @@ interface AuthenticatedRouteChildren {
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedDeveloperRoute: AuthenticatedDeveloperRoute,
+  AuthenticatedHeadOfficeRoute: AuthenticatedHeadOfficeRoute,
   AuthenticatedModulesRoute: AuthenticatedModulesRoute,
   AuthenticatedSiteOfficeRoute: AuthenticatedSiteOfficeRouteWithChildren,
   AuthenticatedModuleModuleIdRoute: AuthenticatedModuleModuleIdRoute,

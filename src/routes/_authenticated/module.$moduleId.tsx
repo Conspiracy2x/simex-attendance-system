@@ -8,6 +8,7 @@ export const Route = createFileRoute("/_authenticated/module/$moduleId")({
     const id = ALL_MODULES.find((m) => m === params.moduleId);
     if (!id) throw notFound();
     if (!visibleModules(context.access).includes(id)) throw redirect({ to: "/access-denied" });
+    if (id === "head_office") throw redirect({ to: "/head-office" });
     if (id === "site_office") throw redirect({ to: "/site-office" });
     return { moduleId: id };
   },

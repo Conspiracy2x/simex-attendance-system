@@ -84,7 +84,7 @@ const PAGE = 50;
 type ConfirmAction = Exclude<EmployeeAction, "review_delete">;
 type EmployeeEditor = { employee: Employee | null; mode: "add" | "edit" | "transfer" };
 
-function EmployeesView({ site }: { site: Site }) {
+export function EmployeesView({ site }: { site: Site }) {
   const cache = useQueryClient();
   const { isAdmin } = useSiteOffice();
   const employees = useQuery({
@@ -485,7 +485,7 @@ function EmployeeDialog({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const { sites } = useSiteOffice();
+  const { transferSites: sites } = useSiteOffice();
   const transfer = mode === "transfer";
   const [form, setForm] = useState({
     employee_code: employee?.employee_code ?? "",
@@ -671,7 +671,7 @@ function ProfileDialog({
   teamName: string | null;
   onClose: () => void;
 }) {
-  const { now, sites } = useSiteOffice();
+  const { now, transferSites: sites } = useSiteOffice();
   const payroll = usePayrollAccess();
   const [salaryTab, setSalaryTab] = useState(false);
   const canViewSalary = !payroll.isError && payroll.data?.capabilities.includes("view");

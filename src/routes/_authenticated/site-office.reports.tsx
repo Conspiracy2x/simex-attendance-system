@@ -134,6 +134,8 @@ function ReportsView({ site }: { site: Site }) {
         excel: "Excel import",
         corrected: "Corrected",
         automated: "Automated",
+        head_office: "Office entry",
+        head_office_excel: "Office Excel",
       })[s.source ?? "automated"];
     switch (report) {
       case "detail":

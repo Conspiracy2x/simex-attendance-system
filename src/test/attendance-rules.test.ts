@@ -292,7 +292,7 @@ describe("site office pages", () => {
   });
   it("keeps Settings for Developers and Admins", () => {
     expect(siteOfficePages(person("manager", ["site_office"]))).not.toContain("settings");
-    expect(siteOfficePages(person("admin", []))).toContain("settings");
+    expect(siteOfficePages(person("admin", ["site_office"]))).toContain("settings");
   });
   it("shows nothing to a manager without the Site Office module or a suspended account", () => {
     expect(siteOfficePages(person("manager", ["factory"]))).toEqual([]);

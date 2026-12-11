@@ -52,7 +52,7 @@ export const Route = createFileRoute("/_authenticated/site-office/overtime")({
   component: () => <WithSite>{(site) => <OvertimeView key={site.id} site={site} />}</WithSite>,
 });
 
-function OvertimeView({ site }: { site: Site }) {
+export function OvertimeView({ site }: { site: Site }) {
   const { now, isAdmin, access } = useSiteOffice();
   const queryClient = useQueryClient();
   const [month, setMonth] = useState(now.date.slice(0, 7));
@@ -116,9 +116,11 @@ function OvertimeView({ site }: { site: Site }) {
       <PageTitle
         title="Overtime"
         description={
-          policy.overtimeMethod === "after_threshold"
-            ? `Overtime counts only after ${formatClockText(policy.overtimeThreshold)}. Checkout at or before ${formatClockText(policy.overtimeThreshold)} gives none.`
-            : `Checkout after ${formatClockText(policy.overtimeThreshold)} counts overtime from ${formatClockText(policy.regularEnd)}.`
+          site.department === "head_office"
+            ? "Review overtime calculated from the office schedule and recorded hours."
+            : policy.overtimeMethod === "after_threshold"
+              ? `Overtime counts only after ${formatClockText(policy.overtimeThreshold)}. Checkout at or before ${formatClockText(policy.overtimeThreshold)} gives none.`
+              : `Checkout after ${formatClockText(policy.overtimeThreshold)} counts overtime from ${formatClockText(policy.regularEnd)}.`
         }
       >
         <Field label="Month" htmlFor="ot-month">

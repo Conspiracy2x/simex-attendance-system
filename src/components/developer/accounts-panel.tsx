@@ -120,14 +120,12 @@ export function AccountsPanel({
 function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [role, setRole] = useState<AppRole>(row.role ?? "manager");
-  const [modules, setModules] = useState<string[]>(
-    row.modules.length ? row.modules : ["site_office"],
-  );
+  const [modules, setModules] = useState<string[]>(row.role ? row.modules : ["site_office"]);
   const [siteIds, setSiteIds] = useState<string[]>(row.siteIds);
   const sites = useQuery({ queryKey: soKeys.sites, queryFn: fetchSites });
   const [confirm, setConfirm] = useState<Decision | null>(null);
   const [busy, setBusy] = useState(false);
-  const allModules = role !== "manager";
+  const allModules = role === "developer";
 
   const apply = async (status: Decision) => {
     setBusy(true);
@@ -136,7 +134,7 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
       _status: status,
       _role: role,
       _modules: allModules ? [...ALL_MODULES] : modules,
-      _site_ids: allModules ? [] : siteIds,
+      _site_ids: role === "manager" ? siteIds : [],
     });
     setBusy(false);
     setConfirm(null);
@@ -180,7 +178,7 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
               </Select>
             </div>
             <fieldset className="grid gap-3">
-              <legend className="mb-2 text-sm font-medium">Modules</legend>
+              <legend className="mb-2 text-sm font-medium">Departments</legend>
               {ALL_MODULES.map((m) => (
                 <label
                   key={m}
@@ -210,13 +208,19 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
                 <p className="text-xs text-muted-foreground">
                   {ROLE_LABELS[role]} accounts can work on every site.
                 </p>
-              ) : (sites.data ?? []).filter((s) => s.status !== "archived").length === 0 ? (
+              ) : (sites.data ?? []).filter(
+                  (s) =>
+                    s.status !== "archived" && (s.department ?? "site_office") === "site_office",
+                ).length === 0 ? (
                 <p className="text-xs leading-5 text-muted-foreground">
                   No sites exist yet. Create one in Site Office, then assign it here.
                 </p>
               ) : (
                 (sites.data ?? [])
-                  .filter((s) => s.status !== "archived")
+                  .filter(
+                    (s) =>
+                      s.status !== "archived" && (s.department ?? "site_office") === "site_office",
+                  )
                   .map((s) => (
                     <label
                       key={s.id}

@@ -19,7 +19,7 @@ export const Route = createFileRoute("/_authenticated/modules")({
 });
 
 const MODULE_INFO: Record<ModuleId, { Icon: typeof Building2; note: string }> = {
-  head_office: { Icon: Building2, note: "Coming soon" },
+  head_office: { Icon: Building2, note: "Office attendance and payroll" },
   site_office: { Icon: HardHat, note: "Construction site attendance" },
   factory: { Icon: Factory, note: "Coming soon" },
 };

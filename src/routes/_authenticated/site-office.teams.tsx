@@ -46,7 +46,7 @@ export const Route = createFileRoute("/_authenticated/site-office/teams")({
   component: () => <WithSite>{(site) => <TeamsView key={site.id} site={site} />}</WithSite>,
 });
 
-function TeamsView({ site }: { site: Site }) {
+export function TeamsView({ site }: { site: Site }) {
   const teams = useQuery({ queryKey: soKeys.teams(site.id), queryFn: () => fetchTeams(site.id) });
   const employees = useQuery({
     queryKey: soKeys.employees(site.id),

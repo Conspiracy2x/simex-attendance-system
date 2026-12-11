@@ -17,7 +17,7 @@ import {
   type DaySummary,
 } from "./attendance-rules";
 
-export type Site = Tables<"sites">;
+export type Site = Tables<"sites"> & { department?: "head_office" | "site_office" | "factory" };
 export type Employee = Tables<"employees">;
 export type Team = Tables<"teams">;
 export type Holiday = Tables<"holidays">;
@@ -343,7 +343,7 @@ export function summarize(
 ): DaySummary & {
   events: DayEvents;
   corrected: boolean;
-  source?: "manual" | "excel" | "automated" | "corrected";
+  source?: "manual" | "excel" | "automated" | "corrected" | "head_office" | "head_office_excel";
   remarks?: string;
   additional?: number;
   overtimeStart?: number | null;
@@ -387,7 +387,20 @@ export function summarize(
     return {
       ...result,
       ...amounts,
-      events,
+      ...(reviewed.office
+        ? {
+            lateMorning: reviewed.office.lateMinutes,
+            earlyDeparture: reviewed.office.earlyMinutes,
+            breakMinutes: reviewed.office.breakMinutes,
+            status:
+              reviewed.status === "present" && reviewed.office.checkout === null
+                ? ("in_progress" as const)
+                : reviewed.status,
+          }
+        : {}),
+      events: reviewed.office
+        ? { ...events, mi: reviewed.office.checkIn, fo: reviewed.office.checkout }
+        : events,
       corrected: false,
       source: reviewed.source ?? "excel",
       ...(reviewed.remarks ? { remarks: reviewed.remarks } : {}),
