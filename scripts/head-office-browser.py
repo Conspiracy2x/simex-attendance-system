@@ -1,5 +1,5 @@
 """Head Office browser smoke test with synthetic API responses and local Vite."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import io
 import json
 import os
@@ -135,7 +135,7 @@ with sync_playwright() as playwright:
         with page.expect_download() as download:
             page.get_by_role("button",name="Download Excel").click()
         exported = list(load_workbook(io.BytesIO(download.value.path().read_bytes())).active.values)
-        assert exported[1][0] == "HQ-1" and exported[1][7] == 480 and exported[1][13] == "Excel"
+        assert exported[3][0] == "HQ-1" and exported[3][7] == timedelta(minutes=480) and exported[3][13] == "Excel"
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         assert not unexpected, unexpected
         context.close()

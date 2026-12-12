@@ -1,3 +1,4 @@
+import { downloadReportWorkbook } from "@/lib/report-workbook";
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -27,7 +28,6 @@ import {
   type OfficeStatus,
 } from "@/lib/head-office";
 import {
-  downloadBlob,
   fetchCalendar,
   friendlyError,
   refreshAttendance,
@@ -210,11 +210,11 @@ export function OfficeAttendanceView({
     }
   }
   async function template() {
-    const { default: writeExcel } = await import("write-excel-file/browser");
-    downloadBlob(
-      await writeExcel([officeWorkbookHeaders]).toBlob(),
-      "head-office-attendance-template.xlsx",
-    );
+    await downloadReportWorkbook("head-office-attendance-template.xlsx", {
+      headers: officeWorkbookHeaders,
+      rows: [],
+      sheet: "Office Attendance",
+    });
   }
   if (roster.isPending || calendar.isPending) return <PanelLoading />;
   if (roster.isError || calendar.isError)

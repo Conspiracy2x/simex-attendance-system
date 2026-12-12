@@ -1,3 +1,15 @@
+import {
+  PROFILE_FIELDS,
+  PAYMENT_FIELDS,
+  cleanProfile,
+  cleanPayment,
+  cleanMobile,
+  profileIssue,
+  paymentIssue,
+  validMobile,
+} from "./employee-fields";
+import type { ProfileDetails, PaymentDetails } from "./employee-fields";
+
 // Validation for employee spreadsheets (Excel or CSV). Pure, so it is tested without a file.
 export const IMPORT_HEADERS = [
   "Employee ID",
@@ -8,6 +20,8 @@ export const IMPORT_HEADERS = [
   "Mobile",
   "Joining Date",
   "Team",
+  ...Object.values(PROFILE_FIELDS),
+  ...Object.values(PAYMENT_FIELDS),
 ] as const;
 export const EMPLOYMENT_TYPES = ["permanent", "contract", "daily", "temporary"] as const;
 export type EmploymentType = (typeof EMPLOYMENT_TYPES)[number];
@@ -21,6 +35,7 @@ export interface ImportRow {
   mobile_number: string;
   joining_date: string | null;
   team_id: string | null;
+  profile_details?: ProfileDetails;
 }
 export type ImportValues = Record<(typeof IMPORT_HEADERS)[number], string>;
 
@@ -35,6 +50,7 @@ export interface ImportEntry extends ImportDraft {
   teamName: string;
   missingTeamKey: string | null;
   employee?: ImportRow;
+  payment?: PaymentDetails;
 }
 
 export interface ImportResult {
@@ -180,6 +196,7 @@ export function validateImport(
   drafts: readonly ImportDraft[],
   existingCodes: ReadonlySet<string>,
   teams: readonly { id: string; name: string }[],
+  allowPayment = false,
 ): ImportResult {
   const entries: ImportEntry[] = [];
   const newEmployees: ImportEntry[] = [];
@@ -226,6 +243,27 @@ export function validateImport(
     const teamName = match?.name ?? (assigned ? newTeamName(key) : "");
     if (teamName.length > 80) problems.push("Team name must be 80 characters or fewer.");
     entry.teamName = teamName;
+    const profile = cleanProfile(
+      Object.fromEntries(
+        Object.entries(PROFILE_FIELDS).map(([key, column]) => [key, values[column] ?? ""]),
+      ),
+    );
+    const payment = cleanPayment(
+      Object.fromEntries(
+        Object.entries(PAYMENT_FIELDS).map(([key, column]) => [key, values[column] ?? ""]),
+      ),
+    );
+    const hasPayment = Object.keys(payment).length > 0;
+    const personalError = profileIssue(profile);
+    const payError = hasPayment
+      ? allowPayment
+        ? paymentIssue(payment)
+        : "Payment details need explicit access. Remove the payment columns or ask an authorized user to import this row."
+      : null;
+    const mobile = cleanMobile(values.Mobile);
+    if (mobile && !validMobile(mobile)) problems.push("Enter a valid Bangladesh mobile number.");
+    if (personalError) problems.push(personalError);
+    if (payError) problems.push(payError);
 
     if (problems.length || !type || joined === undefined) {
       invalidCount++;
@@ -244,10 +282,12 @@ export function validateImport(
       designation: values.Designation.trim().slice(0, 80),
       department: values.Department.trim().slice(0, 80),
       employment_type: type,
-      mobile_number: values.Mobile.trim().slice(0, 30),
+      mobile_number: mobile || "",
+      ...(Object.keys(profile).length ? { profile_details: profile } : {}),
       joining_date: joined,
       team_id: match?.id ?? null,
     };
+    if (hasPayment) entry.payment = payment;
     newEmployees.push(entry);
   }
   return { entries, newEmployees, existingCount, invalidCount, missingTeams };

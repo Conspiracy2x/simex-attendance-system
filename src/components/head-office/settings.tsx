@@ -6,7 +6,7 @@ import { OfficeTime } from "@/components/head-office/attendance";
 import { useSiteOffice } from "@/components/site-office/context";
 import { Empty, inputClass, PageTitle } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
-import { formatClock, formatDate } from "@/lib/attendance-rules";
+import { formatClock, formatDate, formatDuration } from "@/lib/attendance-rules";
 import { officeSchedule, saveOfficeSchedule } from "@/lib/head-office";
 import { fetchCalendar, soKeys, type Site } from "@/lib/site-office";
 
@@ -41,7 +41,8 @@ export function OfficeSettings({ site }: { site: Site }) {
         <div className="rounded-lg border bg-card p-3 text-sm">
           <p className="font-semibold">Current office hours</p>
           <p>
-            {formatClock(schedule.start)}–{formatClock(schedule.end)} · {schedule.breakMinutes} min
+            {formatClock(schedule.start)}–{formatClock(schedule.end)} ·{" "}
+            {formatDuration(schedule.breakMinutes)}
             break
           </p>
           <p>Working days: {schedule.days.map((day) => WEEKDAYS[day]).join(", ")}</p>

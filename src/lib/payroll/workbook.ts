@@ -1,3 +1,4 @@
+import { reportSheet } from "../report-workbook";
 import { unzipSync } from "fflate";
 
 import {
@@ -38,11 +39,7 @@ export async function downloadPayrollTemplate(mode: "structures" | "historical")
         ]),
   ];
   await writeExcel([
-    {
-      sheet: historical ? "Salary History" : "Salary Structures",
-      columns: headers.map((header) => ({ width: Math.max(header.length + 2, 11) })),
-      data: [headers.map((value) => ({ value, fontWeight: "bold" as const }))],
-    },
+    reportSheet({ sheet: historical ? "Salary History" : "Salary Structures", headers, rows: [] }),
     {
       sheet: "Instructions",
       columns: [{ width: 116 }],

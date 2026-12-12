@@ -40,7 +40,7 @@ liabilities = [
     for n, state, amount in [(850, "draft", "2450000"), (851, "historical", "2800000")]
 ]
 
-def setup(context, role="developer"):
+def setup(context, role="developer", detailed_profile=False):
     context.add_init_script("localStorage.setItem('sb-127-auth-token', " + json.dumps(json.dumps(session)) + ");"
         "navigator.geolocation.getCurrentPosition=(_good,bad)=>bad({code:1,message:'Location access denied'});"
         "navigator.geolocation.watchPosition=(_good,bad)=>{bad({code:1,message:'Location access denied'});return 1};")
@@ -66,6 +66,27 @@ def setup(context, role="developer"):
             data = [site,office]
         elif path == "employees":
             data = workers
+            if detailed_profile:
+                selected = office if office_id in query.get("site_id", [""])[0] else site
+                data = [{**workers[0], "full_name": "Synthetic Employee With a Long Full Name for Responsive Layout",
+                         "site_id": selected["id"], "mobile_number": "01700000000",
+                         "profile_details": {"email": "employee@example.test", "notes": "Synthetic profile data"}}]
+                if req.method == "PATCH":
+                    data = {"id": workers[0]["id"]}
+        elif path == "reviewed_attendance_days" and detailed_profile:
+            is_office = payload["p_site"] == office_id
+            data = [{"date": today, "employeeId": workers[0]["id"], "regularMinutes": 80,
+                     "additionalMinutes": 50, "overtimeMinutes": 60, "status": "present",
+                     "source": "head_office_excel" if is_office else "excel",
+                     "office": {"checkIn": 540, "checkout": 1020, "lateMinutes": 0, "earlyMinutes": 0, "breakMinutes": 50} if is_office else None}]
+        elif path == "employee_payment_request" and detailed_profile:
+            action = payload.get("p_action")
+            data = {
+                "access": {"allowed": role == "developer", "administer": role == "developer", "export": role == "developer"},
+                "masked": {"method": "bank", "bank_name": "Synthetic Bank With an Extremely Long Name for Testing Layout", "bank_number": "•••• 0050"},
+                "reveal": {"method": "bank", "bank_name": "Synthetic Bank With an Extremely Long Name for Testing Layout", "bank_number": "0000000050"},
+                "grants": [], "save": {},
+            }.get(action, {})
         elif path == "teams":
             data = [{"id": team_id, "name":"Operations team", "kind":"team", "status":"active", "site_id":site_id}]
         elif path == "site_policy_versions":
@@ -166,9 +187,81 @@ def assert_workspace_metrics(page, route_name, width):
         assert metrics["controlFont"] >= 16, (route_name, width, metrics)
 
 
+def check_employee_profiles(browser):
+    from datetime import timedelta
+    from io import BytesIO
+    import re
+    from openpyxl import load_workbook
+
+    def assert_dialog_fits(dialog, width):
+        assert dialog.evaluate("""element => {
+            const rect = element.getBoundingClientRect();
+            return rect.left >= 0 && rect.right <= window.innerWidth + 1 &&
+                element.scrollWidth <= element.clientWidth + 1 &&
+                [...element.querySelectorAll('[role=tab]')].every(tab => tab.offsetHeight >= 44);
+        }"""), width
+
+    for width in (360, 390, 768, 1024, 1440, 1920):
+        role = "manager" if width == 390 else "developer"
+        context = browser.new_context(viewport={"width": width, "height": 900}, accept_downloads=True)
+        setup(context, role, detailed_profile=True)
+        page = context.new_page()
+        for department, path in (("Site Office", "/site-office/employees"), ("Head Office", "/head-office?view=employees")):
+            print(f"Checking {department} profile at {width}px", flush=True)
+            page.goto(local + path, wait_until="domcontentloaded")
+            page.get_by_role("button", name=re.compile("^Synthetic Employee With a Long Full Name")).click(timeout=20000)
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_role("tab", name="Info")).to_have_attribute("aria-selected", "true")
+            expect(dialog.get_by_role("tab")).to_have_count(3 if role == "developer" else 2)
+            expect(dialog.get_by_text("employee@example.test", exact=True)).to_be_visible()
+            if role == "developer":
+                expect(dialog.get_by_text("•••• 0050", exact=True)).to_be_visible()
+                expect(dialog.get_by_text("0000000050", exact=True)).to_have_count(0)
+                dialog.get_by_role("button", name="Reveal payment details").click()
+                expect(dialog.get_by_text("0000000050", exact=True)).to_be_visible()
+                dialog.get_by_role("button", name="Hide details").click()
+                expect(dialog.get_by_text("0000000050", exact=True)).to_have_count(0)
+            else:
+                expect(dialog.get_by_text("Payment details require separate access.")).to_be_visible()
+                expect(dialog.get_by_role("button", name="Reveal payment details")).to_have_count(0)
+            assert_dialog_fits(dialog, width)
+            dialog.get_by_role("tab", name="Attendance").click()
+            expect(dialog.get_by_role("heading", name="Daily attendance history")).to_be_visible()
+            expect(dialog.get_by_text("1 hour 20 minutes", exact=True).first).to_be_visible()
+            expect(dialog.get_by_text("50 minutes", exact=True).first).to_be_visible()
+            expect(dialog.get_by_text("Not recorded", exact=True).filter(visible=True).first).to_be_visible()
+            assert_dialog_fits(dialog, width)
+            if width in (360, 1440):
+                with page.expect_download() as download:
+                    dialog.get_by_role("button", name="Download attendance report").click()
+                sheet = load_workbook(BytesIO(download.value.path().read_bytes())).active
+                assert sheet["A1"].font.bold and sheet["A3"].font.bold and not sheet["A3"].fill.patternType
+                assert sheet.freeze_panes == "A4" and sheet.print_title_rows == "$3:$3", (sheet.freeze_panes, sheet.print_title_rows)
+                worked_row = next(row for row in range(4, sheet.max_row) if sheet.cell(row, 2).value == "Present")
+                assert sheet.cell(worked_row, 6).data_type == "d" and sheet.cell(worked_row, 6).value == timedelta(minutes=80), sheet.cell(worked_row, 6).value
+                assert sheet.cell(worked_row, 7).value == timedelta(minutes=50)
+                assert sheet.cell(sheet.max_row, 6).font.bold
+            if snapshot and width in (360,1440):
+                dialog.screenshot(path=Path(snapshot) / f"{department.replace(' ', '-')}-attendance-{width}.png")
+            if role == "developer":
+                dialog.get_by_role("tab", name="Salary").click()
+                expect(dialog.get_by_role("heading", name="Current salary structure")).to_be_visible()
+            dialog.get_by_role("tab", name="Info").click()
+            dialog.get_by_role("button", name="Edit employee").click()
+            expect(dialog.get_by_label("Email")).to_have_value("employee@example.test")
+            assert dialog.evaluate("element => element.scrollWidth <= element.clientWidth + 1")
+            page.keyboard.press("Escape")
+        print(f"{width}px employee profile, attendance, payment permissions and form checks passed in both offices", flush=True)
+        context.close()
+
+
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
                                     args=["--no-sandbox","--disable-dev-shm-usage"])
+    if os.environ.get("SIMEX_EMPLOYEE_PROFILE_ONLY") == "1":
+        check_employee_profiles(browser)
+        browser.close()
+        raise SystemExit(0)
     for width in widths:
         context = browser.new_context(viewport={"width":width,"height":980 if width>850 else 390 if width==850 else 844})
         setup(context)

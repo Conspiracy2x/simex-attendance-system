@@ -108,3 +108,9 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 - Head Office is a non-geographic work location in the shared directory. Reuse employee identities, transfers, effective-dated policies, reviewed attendance, payroll and audit records. Department access alone does not grant payroll access.
 - Record Head Office attendance only through its department-scoped RPC. The RPC records the actor, entry source, timestamps and before/after values. It never creates GPS or photo evidence. Site Office keeps its existing verification.
 - Require an authorized effective-dated office schedule before saving attendance. Office reporting uses the same stored minute breakdown as payroll. A checked-in day awaiting checkout must be reviewed before payroll finalization. Protect finalized payroll and preserve the identity and day attribution when transferring employees.
+
+## Employee profiles and workbook reporting
+
+- Both departments share the Info, Attendance and Salary profile. Show Salary only for authorized payroll viewers. Keep employee attendance scoped to the displayed work location and distinguish a missing record from a recorded absence.
+- Employee payment details live in the private payroll schema. Ordinary roster access and the Developer role do not grant payment-detail access. Developers manage an explicit per-location grant, and the payment export also requires payroll export permission and an explicit user selection. Keep full payment values out of roster queries, attendance exports and audit metadata.
+- Keep attendance duration calculations in minutes. Use the shared duration formatter for people and Excel elapsed-time number formats for workbook values. Report workbooks use black text, bold headings, numeric totals where appropriate and frozen headings. Import templates keep headings on row 1 and keep identifiers as text.

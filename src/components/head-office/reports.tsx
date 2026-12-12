@@ -1,3 +1,4 @@
+import { downloadReportWorkbook } from "@/lib/report-workbook";
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -7,7 +8,7 @@ import { Empty, inputClass, PageTitle, Stat } from "@/components/site-office/ui"
 import { Button } from "@/components/ui/button";
 import { formatClock, formatDate, formatDuration } from "@/lib/attendance-rules";
 import { getOfficeReport, officeStatus } from "@/lib/head-office";
-import { downloadBlob, type Site } from "@/lib/site-office";
+import { type Site } from "@/lib/site-office";
 
 export function OfficeReports({
   site,
@@ -48,8 +49,7 @@ export function OfficeReports({
     { worked: 0, overtime: 0 },
   );
   async function exportWorkbook() {
-    const { default: writeExcel } = await import("write-excel-file/browser");
-    const data = [
+    const [headers, ...data] = [
       [
         "Employee ID",
         "Employee",
@@ -85,7 +85,27 @@ export function OfficeReports({
         row.remarks,
       ]),
     ];
-    downloadBlob(await writeExcel(data).toBlob(), `head-office-attendance-${from}-${to}.xlsx`);
+    if (!headers) return;
+    await downloadReportWorkbook(`head-office-attendance-${from}-${to}.xlsx`, {
+      title: overtimeOnly ? "Overtime report" : "Attendance report",
+      context: `${site.name} · ${from} to ${to}`,
+      headers: headers.map(String),
+      rows: data,
+      sheet: "Head Office",
+      totals: [
+        "Total",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        totals.overtime,
+        totals.worked,
+      ],
+    });
   }
 
   return (

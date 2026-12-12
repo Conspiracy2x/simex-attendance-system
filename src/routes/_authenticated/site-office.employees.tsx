@@ -1,13 +1,27 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Download, FileUp, MoreHorizontal, Plus, Printer, QrCode, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Download, FileUp, MoreHorizontal, Plus, QrCode, Search } from "lucide-react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { EmployeeActionDialog } from "@/components/site-office/employee-action-dialog";
 import { EmployeeImportDialog } from "@/components/site-office/employee-import-dialog";
-import { PayrollProfile } from "@/components/site-office/payroll-profile";
+import { EmployeeProfile } from "@/components/site-office/employee-profile";
+import { PaymentAccessSettings, PaymentFields } from "@/components/site-office/employee-payment";
+import {
+  PROFILE_FIELDS,
+  cleanProfile,
+  profileIssue,
+  cleanMobile,
+  validMobile,
+  cleanPayment,
+  paymentIssue,
+  type ProfileDetails,
+  type PaymentDetails,
+} from "@/lib/employee-fields";
+import { importEmployeesWithPayment, useEmployeePaymentAccess } from "@/lib/employee-information";
+import { downloadReportWorkbook } from "@/lib/report-workbook";
 import { useSiteOffice } from "@/components/site-office/context";
 import { Empty, Field, PageTitle, Pill, WithSite, inputClass } from "@/components/site-office/ui";
 import { Button } from "@/components/ui/button";
@@ -29,31 +43,17 @@ import {
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  STATUS_TEXT,
-  datesBetween,
-  dhakaNow,
-  formatClock,
-  formatDate,
-  formatDuration,
-} from "@/lib/attendance-rules";
-import {
   EMPLOYEE_STATUS_LABELS,
   type EmployeeAction,
   type EmployeeStatus,
 } from "@/lib/employee-lifecycle";
 import { EMPLOYMENT_TYPES } from "@/lib/employee-import";
-import { usePayrollAccess } from "@/lib/payroll/api";
-import { printQrCards, qrPng } from "@/lib/qr-print";
+import { printQrCards } from "@/lib/qr-print";
 import {
-  fetchCalendar,
-  fetchDays,
   fetchEmployees,
   fetchTeams,
   friendlyError,
-  indexDays,
   soKeys,
-  summarize,
-  unwrap,
   type Employee,
   type Site,
   type Team,
@@ -173,7 +173,43 @@ export function EmployeesView({ site }: { site: Site }) {
         >
           <Plus className="size-4" aria-hidden="true" /> Add employee
         </Button>
+        <Button
+          variant="outline"
+          disabled={!rows.length}
+          onClick={() =>
+            void downloadReportWorkbook("simex-employees.xlsx", {
+              title: "Employee directory",
+              context: site.name,
+              headers: [
+                "Employee ID",
+                "Name",
+                "Designation",
+                "Department",
+                "Team",
+                "Employment type",
+                "Joining date",
+                "Status",
+                "Mobile",
+              ],
+              rows: rows.map((e) => [
+                e.employee_code,
+                e.full_name,
+                e.designation,
+                e.department,
+                teamName.get(e.team_id ?? "") ?? "",
+                TYPE_TEXT[e.employment_type] ?? e.employment_type,
+                e.joining_date,
+                EMPLOYEE_STATUS_LABELS[e.status as EmployeeStatus] ?? e.status,
+                e.mobile_number,
+              ]),
+              types: [undefined, undefined, undefined, undefined, undefined, undefined, "date"],
+            }).catch(() => toast.error("The employee workbook could not be exported."))
+          }
+        >
+          <Download /> Download employees
+        </Button>
       </PageTitle>
+      <PaymentAccessSettings site={site} />
       {employees.data.length === 0 ? (
         <Empty title="No employees at this site yet">
           <p>Add workers one at a time, or import your existing list from Excel or CSV.</p>
@@ -437,10 +473,18 @@ export function EmployeesView({ site }: { site: Site }) {
         />
       )}
       {profile ? (
-        <ProfileDialog
+        <EmployeeProfile
           employee={profile}
           site={site}
-          teamName={profile.team_id ? (teamName.get(profile.team_id) ?? null) : null}
+          team={teamName.get(profile.team_id ?? "") ?? "No team"}
+          {...(profile.status !== "archived"
+            ? {
+                onEdit: () => {
+                  setProfile(null);
+                  setEditing({ employee: profile, mode: "edit" });
+                },
+              }
+            : {})}
           onClose={() => setProfile(null)}
         />
       ) : null}
@@ -486,13 +530,35 @@ function EmployeeDialog({
     queryFn: () => fetchTeams(form.site_id),
   });
   const [busy, setBusy] = useState(false);
+  const [details, setDetails] = useState<ProfileDetails>(
+    (employee?.profile_details ?? {}) as ProfileDetails,
+  );
+  const [payment, setPayment] = useState<PaymentDetails>({});
+  const paymentAccess = useEmployeePaymentAccess(form.site_id);
+  const canEnterPayment = !employee && paymentAccess.data?.allowed === true;
   const set = (key: keyof typeof form, value: string) =>
     setForm((f) => ({ ...f, [key]: value, ...(key === "site_id" ? { team_id: "" } : {}) }));
   const save = async () => {
     if (!form.employee_code.trim() || !form.full_name.trim())
       return void toast.error("Enter the employee ID and name.");
+    const cleanedProfile = cleanProfile(details);
+    const cleanedPayment = cleanPayment(payment);
+    const hasPayment = !employee && Object.keys(cleanedPayment).length > 0;
+    const issue =
+      !transfer &&
+      (profileIssue(cleanedProfile) ||
+        (hasPayment &&
+          (!canEnterPayment
+            ? "Payment details need explicit access at this location."
+            : paymentIssue(cleanedPayment))));
+    if (issue) return void toast.error(issue);
+    const changedMobile = form.mobile_number.trim() !== (employee?.mobile_number ?? "");
+    if (!transfer && changedMobile && form.mobile_number.trim() && !validMobile(form.mobile_number))
+      return void toast.error("Enter a valid Bangladesh mobile number.");
     const values = {
       ...form,
+      mobile_number: changedMobile ? cleanMobile(form.mobile_number) : form.mobile_number,
+      profile_details: cleanedProfile,
       employee_code: form.employee_code.trim(),
       full_name: form.full_name.trim(),
       joining_date: form.joining_date || null,
@@ -501,15 +567,19 @@ function EmployeeDialog({
     if (transfer && form.site_id === employee?.site_id)
       return void toast.error("Choose a different site for the transfer.");
     setBusy(true);
-    const result = employee
-      ? await supabase
-          .from("employees")
-          .update(transfer ? { site_id: values.site_id, team_id: values.team_id } : values)
-          .eq("id", employee.id)
-          .eq("site_id", employee.site_id)
-          .select("id")
-          .maybeSingle()
-      : await supabase.from("employees").insert(values).select("id").single();
+    const result = hasPayment
+      ? await importEmployeesWithPayment(values.site_id, [{ ...values, payment: cleanedPayment }])
+          .then((saved) => ({ data: saved[0], error: null }))
+          .catch((error: unknown) => ({ data: null, error }))
+      : employee
+        ? await supabase
+            .from("employees")
+            .update(transfer ? { site_id: values.site_id, team_id: values.team_id } : values)
+            .eq("id", employee.id)
+            .eq("site_id", employee.site_id)
+            .select("id")
+            .maybeSingle()
+        : await supabase.from("employees").insert(values).select("id").single();
     const { error } = result;
     setBusy(false);
     if (error)
@@ -624,6 +694,33 @@ function EmployeeDialog({
             </select>
           </Field>
         </div>
+        {!transfer && (
+          <section className="grid gap-3 rounded-lg border p-3">
+            <h3 className="font-semibold">Additional employee information</h3>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {(Object.keys(PROFILE_FIELDS) as (keyof ProfileDetails)[]).map((key) => (
+                <Field key={key} label={PROFILE_FIELDS[key]} htmlFor={`emp-details-${key}`}>
+                  <Input
+                    id={`emp-details-${key}`}
+                    className="h-11"
+                    maxLength={500}
+                    value={details[key] ?? ""}
+                    inputMode={
+                      key === "emergency_mobile" ? "tel" : key === "email" ? "email" : "text"
+                    }
+                    onChange={(event) => setDetails({ ...details, [key]: event.target.value })}
+                  />
+                </Field>
+              ))}
+            </div>
+          </section>
+        )}
+        {canEnterPayment && (
+          <section className="grid gap-3 rounded-lg border p-3">
+            <h3 className="font-semibold">Payment information</h3>
+            <PaymentFields value={payment} change={setPayment} />
+          </section>
+        )}
         <DialogFooter>
           <Button
             type="button"
@@ -638,234 +735,6 @@ function EmployeeDialog({
             {busy ? "Saving…" : transfer ? "Transfer employee" : "Save employee"}
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function ProfileDialog({
-  employee,
-  site,
-  teamName,
-  onClose,
-}: {
-  employee: Employee;
-  site: Site;
-  teamName: string | null;
-  onClose: () => void;
-}) {
-  const { now, transferSites: sites } = useSiteOffice();
-  const payroll = usePayrollAccess();
-  const [salaryTab, setSalaryTab] = useState(false);
-  const canViewSalary = !payroll.isError && payroll.data?.capabilities.includes("view");
-  const from = new Date(Date.parse(`${now.date}T00:00:00Z`) - 29 * 86400000)
-    .toISOString()
-    .slice(0, 10);
-  const [qr, setQr] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    void qrPng(employee.qr_token)
-      .then((url) => (live ? setQr(url) : undefined))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [employee.qr_token]);
-  const history = useQuery({
-    queryKey: ["site-office", "employee-history", employee.id, from, now.date],
-    queryFn: async () => {
-      const [days, cal, transfers] = await Promise.all([
-        fetchDays(from, now.date, site.id, employee.id),
-        fetchCalendar(site.id, from, now.date),
-        supabase
-          .from("employee_transfers")
-          .select("*")
-          .eq("employee_id", employee.id)
-          .order("moved_at", { ascending: false })
-          .limit(20),
-      ]);
-      return { days: indexDays(days), cal, transfers: unwrap(transfers) };
-    },
-  });
-  const siteName = (id: string | null) => sites.find((s) => s.id === id)?.name ?? "another site";
-  return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{employee.full_name}</DialogTitle>
-          <DialogDescription>
-            {employee.employee_code} · {site.name} · {teamName ?? "No team"}
-          </DialogDescription>
-        </DialogHeader>
-        {canViewSalary && (
-          <div className="flex gap-2" role="group" aria-label="Employee profile sections">
-            <Button
-              variant={salaryTab ? "outline" : "default"}
-              type="button"
-              aria-pressed={!salaryTab}
-              onClick={() => setSalaryTab(false)}
-            >
-              Attendance
-            </Button>
-            <Button
-              variant={salaryTab ? "default" : "outline"}
-              type="button"
-              aria-pressed={salaryTab}
-              onClick={() => setSalaryTab(true)}
-            >
-              Salary
-            </Button>
-          </div>
-        )}
-        {canViewSalary && salaryTab ? (
-          <PayrollProfile employee={employee.id} site={site.id} />
-        ) : (
-          <>
-            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-                {(
-                  [
-                    ["Designation", employee.designation],
-                    ["Department", employee.department],
-                    [
-                      "Employment type",
-                      TYPE_TEXT[employee.employment_type] ?? employee.employment_type,
-                    ],
-                    ["Mobile", employee.mobile_number],
-                    ["Joined", employee.joining_date ?? ""],
-                    [
-                      "Status",
-                      EMPLOYEE_STATUS_LABELS[employee.status as EmployeeStatus] ?? employee.status,
-                    ],
-                  ] as const
-                ).map(([k, v]) => (
-                  <div key={k} className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">{k}</dt>
-                    <dd className="truncate font-medium text-foreground">{v || "—"}</dd>
-                  </div>
-                ))}
-              </dl>
-              <div className="justify-self-center text-center">
-                {qr ? (
-                  <img
-                    src={qr}
-                    alt={`QR code for ${employee.full_name}`}
-                    className="size-36 rounded-md border"
-                  />
-                ) : (
-                  <div className="size-36 rounded-md border bg-muted" />
-                )}
-                {qr ? (
-                  <div className="mt-2 flex flex-wrap justify-center gap-2">
-                    <Button asChild variant="outline" className="h-10">
-                      <a href={qr} download={`${employee.employee_code}-qr.png`}>
-                        <Download className="size-4" aria-hidden="true" /> Download
-                      </a>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="h-10"
-                      onClick={() =>
-                        void printQrCards(
-                          [
-                            {
-                              name: employee.full_name,
-                              code: employee.employee_code,
-                              token: employee.qr_token,
-                            },
-                          ],
-                          `${employee.full_name} — QR code`,
-                        ).catch(() =>
-                          toast.error("The QR code could not be prepared for printing."),
-                        )
-                      }
-                    >
-                      <Printer className="size-4" aria-hidden="true" /> Print
-                    </Button>
-                  </div>
-                ) : null}
-                <p className="mt-1 max-w-44 text-xs leading-5 text-muted-foreground">
-                  {employee.status === "active"
-                    ? "This code never changes and holds no personal details."
-                    : "This worker is inactive, so the code cannot record attendance."}
-                </p>
-              </div>
-            </div>
-            <h3 className="mt-2 text-sm font-semibold">Last 30 days</h3>
-            {history.isPending ? (
-              <PanelLoading />
-            ) : history.isError ? (
-              <PanelError onRetry={() => void history.refetch()} />
-            ) : (
-              <>
-                <div className="overflow-x-auto rounded-md border">
-                  <table className="w-full min-w-[560px] text-sm">
-                    <thead className="bg-muted text-left text-xs text-muted-foreground">
-                      <tr>
-                        {["Date", "In", "Out", "In", "Out", "Status", "Worked", "Overtime"].map(
-                          (h, i) => (
-                            <th key={i} className="px-3 py-2 font-medium">
-                              {h}
-                            </th>
-                          ),
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {datesBetween(from, now.date)
-                        .reverse()
-                        .map((d) => {
-                          const s = summarize(
-                            employee.id,
-                            site.id,
-                            d,
-                            history.data.days,
-                            history.data.cal,
-                            now,
-                          );
-                          return (
-                            <tr key={d} className="border-t">
-                              <td className="whitespace-nowrap px-3 py-2">{d}</td>
-                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.mi)}</td>
-                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.mo)}</td>
-                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.ai)}</td>
-                              <td className="px-3 py-2 tabular-nums">{formatClock(s.events.fo)}</td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                {STATUS_TEXT[s.status]}
-                                {s.corrected ? " (corrected)" : ""}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                                {s.worked ? formatDuration(s.worked) : "—"}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 tabular-nums">
-                                {s.overtime ? formatDuration(s.overtime) : "—"}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                    </tbody>
-                  </table>
-                </div>
-                <h3 className="mt-2 text-sm font-semibold">Transfers</h3>
-                {history.data.transfers.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No transfers recorded.</p>
-                ) : (
-                  <ul className="grid gap-1 text-sm text-muted-foreground">
-                    {history.data.transfers.map((t) => (
-                      <li key={t.id}>
-                        {formatDate(dhakaNow(new Date(t.moved_at)).date)} —{" "}
-                        {t.from_site_id !== t.to_site_id
-                          ? `moved from ${siteName(t.from_site_id)} to ${siteName(t.to_site_id)}`
-                          : "changed team"}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            )}
-          </>
-        )}
       </DialogContent>
     </Dialog>
   );

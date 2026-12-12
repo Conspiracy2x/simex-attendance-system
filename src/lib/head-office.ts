@@ -65,7 +65,7 @@ export function officeSchedule(versions: readonly PolicyVersion[], date: string)
   return (effective?.policy as { office?: OfficeSchedule } | undefined)?.office ?? null;
 }
 
-export function officeStatus(attendance: OfficeAttendance) {
+export function officeStatus(attendance: Pick<OfficeAttendance, "status" | "office">) {
   if (attendance.status !== "present") return OFFICE_STATUS[attendance.status];
   if (attendance.office.lateMinutes)
     return attendance.office.checkout === null ? "Late · checked in" : "Late";

@@ -655,7 +655,8 @@ export function ManualAttendance({ site }: { site: Site }) {
                     {employee?.name} · {STATUS_TEXT[s.status]} · {formatDuration(s.worked)} worked ·{" "}
                     {formatDuration(s.regular)} regular · {formatDuration(row.additionalMinutes)}{" "}
                     additional · {formatDuration(s.overtime)} overtime ·{" "}
-                    {s.lateMorning + s.lateAfternoon} min late · {s.earlyDeparture} min early
+                    {formatDuration(s.lateMorning + s.lateAfternoon)} late ·{" "}
+                    {formatDuration(s.earlyDeparture)} early
                     {row.punches?.oi != null && row.punches.oo != null && (
                       <p>
                         Overtime recorded {formatClock(row.punches.oi)} to{" "}

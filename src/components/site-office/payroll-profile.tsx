@@ -125,6 +125,7 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
                 ["Hourly rate", payrollMoney(rates.hourly)],
                 ["Daily rate", payrollMoney(rates.daily)],
                 ["Standard hours per day", hoursAndMinutes(current.standard_daily_minutes)],
+                ["Salary days", current.salary_days == null ? "—" : String(current.salary_days)],
               ]}
             />
           </>
@@ -161,6 +162,11 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
                 ),
               ),
             ],
+            [
+              "Regular and additional earnings",
+              payrollMoney(estimate.data?.regular ?? calculation?.regular),
+            ],
+            ["Overtime earnings", payrollMoney(estimate.data?.overtime ?? calculation?.overtime)],
             ["Allowances", payrollMoney(estimate.data?.allowances ?? calculation?.allowances)],
             ["Deductions", payrollMoney(estimate.data?.deductions ?? calculation?.deductions)],
             ["Advance balance", payrollMoney(savedAdvanceBalance)],
