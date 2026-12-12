@@ -29,7 +29,11 @@ function AuthenticatedLayout() {
     <SubmitQueueProvider key={access.userId} userId={access.userId ?? ""}>
       <div className="min-h-dvh bg-background">
         <AppHeader access={access} />
-        <main className="mx-auto w-full max-w-7xl px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-6 sm:px-6">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-[100rem] min-w-0 px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:px-8 lg:pt-6"
+        >
           <Outlet />
         </main>
       </div>

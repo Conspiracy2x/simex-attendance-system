@@ -28,9 +28,18 @@ import { useSiteOffice } from "@/components/site-office/context";
 import { useEmployees, useStaff, useTeams } from "@/components/site-office/queries";
 import { QrAttendance } from "@/components/site-office/qr-attendance";
 import { useSubmitQueue, type SubmitJob } from "@/components/site-office/submit-queue";
-import { Empty, Field, PageTitle, Pill, inputClass } from "@/components/site-office/ui";
+import {
+  AttendanceTotals,
+  Empty,
+  Field,
+  Notice,
+  PageTitle,
+  Pill,
+  inputClass,
+} from "@/components/site-office/ui";
 import { ManualAttendance } from "@/components/site-office/manual-attendance";
 import { WithSite } from "@/components/site-office/ui";
+import { useDayBoard } from "@/components/site-office/use-day-board";
 import { useLocationGate, type LocationGate } from "@/components/site-office/use-gps";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -118,8 +127,8 @@ function ManualAttendanceLink() {
   const { isAdmin } = useSiteOffice();
   return isAdmin ? (
     <Button asChild variant="outline">
-      <Link to="/site-office/attendance" search={{ manual: true }}>
-        Manual attendance
+      <Link to="/site-office/attendance" search={{ manual: true }} aria-label="Manual attendance">
+        Manual entry
       </Link>
     </Button>
   ) : null;
@@ -137,6 +146,21 @@ const MODE_ICON = { team: Users, custom: ListChecks, individual: UserRound, qr: 
 function AttendanceView({ site }: { site: Site }) {
   const { now, online, isAdmin, access } = useSiteOffice();
   const queue = useSubmitQueue();
+  const daily = useDayBoard(site, now.date);
+  const totals = useMemo(() => {
+    if (!daily.board) return null;
+    const roster = daily.board.rows.filter((row) => row.e.status === "active");
+    return {
+      employees: roster.length,
+      present: roster.filter(
+        ({ s, f }) => f.present || s.status === "present" || s.status === "half_day",
+      ).length,
+      absent: roster.filter(({ s }) => s.status === "absent").length,
+      late: roster.filter(({ f }) => f.late > 0).length,
+      leave: roster.filter(({ s }) => s.status === "leave").length,
+      unrecorded: roster.filter(({ s }) => s.status === "pending").length,
+    };
+  }, [daily.board]);
   const policy = useMemo(() => resolvePolicy(site.policy), [site.policy]);
   const employees = useEmployees(site.id);
   const teams = useTeams(site.id);
@@ -348,15 +372,35 @@ function AttendanceView({ site }: { site: Site }) {
       </div>
     );
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="page-flow mx-auto max-w-6xl">
       <PageTitle
         title="Take attendance"
         description={`${site.name} · ${formatDate(now.date)} · ${formatClock(now.minutes)} Bangladesh time`}
-      />
-      <div className="mb-4 flex flex-wrap gap-2">
+      >
         <ManualAttendanceLink />
-        <HistoricalAttendanceLink />
-      </div>
+        <HistoricalAttendanceLink label="Import Excel" />
+        <Button asChild variant="outline">
+          <Link to="/site-office/reports">Download Excel</Link>
+        </Button>
+      </PageTitle>
+      {step === 1 && (
+        <div className="min-w-0">
+          {daily.isError ? (
+            <Notice tone="warn">
+              Today’s totals couldn’t be loaded.{" "}
+              <button type="button" className="underline" onClick={daily.retry}>
+                Try again
+              </button>
+            </Notice>
+          ) : totals ? (
+            <AttendanceTotals {...totals} />
+          ) : (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading today’s attendance totals…
+            </p>
+          )}
+        </div>
+      )}
       {siteJobs.length > 0 ? (
         <SendingList
           jobs={siteJobs}
@@ -365,33 +409,38 @@ function AttendanceView({ site }: { site: Site }) {
           onDismiss={queue.dismiss}
         />
       ) : null}
-      <ol aria-label="Attendance progress" className="mb-5 grid grid-cols-4 border-b pb-4">
-        {["Choose", "Workers", "Photo", "Confirm"].map((label, i) => (
-          <li
-            key={label}
-            aria-current={step === i + 1 ? "step" : undefined}
-            className="flex flex-col items-center gap-2 text-xs font-medium"
-          >
-            <span
-              className={cn(
-                "grid size-8 place-items-center rounded-full border",
-                step > i + 1
-                  ? "border-success bg-success/10 text-success"
-                  : step === i + 1
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "bg-background text-muted-foreground",
-              )}
+      {step > 1 && (
+        <ol
+          aria-label="Attendance progress"
+          className="grid grid-cols-4 gap-2 rounded-xl border bg-card px-2 py-3"
+        >
+          {["Choose", "Workers", "Photo", "Confirm"].map((label, i) => (
+            <li
+              key={label}
+              aria-current={step === i + 1 ? "step" : undefined}
+              className="flex flex-col items-center gap-2 text-xs font-medium"
             >
-              {step > i + 1 ? <Check className="size-4" aria-hidden="true" /> : i + 1}
-            </span>
-            <span className={step === i + 1 ? "text-foreground" : "text-muted-foreground"}>
-              {label}
-            </span>
-          </li>
-        ))}
-      </ol>
+              <span
+                className={cn(
+                  "grid size-8 place-items-center rounded-full border",
+                  step > i + 1
+                    ? "border-success bg-success/10 text-success"
+                    : step === i + 1
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "bg-background text-muted-foreground",
+                )}
+              >
+                {step > i + 1 ? <Check className="size-4" aria-hidden="true" /> : i + 1}
+              </span>
+              <span className={step === i + 1 ? "text-foreground" : "text-muted-foreground"}>
+                {label}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
       {step > 1 ? (
-        <div className="mb-4 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
           <Button type="button" variant="ghost" onClick={back} className="h-11 px-2">
             <ChevronLeft aria-hidden="true" /> Back
           </Button>
@@ -401,83 +450,85 @@ function AttendanceView({ site }: { site: Site }) {
         </div>
       ) : null}
       {step > 1 && event !== session.event && override === null ? (
-        <p className="mb-3 rounded-md border bg-muted px-3 py-2 text-sm text-muted-foreground">
+        <p className="rounded-md border bg-muted px-3 py-2 text-sm text-muted-foreground">
           The session has moved on to {EVENT_LABELS[session.event]}. This capture stays as{" "}
           {EVENT_LABELS[event]}, as it was when you started.
         </p>
       ) : null}
 
       {step > 1 && !gate.ok ? (
-        <div className="mb-4">
+        <div className="min-w-0">
           <LocationCard gate={gate} />
         </div>
       ) : null}
 
       {step === 1 ? (
-        <div className="grid gap-5">
-          <section aria-live="polite" className="border-l-4 border-primary bg-brand-soft px-4 py-3">
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
-              <div className="min-w-0">
-                <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                  <Clock className="size-4" aria-hidden="true" />{" "}
-                  {override ? "Exceptional recording" : "Current session"}
-                </p>
-                <p className="mt-1 break-words text-lg font-semibold text-foreground">
-                  {EVENT_LABELS[event]}
+        <div className="page-flow">
+          <div className="grid min-w-0 gap-3 md:grid-cols-2">
+            <section aria-live="polite" className="min-w-0 rounded-xl border bg-card px-4 py-4">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+                <div className="min-w-0">
+                  <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                    <Clock className="size-4" aria-hidden="true" />{" "}
+                    {override ? "Exceptional recording" : "Current session"}
+                  </p>
+                  <p className="mt-1 break-words text-lg font-semibold text-foreground">
+                    {EVENT_LABELS[event]}
+                  </p>
+                </div>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Next: {session.next.label}
+                  <br />
+                  {formatClock(session.next.at)}
+                  {session.next.tomorrow ? " tomorrow" : ""}
                 </p>
               </div>
-              <p className="text-xs leading-5 text-muted-foreground">
-                Next: {session.next.label}
-                <br />
-                {formatClock(session.next.at)}
-                {session.next.tomorrow ? " tomorrow" : ""}
-              </p>
-            </div>
-            {notOpen ? (
-              <p className="mt-2 flex items-center gap-2 text-sm font-medium text-warning">
-                <TriangleAlert className="size-4 shrink-0" aria-hidden="true" /> Opens at{" "}
-                {formatClock(opening)}
-              </p>
-            ) : null}
-            {exceptional || override ? (
-              <Field label="Record a different event" htmlFor="exception-event" className="mt-3">
-                <select
-                  id="exception-event"
-                  className={inputClass}
-                  value={override ?? "auto"}
-                  onChange={(e) => {
-                    const v = EVENTS.find((x) => x === e.target.value) ?? null;
-                    setOverride(v === session.event ? null : v);
-                    if (v === null) setExceptional(false);
-                  }}
-                >
-                  <option value="auto">Automatic — {EVENT_LABELS[session.event]}</option>
-                  {EVENTS.filter((x) => x !== session.event).map((x) => (
-                    <option key={x} value={x}>
-                      {EVENT_LABELS[x]}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-xs text-muted-foreground">
-                  The actual recording time is still saved.
+              {notOpen ? (
+                <p className="mt-2 flex items-center gap-2 text-sm font-medium text-warning">
+                  <TriangleAlert className="size-4 shrink-0" aria-hidden="true" /> Opens at{" "}
+                  {formatClock(opening)}
                 </p>
-              </Field>
-            ) : (
-              <Button
-                type="button"
-                variant="link"
-                onClick={() => setExceptional(true)}
-                className="mt-1 h-9 px-0 text-xs"
-              >
-                Early departure or missed checkout?
-              </Button>
-            )}
-          </section>
-          <LocationCard gate={gate} />
-          <fieldset>
+              ) : null}
+              {exceptional || override ? (
+                <Field label="Record a different event" htmlFor="exception-event" className="mt-3">
+                  <select
+                    id="exception-event"
+                    className={inputClass}
+                    value={override ?? "auto"}
+                    onChange={(e) => {
+                      const v = EVENTS.find((x) => x === e.target.value) ?? null;
+                      setOverride(v === session.event ? null : v);
+                      if (v === null) setExceptional(false);
+                    }}
+                  >
+                    <option value="auto">Automatic — {EVENT_LABELS[session.event]}</option>
+                    {EVENTS.filter((x) => x !== session.event).map((x) => (
+                      <option key={x} value={x}>
+                        {EVENT_LABELS[x]}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-muted-foreground">
+                    The actual recording time is still saved.
+                  </p>
+                </Field>
+              ) : (
+                <Button
+                  type="button"
+                  variant="link"
+                  onClick={() => setExceptional(true)}
+                  className="mt-1 h-9 px-0 text-xs"
+                >
+                  Early departure or missed checkout?
+                </Button>
+              )}
+            </section>
+            <LocationCard gate={gate} />
+          </div>
+          <fieldset className="min-w-0">
             <legend className="mb-3 text-lg font-semibold">Who are you recording?</legend>
             <div
-              className="grid grid-cols-2 gap-1 rounded-md bg-muted p-1 sm:grid-cols-4"
+              className="grid grid-cols-2 gap-1.5 rounded-lg border bg-card p-1.5 sm:grid-cols-4"
               role="group"
               aria-label="Attendance method"
             >
@@ -493,7 +544,7 @@ function AttendanceView({ site }: { site: Site }) {
                     className={cn(
                       "h-auto min-h-12 gap-2 whitespace-normal px-2 py-2",
                       mode === m
-                        ? "bg-card text-primary shadow-sm hover:bg-card"
+                        ? "bg-brand-soft text-primary hover:bg-brand-soft"
                         : "text-muted-foreground",
                     )}
                   >
@@ -925,8 +976,8 @@ function LocationCard({ gate }: { gate: LocationGate }) {
     <div
       role={gate.ok || checking ? undefined : "alert"}
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b pb-3",
-        gate.ok || checking ? "" : "rounded-lg border border-destructive/40 bg-destructive/5 p-3",
+        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-xl border bg-card p-4",
+        gate.ok || checking ? "" : "border-destructive/35 bg-destructive/5",
       )}
     >
       <div className="min-w-0">

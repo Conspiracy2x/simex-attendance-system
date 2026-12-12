@@ -1,4 +1,5 @@
 <!-- LOVABLE:BEGIN -->
+
 > [!IMPORTANT]
 > This project is connected to [Lovable](https://lovable.dev). Avoid rewriting
 > published git history — force pushing, or rebasing/amending/squashing commits
@@ -23,6 +24,7 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
   `LOVABLE_API_KEY`. When Lovable does not provide one, users can bring their
   own key and store it in Secrets.
 - **Secrets.** Use the relevant provider secret store. Keep secret values outside Git.
+
 <!-- LOVABLE:END -->
 
 ## Project rules
@@ -44,7 +46,7 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 - Signed-in screens are checked with a Playwright script that stubs the backend with made-up workers; never insert test workers into the real database. Why: the owner forbade fake employees in production.
 
 - Attendance method and team controls only select; the explicit Continue action starts the capture and locks the event. Why: changing a selection must not unexpectedly advance the workflow.
-- Whether attendance may be recorded is decided by `locationVerdict` in `src/lib/geo.ts`, reached through `useLocationGate`; every attendance method disables recording unless `gate.ok`, and `submit_attendance` repeats the checks. There is no exception route. Why: location is mandatory for every method.
+- Whether attendance may be recorded is decided by `locationVerdict` in `src/lib/geo.ts`, reached through `useLocationGate`; every live Site Office attendance method disables recording unless `gate.ok`, and `submit_attendance` repeats the checks. There is no exception route. Why: location is mandatory for live Site Office attendance.
 - QR attendance is mode `qr` sent through `useSubmitQueue` one worker per job with no photographs; the camera lives in `qr-scanner.tsx` and scan rules in `qr-attendance.tsx`. Why: QR must share the same validation, queue and history as other methods.
 - The site map draws with Leaflet and OpenStreetMap tiles; place search goes through the signed-in server function in `src/lib/places.functions.ts` (Geoapify on standalone). Why: the search key must stay on the server.
 - Worker QR images and printable cards come from `src/lib/qr-print.ts` and encode only `qr_token`. Why: codes must stay stable and hold no personal details.
@@ -66,7 +68,7 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 
 ## Architecture and verification
 
-- The app uses React, TypeScript, TanStack Start and Router for file-based routes, TanStack Query for remote data, Tailwind and Radix UI for presentation, and Vite with the Lovable preset and Nitro for the build. Preserve the preset and generated route tree. Head Office and Factory are future modules. Site Office is the active module.
+- The app uses React, TypeScript, TanStack Start and Router for file-based routes, TanStack Query for remote data, Tailwind and Radix UI for presentation, and Vite with the Lovable preset and Nitro for the build. Preserve the preset and generated route tree. Site Office and Head Office are active. Factory is reserved for future development.
 - Attendance production targets standalone Supabase project `cqbxzaglyayavlyjekny` and Vercel. Supabase supplies native email/password Auth, PostgreSQL, RPCs, and Storage. The existing Lovable Cloud project is demo-only and must be preserved. Review `drizzle/migrations/`, its journal and schema, `supabase/config.toml`, and `src/integrations/supabase/` before proposing backend changes. Preserve the existing backend, Auth settings, bucket, grant boundaries, RLS, and production data.
 - Review existing schema and constraints before proposing database changes. Preserve the standalone baseline and original Drizzle journal as historical provenance. Avoid replaying Drizzle separately or applying the fresh baseline over existing data. Keep credentials, employee data, and production evidence out of Git. See [the standalone runbook](docs/supabase-migration.md).
 - For a reproducible install, use `bun install --frozen-lockfile` against `bun.lock`. Run `npm run build`, `npm run lint`, `npm exec -- tsc --noEmit`, and `npm test`. Report baseline failures separately. Use synthetic fixtures and a mocked or isolated backend for browser testing.
@@ -81,7 +83,7 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 
 ## Site Office business rules
 
-- Staff sign in through native Supabase email/password. Lovable previews use the same staff login. Registration is invite-only, with email verification and Developer approval before account access. Developer and Admin can use all modules. Managers are limited to assigned modules and sites. Keep route guards and database enforcement aligned for all reads, writes and Storage.
+- Staff sign in through native Supabase email/password. Lovable previews use the same staff login. Registration is invite-only, with email verification and Developer approval before account access. Only Developers have implicit department access. Admins and Managers need explicit department grants. Site Office Managers also need site assignments. Keep route guards and database enforcement aligned for all reads, writes and Storage.
 - Bangladesh time is the source for calendar days. Display times in 12-hour AM/PM format. The default schedule is 6:30 AM for morning attendance to open, 7:00 AM for first shift start, 12:00 PM for first checkout, 1:30 PM for afternoon attendance to open, 2:00 PM for second shift start, and 5:00 PM for final checkout. Overtime becomes eligible at 5:31 PM under the default policy. Preserve configurable schedules, grace periods, calculation methods, and policy history.
 - Automatically select the session from the site schedule and pin it when capture starts. Keep schedule exceptions inside the established workflow and subject to the same location requirements. Preserve the configured calculations for lateness, early departure, worked time and overtime.
 - Require a valid, sufficiently accurate and recent location inside the active site's boundary for team, custom-group, individual and QR attendance, including provisional offline captures. Block recording when GPS is unavailable, invalid or outside the boundary. Preserve capture evidence and server-issued confirmation times on sync.
@@ -100,3 +102,9 @@ Codex is the primary frontend and backend tool. Lovable tooling and its demo bac
 - Bulk payroll uses the full filtered server roster with a stable UUID cursor and bounded batches. Replaying identical inputs returns the same draft revision.
 - Resolve payroll days across sites using verified attendance and effective transfer history. Require the action capability at every contributing site; hold same-day multi-site evidence or unconfirmed policies for review. Keep one employee-month liability and report project expenses independently.
 - Preserve approved snapshots, stored allocations and payment history. New payments must settle the remaining finalized balance. Project allocation, payment reversal and complex amendment writes are retired from the application. Apply report and export permissions independently.
+
+## Head Office
+
+- Head Office is a non-geographic work location in the shared directory. Reuse employee identities, transfers, effective-dated policies, reviewed attendance, payroll and audit records. Department access alone does not grant payroll access.
+- Record Head Office attendance only through its department-scoped RPC. The RPC records the actor, entry source, timestamps and before/after values. It never creates GPS or photo evidence. Site Office keeps its existing verification.
+- Require an authorized effective-dated office schedule before saving attendance. Office reporting uses the same stored minute breakdown as payroll. A checked-in day awaiting checkout must be reviewed before payroll finalization. Protect finalized payroll and preserve the identity and day attribution when transferring employees.

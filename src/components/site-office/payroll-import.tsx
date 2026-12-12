@@ -25,7 +25,7 @@ import {
   previewSylhetWorkbook,
   readPayrollWorkbook,
 } from "@/lib/payroll/workbook";
-import { ImportReviewControls } from "./import-review-controls";
+import { ImportIssues, ImportReviewControls } from "./import-review-controls";
 import { inputClass } from "./ui";
 
 type Candidate = {
@@ -634,6 +634,11 @@ export function PayrollImport({
             void confirm();
           }}
         >
+          <ImportIssues
+            issues={selected.map(
+              ({ problem, matched }) => problem || (matched ? "" : "No employee matched this row."),
+            )}
+          />
           <ImportReviewControls
             counts={{
               matched: reviewRows.filter(({ matched }) => matched).length,

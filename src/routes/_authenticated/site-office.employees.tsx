@@ -84,7 +84,7 @@ const PAGE = 50;
 type ConfirmAction = Exclude<EmployeeAction, "review_delete">;
 type EmployeeEditor = { employee: Employee | null; mode: "add" | "edit" | "transfer" };
 
-function EmployeesView({ site }: { site: Site }) {
+export function EmployeesView({ site }: { site: Site }) {
   const cache = useQueryClient();
   const { isAdmin } = useSiteOffice();
   const employees = useQuery({
@@ -164,7 +164,7 @@ function EmployeesView({ site }: { site: Site }) {
           <QrCode className="size-4" aria-hidden="true" /> Print QR codes
         </Button>
         <Button type="button" variant="outline" className="h-11" onClick={() => setImporting(true)}>
-          <FileUp className="size-4" aria-hidden="true" /> Import
+          <FileUp className="size-4" aria-hidden="true" /> Import Excel
         </Button>
         <Button
           type="button"
@@ -177,23 +177,6 @@ function EmployeesView({ site }: { site: Site }) {
       {employees.data.length === 0 ? (
         <Empty title="No employees at this site yet">
           <p>Add workers one at a time, or import your existing list from Excel or CSV.</p>
-          <div className="flex flex-wrap justify-center gap-2">
-            <Button
-              type="button"
-              className="h-11"
-              onClick={() => setEditing({ employee: null, mode: "add" })}
-            >
-              Add employee
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-11"
-              onClick={() => setImporting(true)}
-            >
-              Import from Excel
-            </Button>
-          </div>
         </Empty>
       ) : (
         <>
@@ -485,7 +468,7 @@ function EmployeeDialog({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const { sites } = useSiteOffice();
+  const { transferSites: sites } = useSiteOffice();
   const transfer = mode === "transfer";
   const [form, setForm] = useState({
     employee_code: employee?.employee_code ?? "",
@@ -671,7 +654,7 @@ function ProfileDialog({
   teamName: string | null;
   onClose: () => void;
 }) {
-  const { now, sites } = useSiteOffice();
+  const { now, transferSites: sites } = useSiteOffice();
   const payroll = usePayrollAccess();
   const [salaryTab, setSalaryTab] = useState(false);
   const canViewSalary = !payroll.isError && payroll.data?.capabilities.includes("view");

@@ -37,10 +37,10 @@ export function destinationFor(state: AccessState): Destination {
   return "/account-status";
 }
 
-/** Developers and Admins see every module; Managers only the ones assigned to them. */
+/** Developers have all departments; other roles need explicit assignments. */
 export function visibleModules(state: AccessState): ModuleId[] {
   if (state.status !== "active" || state.role === null) return [];
-  if (state.role === "developer" || state.role === "admin") return [...ALL_MODULES];
+  if (state.role === "developer") return [...ALL_MODULES];
   return ALL_MODULES.filter((m) => state.modules.includes(m));
 }
 

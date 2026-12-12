@@ -8,7 +8,7 @@ import { matchesFilter, type DayFilter } from "@/lib/day-breakdown";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useSiteOffice } from "@/components/site-office/context";
-import { Empty, PageTitle, Pill, Stat, WithSite } from "@/components/site-office/ui";
+import { Empty, Notice, PageTitle, Pill, Stat, WithSite } from "@/components/site-office/ui";
 import { useGps } from "@/components/site-office/use-gps";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -80,6 +80,7 @@ function Dashboard({ site }: { site: Site }) {
       active: active.length,
       present: n("present"),
       absent: n("absent"),
+      unrecorded: n("pending"),
       late: n("late"),
       working: n("working"),
       onBreak: n("break"),
@@ -141,12 +142,9 @@ function Dashboard({ site }: { site: Site }) {
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-        <Pill tone={online ? "good" : "bad"}>
-          {online ? "Internet: connected" : "Internet: offline"}
-        </Pill>
-        <Pill tone={online ? "good" : "warn"}>
-          {online ? "Everything is saved to the server" : "Attendance cannot be sent while offline"}
-        </Pill>
+        {!online && (
+          <Notice tone="warn">You’re offline. Pending captures can sync when you reconnect.</Notice>
+        )}
         <Pill
           tone={
             gps.state.status === "error" || (boundary && !boundary.ok)
@@ -220,6 +218,13 @@ function Dashboard({ site }: { site: Site }) {
                 value: afterHours ? stats.absent : "—",
                 hint: afterHours ? "No attendance today" : "Counted after regular hours",
                 tone: afterHours && stats.absent > 0 ? "bad" : "neutral",
+              },
+              {
+                filter: "pending",
+                label: "Not recorded",
+                value: stats.unrecorded,
+                hint: "Attendance still to be taken",
+                tone: "neutral",
               },
               {
                 filter: "late",

@@ -1,0 +1,229 @@
+"""Responsive workspace checks using synthetic API responses."""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
+
+from playwright.sync_api import expect, sync_playwright
+
+local = os.environ.get("SIMEX_UI_URL", "http://localhost:8080")
+api = "http://127.0.0.1:55435"
+prefix = "00000000-0000-4000-8000-"
+site_id, office_id, user_id, team_id = [prefix + str(n).zfill(12) for n in range(810, 814)]
+today = datetime.now(ZoneInfo("Asia/Dhaka")).date().isoformat()
+month = today[:7] + "-01"
+session = {
+    "access_token": "synthetic-browser-session", "refresh_token": "synthetic-browser-refresh",
+    "expires_at": 4102444800, "token_type": "bearer",
+    "user": {"id": user_id, "email": "test@example.test", "aud": "authenticated"},
+}
+office_schedule = {"start": 540, "end": 1080, "breakMinutes": 60, "graceMinutes": 5,
+                   "days": [0, 1, 2, 3, 4, 5, 6], "overtimeAfter": 1110, "overtimeBasis": "threshold"}
+workers = [
+    {"id": prefix + str(n).zfill(12), "employee_code": code, "full_name": name, "designation": title,
+     "team_id": team_id, "status": "active", "department": "Operations", "qr_token": f"synthetic-{n}",
+     "joining_date": "2023-01-01", "site_id": site_id, "employment_type": "permanent"}
+    for n, code, name, title in [(820,"S-120","Synthetic Worker A","Foreman"),
+        (821,"S-121","Synthetic Worker B","Machine operator"), (822,"S-122","Synthetic Worker C","Site technician")]
+]
+site = {"id": site_id, "name": "Riverside Project", "code": "RSP", "status": "active", "department": "site_office",
+        "latitude": 23.81, "longitude": 90.41, "radius_m": 100, "max_gps_accuracy_m": 50,
+        "boundary_type": "circle", "policy": {}, "working_days": [0, 1, 2, 3, 4, 5, 6]}
+office = {**site, "id": office_id, "name": "Head Office", "code": "HQ", "department": "head_office", "latitude": None, "longitude": None}
+structure = {"effective_from": "2025-01-01", "monthly_basic": "3000000", "hourly_rate": "15000", "daily_rate": "115385",
+             "monthly_minutes": 12000, "salary_days": 26, "method": "monthly", "category": "worker", "allowances": []}
+liabilities = [
+    {"id": prefix + str(n).zfill(12), "status": state, "month": month, "revision": 1,
+     "net": amount, "paid": "0", "calculation": {"regular": amount, "issues": [], "days": []}}
+    for n, state, amount in [(850, "draft", "2450000"), (851, "historical", "2800000")]
+]
+
+def setup(context, role="developer"):
+    context.add_init_script("localStorage.setItem('sb-127-auth-token', " + json.dumps(json.dumps(session)) + ");"
+        "navigator.geolocation.getCurrentPosition=(_good,bad)=>bad({code:1,message:'Location access denied'});"
+        "navigator.geolocation.watchPosition=(_good,bad)=>{bad({code:1,message:'Location access denied'});return 1};")
+    headers = {"access-control-allow-origin": "*", "access-control-allow-headers": "*",
+               "access-control-allow-methods": "GET, POST, OPTIONS"}
+    def respond(route):
+        req = route.request
+        path = urlparse(req.url).path.split("/")[-1]
+        query = parse_qs(urlparse(req.url).query)
+        payload = req.post_data_json if req.method == "POST" else None
+        if req.method == "OPTIONS":
+            route.fulfill(status=204, headers=headers)
+            return
+        if path == "account_access":
+            data = {"status": "active", "modules": ["site_office","head_office"]}
+        elif path == "user_roles":
+            data = [{"role": role}]
+        elif path == "profiles":
+            data = {"full_name": "Synthetic Project Manager"}
+        elif path == "user":
+            data = session["user"]
+        elif path == "sites":
+            data = [site,office]
+        elif path == "employees":
+            data = workers
+        elif path == "teams":
+            data = [{"id": team_id, "name":"Operations team", "kind":"team", "status":"active", "site_id":site_id}]
+        elif path == "site_policy_versions":
+            selected = query.get("site_id", [""])[0]
+            data = [{"id":"office-policy","effective_from":"2025-01-01","policy":{"office":office_schedule},
+                     "working_days":site["working_days"]}] if office_id in selected else []
+        elif path == "historical_attendance_request":
+            action = (payload or {}).get("p_action")
+            data = [{"id": w["id"],"code":w["employee_code"],"name":w["full_name"],"teamId":w["team_id"]} for w in workers] if action in ("manual_roster","roster") else []
+            if action == "manual_check":
+                data = [None for row in payload["p_rows"]]
+            if action == "manual_save":
+                data = {"changed": len(payload["p_rows"])}
+        elif path == "head_office_attendance":
+            data = [{"id": w["id"], "code": w["employee_code"], "name": w["full_name"], "attendance": None} for w in workers]
+        elif path == "historical_salary_totals":
+            data = {"employees":1,"net":"2800000"}
+        elif path == "payroll_request":
+            op = payload.get("operation")
+            caps = ["view","structures","policies","reports","generate","approve","payments","import","export","adjustments","advances"] if role == "developer" else []
+            payroll_rows = [{**w,"status":liabilities[i]["status"] if i<2 else None,"category":"worker" if i<2 else None,
+                             "net":liabilities[i]["net"] if i<2 else None,"paid":"0"} for i,w in enumerate(workers)]
+            picked = (payload.get("payload") or {}).get("employeeId")
+            selected = next((i for i,w in enumerate(workers) if w["id"] == picked),2)
+            data = {"access":{"developer":role=="developer","capabilities":caps},
+                    "list":{"workers":payroll_rows},
+                    "overview":{"workers":3,"drafts":1,"estimated":"2450000","payable":"0","paid":"0","outstanding":"0"},
+                    "employee":{"liabilities":liabilities[selected:selected+1],"structures":[structure] if selected<2 else [],
+                                "adjustments":[],"advances":[],"payments":[]}}.get(op, [])
+        else:
+            data = []
+        route.fulfill(status=200, headers=headers, json=data)
+    context.route(api + "/**", respond)
+
+screens = {
+    "attendance": ("/site-office/attendance", "Take attendance"),
+    "manual": ("/site-office/attendance?manual=true", "Manual attendance"),
+    "payroll": ("/site-office/salary", "Salary & Payroll"),
+    "office": ("/head-office?view=attendance", "Office attendance"),
+}
+extra = {
+    "modules": ("/modules", None), "site": ("/site-office", None), "day": ("/site-office/day", None),
+    "employees": ("/site-office/employees", None), "teams": ("/site-office/teams", None),
+    "leave": ("/site-office/leave", None), "reports": ("/site-office/reports", None),
+    "settings": ("/site-office/settings", None), "overtime": ("/site-office/overtime", None),
+    "corrections": ("/site-office/corrections", None), "sites": ("/site-office/sites", None),
+    "head-dashboard": ("/head-office", None), "head-settings": ("/head-office?view=settings", None),
+    "head-payroll": ("/head-office?view=payroll", None), "head-reports": ("/head-office?view=reports", None),
+    "head-daily": ("/head-office?view=daily", None), "head-employees": ("/head-office?view=employees", None),
+    "head-overtime": ("/head-office?view=overtime", None), "head-leave": ("/head-office?view=leave", None),
+    "developer": ("/developer", None),
+}
+snapshot = os.environ.get("SIMEX_UI_SCREENSHOTS")
+baseline = os.environ.get("SIMEX_UI_BASELINE") == "1"
+visual_only = os.environ.get("SIMEX_UI_VISUAL_ONLY") == "1"
+widths = [390,1440] if baseline or visual_only else [320,360,390,430,600,768,850,1024,1280,1440,1920]
+
+def assert_fits(page, route_name, width):
+    result = page.evaluate("""() => {
+      const limit = document.documentElement.clientWidth;
+      return { width: document.documentElement.scrollWidth,
+        overflowing: [...document.querySelectorAll('main *')].filter(e => {
+          const rect=e.getBoundingClientRect(); return rect.width && (rect.left < -2 || rect.right > limit + 2)
+            && !e.closest('.overflow-x-auto,[data-slot=table-container]');
+        }).slice(0,5).map(e=>e.outerHTML.slice(0,105)) };
+    }""")
+    assert result["width"] <= width + 1, (route_name,width,result)
+
+def assert_workspace_metrics(page, route_name, width):
+    metrics = page.evaluate("""() => {
+      const px = (element, property) => parseFloat(getComputedStyle(element)[property]);
+      const main = document.querySelector('#main-content');
+      const heading = document.querySelector('.page-heading');
+      const nav = [...document.querySelectorAll('.workspace-layout nav[aria-label]')]
+        .find(element => element.getClientRects().length > 0);
+      const item = nav.querySelector('a');
+      const context = document.querySelector('.workspace-context');
+      const register = document.querySelector('.attendance-register');
+      const header = register?.querySelector('.register-header > :first-child');
+      const row = register?.querySelector('.register-row:not(.register-header) > :first-child');
+      const firstControl = main.querySelector('input');
+      return {
+        font: px(heading.querySelector('p'), 'fontSize'),
+        heading: px(heading.querySelector('h1'), 'fontSize'),
+        navigation: px(item, 'fontSize'), navHeight: item.getBoundingClientRect().height,
+        gutter: px(main, 'paddingLeft'),
+        sectionGap: heading.getBoundingClientRect().top - context.getBoundingClientRect().bottom,
+        registerAlignment: header?.getClientRects().length && row
+          ? Math.abs(header.getBoundingClientRect().left - row.getBoundingClientRect().left) : 0,
+        controlFont: firstControl ? px(firstControl, 'fontSize') : null,
+      };
+    }""")
+    assert metrics["font"] >= 15 and metrics["heading"] >= 28, (route_name, width, metrics)
+    assert metrics["navigation"] >= 13 and metrics["navHeight"] >= 44, (route_name, width, metrics)
+    assert metrics["gutter"] >= 16 and metrics["sectionGap"] >= 20, (route_name, width, metrics)
+    assert metrics["registerAlignment"] <= 1, (route_name, width, metrics)
+    if route_name in ("office", "manual", "payroll"):
+        assert metrics["controlFont"] >= 16, (route_name, width, metrics)
+
+
+with sync_playwright() as play:
+    browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
+                                    args=["--no-sandbox","--disable-dev-shm-usage"])
+    for width in widths:
+        context = browser.new_context(viewport={"width":width,"height":980 if width>850 else 390 if width==850 else 844})
+        setup(context)
+        page = context.new_page()
+        failures = []
+        for name,(path,title) in (screens | (extra if width in (320,768,1440) and not baseline and not visual_only else {})).items():
+            page.goto(local+path, wait_until="domcontentloaded", timeout=30000)
+            if title:
+                expect(page.get_by_role("heading",name=title,exact=True)).to_be_visible(timeout=20000)
+            else:
+                expect(page.locator("main h1").first).to_be_visible(timeout=20000)
+            if name == "payroll":
+                page.get_by_role("button",name="Monthly Salary",exact=True).click()
+                expect(page.get_by_role("heading",name="Monthly payroll checklist")).to_be_visible()
+            if snapshot and width in (390,1440) and name in screens:
+                directory = Path(snapshot)
+                directory.mkdir(parents=True,exist_ok=True)
+                page.screenshot(path=directory/f"{name}-{width}.png",animations="disabled",full_page=True)
+            if not baseline and name in screens:
+                assert_workspace_metrics(page,name,width)
+            if not baseline and not visual_only and width in (320, 768, 1440):
+                if name == "attendance":
+                    expect(page.get_by_text("Attendance blocked",exact=True)).to_be_visible()
+                    page.get_by_role("button",name="QR scan",exact=True).click()
+                    expect(page.get_by_role("button",name="Location must be verified first")).to_be_disabled()
+                if name == "manual":
+                    page.get_by_role("button",name="Select matching employees").click()
+                    page.get_by_text("Shared hours and remarks",exact=True).click()
+                    page.get_by_role("button",name="Use standard shift times").click()
+                    page.get_by_role("textbox",name="Reason for the entry").fill("Verified against the team time sheet")
+                    page.get_by_role("button",name="Review entries").click()
+                    expect(page.get_by_text("Review 3 attendance entries below, then save.")).to_be_visible()
+                    page.get_by_role("button",name="Save manual attendance").click()
+                    expect(page.get_by_text("Saved 3 manual attendance entries.")).to_be_visible()
+                if name == "payroll":
+                    page.get_by_role("button",name="Overview",exact=True).click()
+                    expect(page.get_by_role("button",name="Historical Salary",exact=False)).to_contain_text("28000")
+                    page.get_by_role("button",name="Employee Salaries",exact=True).click()
+                    page.get_by_role("button",name="Excel import",exact=True).click()
+                    expect(page.get_by_text("Import Excel workbook",exact=True)).to_be_visible()
+                if name == "employees":
+                    page.get_by_role("button",name="Import Excel",exact=True).click()
+                    dialog = page.get_by_role("dialog")
+                    expect(dialog).to_be_visible()
+                    assert dialog.evaluate("e=>e.getBoundingClientRect().right <= window.innerWidth")
+                    page.keyboard.press("Escape")
+                    expect(dialog).not_to_be_visible()
+            try:
+                assert_fits(page,name,width)
+            except AssertionError as error:
+                failures.append(str(error))
+        if failures and not baseline:
+            raise AssertionError("\n".join(failures))
+        print(f"{width}px rendered workspace checks {'(baseline)' if baseline else 'passed'}", flush=True)
+        for failure in failures:
+            print(failure,flush=True)
+        context.close()
+    browser.close()

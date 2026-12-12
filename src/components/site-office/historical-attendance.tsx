@@ -1,3 +1,4 @@
+import { ImportIssues } from "./import-review-controls";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
@@ -557,6 +558,11 @@ function HistoryReview({
               ["Rows with issues", invalid],
               ["Ready to save", ready.length],
             ]}
+          />
+          <ImportIssues
+            issues={entries
+              .filter(({ draft }) => !excluded.has(draft.key))
+              .map(({ problem }) => problem)}
           />
           <label className="grid max-w-xs gap-1 text-sm">
             Show rows

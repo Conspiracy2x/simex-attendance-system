@@ -17,7 +17,7 @@ import {
   type DaySummary,
 } from "./attendance-rules";
 
-export type Site = Tables<"sites">;
+export type Site = Tables<"sites"> & { department?: "head_office" | "site_office" | "factory" };
 export type Employee = Tables<"employees">;
 export type Team = Tables<"teams">;
 export type Holiday = Tables<"holidays">;
@@ -343,7 +343,7 @@ export function summarize(
 ): DaySummary & {
   events: DayEvents;
   corrected: boolean;
-  source?: "manual" | "excel" | "automated" | "corrected";
+  source?: "manual" | "excel" | "automated" | "corrected" | "head_office" | "head_office_excel";
   remarks?: string;
   additional?: number;
   overtimeStart?: number | null;
@@ -387,7 +387,20 @@ export function summarize(
     return {
       ...result,
       ...amounts,
-      events,
+      ...(reviewed.office
+        ? {
+            lateMorning: reviewed.office.lateMinutes,
+            earlyDeparture: reviewed.office.earlyMinutes,
+            breakMinutes: reviewed.office.breakMinutes,
+            status:
+              reviewed.status === "present" && reviewed.office.checkout === null
+                ? ("in_progress" as const)
+                : reviewed.status,
+          }
+        : {}),
+      events: reviewed.office
+        ? { ...events, mi: reviewed.office.checkIn, fo: reviewed.office.checkout }
+        : events,
       corrected: false,
       source: reviewed.source ?? "excel",
       ...(reviewed.remarks ? { remarks: reviewed.remarks } : {}),
@@ -402,12 +415,19 @@ export function summarize(
 }
 
 export function friendlyError(error: unknown): string {
-  const msg = error instanceof Error ? error.message : String(error ?? "");
-  if (/duplicate key|already exists/i.test(msg)) return "That ID, code or name is already in use.";
+  const msg =
+    error && typeof error === "object" && "message" in error
+      ? String(error.message)
+      : String(error ?? "");
+  if (/duplicate key/i.test(msg)) return "That ID, code or name is already in use.";
   if (/row-level security|permission denied|not allowed/i.test(msg))
     return "You do not have permission to do that.";
   if (/failed to fetch|network/i.test(msg))
     return "No internet connection. Check your connection and try again.";
+  if (/schema cache|relation .* does not exist|function .* does not exist/i.test(msg))
+    return "This action is unavailable right now. Ask your administrator to check the system setup.";
+  if (/violates .* constraint|invalid input syntax|unexpected token/i.test(msg))
+    return "Some values could not be accepted. Check the form and try again.";
   return msg ? clockTo12Hour(msg) : "Something went wrong. Try again.";
 }
 

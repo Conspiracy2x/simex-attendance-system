@@ -45,7 +45,7 @@ type SalaryProfileData = {
 export function PayrollProfile({ employee, site }: { employee: string; site: string }) {
   const scope = usePayrollScope();
   const access = usePayrollAccess();
-  const { now } = useSiteOffice();
+  const { now, department } = useSiteOffice();
   const month = `${now.date.slice(0, 7)}-01`;
   const canView = !access.isError && access.data?.capabilities.includes("view") === true;
   const result = useQuery({
@@ -250,13 +250,23 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
                   " · Payment not recorded"}
               </span>
               <PayrollStatus status={row.status} configured={!!current} />
-              <Link
-                className="font-medium text-primary underline"
-                to="/site-office/salary"
-                search={{ employee, month: row.month }}
-              >
-                Open month
-              </Link>
+              {department === "head_office" ? (
+                <Link
+                  className="font-medium text-primary underline"
+                  to="/head-office"
+                  search={{ view: "payroll", employee, month: row.month }}
+                >
+                  Open month
+                </Link>
+              ) : (
+                <Link
+                  className="font-medium text-primary underline"
+                  to="/site-office/salary"
+                  search={{ employee, month: row.month }}
+                >
+                  Open month
+                </Link>
+              )}
             </li>
           ))}
         </ul>
@@ -265,9 +275,15 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
         )}
       </details>
       <Button asChild className="justify-self-start">
-        <Link to="/site-office/salary" search={{ employee, month }}>
-          Open payroll and salary slip
-        </Link>
+        {department === "head_office" ? (
+          <Link to="/head-office" search={{ view: "payroll", employee, month }}>
+            Open payroll and salary slip
+          </Link>
+        ) : (
+          <Link to="/site-office/salary" search={{ employee, month }}>
+            Open payroll and salary slip
+          </Link>
+        )}
       </Button>
     </div>
   );

@@ -63,7 +63,7 @@ const LEAVE_TYPES: Record<string, string> = {
 };
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-function LeaveView({ site }: { site: Site }) {
+export function LeaveView({ site }: { site: Site }) {
   const { isAdmin, access, now } = useSiteOffice();
   const queryClient = useQueryClient();
   const leaves = useQuery({
@@ -95,7 +95,7 @@ function LeaveView({ site }: { site: Site }) {
       day: holiday.day,
       name: holiday.name.trim(),
       kind: holiday.kind,
-      site_id: holiday.scope === "site" ? site.id : null,
+      site_id: site.department === "head_office" || holiday.scope === "site" ? site.id : null,
       created_by: access.userId,
     });
     if (error)
@@ -119,7 +119,9 @@ function LeaveView({ site }: { site: Site }) {
       />
     );
   const name = (id: string) => employees.data.find((e) => e.id === id)?.full_name ?? "Worker";
-  const days = holidays.data.filter((h) => h.site_id === null || h.site_id === site.id);
+  const days = holidays.data.filter(
+    (h) => (site.department !== "head_office" && h.site_id === null) || h.site_id === site.id,
+  );
   return (
     <div>
       <PageTitle
@@ -194,9 +196,9 @@ function LeaveView({ site }: { site: Site }) {
         </TabsContent>
         <TabsContent value="holidays" className="mt-4 grid gap-4">
           <p className="text-sm text-muted-foreground">
-            Weekly rest days at {site.name}:{" "}
-            {WEEKDAYS.filter((_, i) => !site.working_days.includes(i)).join(", ") || "none"}. Admins
-            change them under Sites.
+            {site.department === "head_office"
+              ? "The Head Office schedule sets weekly rest days. Add office holidays here."
+              : `Weekly rest days at ${site.name}: ${WEEKDAYS.filter((_, i) => !site.working_days.includes(i)).join(", ") || "none"}. Admins change them under Sites.`}
           </p>
           {isAdmin ? (
             <div className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2 lg:grid-cols-[auto_minmax(0,1fr)_auto_auto_auto] lg:items-end">
@@ -218,17 +220,19 @@ function LeaveView({ site }: { site: Site }) {
                   onChange={(e) => setHoliday((h) => ({ ...h, name: e.target.value }))}
                 />
               </Field>
-              <Field label="Applies to" htmlFor="hol-scope">
-                <select
-                  id="hol-scope"
-                  className={inputClass}
-                  value={holiday.scope}
-                  onChange={(e) => setHoliday((h) => ({ ...h, scope: e.target.value }))}
-                >
-                  <option value="company">Whole company</option>
-                  <option value="site">This site only</option>
-                </select>
-              </Field>
+              {site.department !== "head_office" && (
+                <Field label="Applies to" htmlFor="hol-scope">
+                  <select
+                    id="hol-scope"
+                    className={inputClass}
+                    value={holiday.scope}
+                    onChange={(e) => setHoliday((h) => ({ ...h, scope: e.target.value }))}
+                  >
+                    <option value="company">Whole company</option>
+                    <option value="site">This site only</option>
+                  </select>
+                </Field>
+              )}
               <Field label="Type" htmlFor="hol-kind">
                 <select
                   id="hol-kind"

@@ -134,6 +134,8 @@ function ReportsView({ site }: { site: Site }) {
         excel: "Excel import",
         corrected: "Corrected",
         automated: "Automated",
+        head_office: "Office entry",
+        head_office_excel: "Office Excel",
       })[s.source ?? "automated"];
     switch (report) {
       case "detail":
@@ -624,7 +626,27 @@ function ReportsView({ site }: { site: Site }) {
             {REPORTS[report]} · {site.name} · {from === to ? from : `${from} to ${to}`} ·{" "}
             {table.rows.length} rows
           </p>
-          <div className="overflow-x-auto rounded-lg border bg-card print:overflow-visible print:border-0">
+          <div className="grid gap-2 xl:hidden print:hidden">
+            {table.rows.slice(0, 500).map((row, index) => (
+              <details key={index} className="rounded-lg border bg-card p-3 text-sm">
+                <summary className="min-h-9 cursor-pointer font-medium">
+                  {row
+                    .slice(0, 3)
+                    .filter((value) => value !== null && value !== "")
+                    .join(" · ")}
+                </summary>
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t pt-2">
+                  {row.map((value, column) => (
+                    <div key={column} className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">{table.head[column]}</dt>
+                      <dd className="break-words tabular-nums">{value ?? "—"}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            ))}
+          </div>
+          <div className="hidden overflow-x-auto rounded-lg border bg-card xl:block print:block print:overflow-visible print:border-0">
             <table className="w-full text-sm print:text-[9px]">
               <thead className="bg-muted text-left text-xs text-muted-foreground">
                 <tr>

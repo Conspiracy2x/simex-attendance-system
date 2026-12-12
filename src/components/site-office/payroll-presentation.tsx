@@ -61,6 +61,8 @@ export function DailyPayroll({
             </span>
             <span className="text-muted-foreground sm:text-right">
               {day["attendanceSource"] === "manual" && "Manual attendance · "}
+              {day["attendanceSource"] === "head_office" && "Office attendance · "}
+              {day["attendanceSource"] === "head_office_excel" && "Office Excel import · "}
               {["historical", "excel"].includes(String(day["attendanceSource"])) &&
                 "Excel import · "}
               Worked {hoursAndMinutes(Number(day["actualMinutes"] ?? 0))} · Paid hours{" "}

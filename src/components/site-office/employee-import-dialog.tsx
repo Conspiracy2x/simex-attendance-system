@@ -42,7 +42,7 @@ import {
   type ImportFilter,
   type SkippedImportRow,
 } from "@/lib/import-review";
-import { ImportReviewControls } from "./import-review-controls";
+import { ImportIssues, ImportReviewControls } from "./import-review-controls";
 import { Field, inputClass } from "./ui";
 
 const TYPE_LABEL: Record<EmploymentType, string> = {
@@ -437,6 +437,11 @@ export function EmployeeImportDialog({
           </div>
         ) : result ? (
           <div className="grid min-w-0 gap-3 text-sm">
+            <ImportIssues
+              issues={result.entries
+                .filter((row) => !excluded.has(row.line))
+                .flatMap((row) => row.problems)}
+            />
             <ImportReviewControls
               counts={{
                 matched: result.entries.filter((row) => row.status === "existing").length,
@@ -486,7 +491,7 @@ export function EmployeeImportDialog({
             {result.missingTeams.size > 0 ? (
               <div className="grid gap-2 rounded-md border p-3">
                 <p className="font-medium">Teams to create at this site</p>
-                <ul className="max-h-28 list-inside list-disc overflow-auto break-words text-muted-foreground">
+                <ul className="list-inside list-disc break-words text-muted-foreground">
                   {[...result.missingTeams].map(([key, name]) => (
                     <li key={key}>{name}</li>
                   ))}

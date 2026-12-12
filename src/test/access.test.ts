@@ -47,14 +47,17 @@ describe("account access rules", () => {
     expect(destinationFor(account({ status: "active", role: "manager" }))).toBe("/modules");
   });
 
-  it("shows Developers and Admins all three modules", () => {
-    for (const role of ["developer", "admin"] as const) {
+  it("shows Developers all modules and Admins only their assigned departments", () => {
+    for (const role of ["developer"] as const) {
       expect(visibleModules(account({ status: "active", role, modules: [] }))).toEqual([
         "head_office",
         "site_office",
         "factory",
       ]);
     }
+    expect(
+      visibleModules(account({ status: "active", role: "admin", modules: ["head_office"] })),
+    ).toEqual(["head_office"]);
   });
 
   it("shows Managers only the modules assigned to them", () => {

@@ -17,6 +17,8 @@ interface SiteOfficeValue {
   access: AccessState;
   isAdmin: boolean;
   sites: Site[];
+  transferSites: Site[];
+  department: "site_office" | "head_office";
   site: Site | null;
   setSiteId: (id: string) => void;
   loading: boolean;
@@ -30,13 +32,15 @@ const STORAGE_KEY = "simex-selected-site";
 
 export function SiteOfficeProvider({
   access,
+  department = "site_office",
   children,
 }: {
   access: AccessState;
+  department?: "site_office" | "head_office";
   children: ReactNode;
 }) {
   const query = useQuery({
-    queryKey: soKeys.sites,
+    queryKey: [...soKeys.sites, access.userId],
     queryFn: fetchSites,
     staleTime: SLOW_STALE_MS,
   });
@@ -78,7 +82,10 @@ export function SiteOfficeProvider({
     }
   }, []);
   const value = useMemo<SiteOfficeValue>(() => {
-    const sites = query.data ?? [];
+    const transferSites = query.data ?? [];
+    const sites = transferSites.filter(
+      (location) => (location.department ?? "site_office") === department,
+    );
     const usable = sites.filter((s) => s.status !== "archived");
     const site =
       usable.find((s) => s.id === siteId) ??
@@ -89,6 +96,8 @@ export function SiteOfficeProvider({
       access,
       isAdmin: canAdministerSites(access),
       sites,
+      transferSites,
+      department,
       site,
       setSiteId,
       loading: query.isPending,
@@ -97,7 +106,7 @@ export function SiteOfficeProvider({
       now,
       online,
     };
-  }, [access, query, siteId, setSiteId, now, online]);
+  }, [access, department, query, siteId, setSiteId, now, online]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

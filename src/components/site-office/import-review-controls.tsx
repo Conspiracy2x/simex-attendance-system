@@ -85,3 +85,29 @@ export function ImportReviewControls({
     </section>
   );
 }
+
+export function ImportIssues({ issues }: { issues: readonly string[] }) {
+  const counts = new Map<string, number>();
+  for (const issue of issues) {
+    if (issue) counts.set(issue, (counts.get(issue) ?? 0) + 1);
+  }
+  if (!counts.size) return null;
+  const reasons = [...counts].sort((a, b) => b[1] - a[1]);
+  return (
+    <details className="min-w-0 rounded-lg border border-warning/25 bg-warning/5 p-3 text-sm">
+      <summary className="cursor-pointer font-medium">
+        Review {reasons.length} {reasons.length === 1 ? "type of issue" : "types of issues"}
+      </summary>
+      <ul className="mt-2 grid gap-1.5">
+        {reasons.map(([reason, count]) => (
+          <li key={reason} className="flex min-w-0 items-start justify-between gap-2">
+            <span className="min-w-0 break-words">{reason}</span>
+            <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">
+              {count} {count === 1 ? "row" : "rows"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}

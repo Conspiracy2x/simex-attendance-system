@@ -104,7 +104,7 @@ beforeAll(async () => {
   await db.exec("insert into storage.buckets(id,name) values ('unexpected','unexpected')");
   await expect(db.exec(baseline)).rejects.toThrow(/requires an empty Attendance destination/);
   await db.exec("delete from storage.buckets where id = 'unexpected'");
-  for (const file of migrations.filter((name) => !name.startsWith("20261210182000"))) {
+  for (const file of migrations.filter((name) => name < "20261210182000")) {
     await db.exec(readFileSync(`${directory}/${file}`, "utf8"));
   }
 
@@ -604,3 +604,209 @@ it("retires obsolete payroll writes without altering saved approvals or payments
     await request<unknown[]>("export", { month, kind: "payments", employeeId: worker }),
   ).not.toHaveLength(0);
 });
+
+it("scopes Head Office data and reuses attendance, transfers and the payroll calculator", async () => {
+  await db.exec("reset role");
+  await db.exec(readFileSync("supabase/migrations/20261210190000_head_office.sql", "utf8"));
+  const office = await query<string>(
+    "select id as value from public.sites where department='head_office'",
+  );
+  const workerId = "00000000-0000-4000-8000-000000000666";
+  const workingDay = "2021-05-03";
+  const scopeMonth = "2021-05-01";
+  await role(developer);
+  expect(await query("select public.can_access_site($1) as value", [office])).toBe(true);
+  await role(admin);
+  expect(await query("select public.can_access_site($1) as value", [office])).toBe(false);
+  expect(await query("select public.can_access_site($1) as value", [site])).toBe(true);
+  await role(manager);
+  expect(await query("select public.can_access_site($1) as value", [office])).toBe(false);
+  await expect(
+    query("select public.head_office_attendance($1,$2,'roster') as value", [office, workingDay]),
+  ).rejects.toThrow(/Head Office access required/);
+
+  await role(developer);
+  await query("select public.manage_account($1,'active','manager',array['head_office']) as value", [
+    manager,
+  ]);
+  await query("select public.save_head_office_schedule($1,$2,$3) as value", [
+    office,
+    scopeMonth,
+    JSON.stringify({
+      start: 540,
+      end: 1020,
+      breakMinutes: 60,
+      graceMinutes: 5,
+      days: [1, 2, 3, 4, 5],
+      overtimeAfter: 1050,
+      overtimeBasis: "threshold",
+    }),
+  ]);
+  await db.exec("reset role");
+  await db.query(
+    "insert into public.employees(id,employee_code,full_name,site_id,joining_date) values($1,'HO-T1','Synthetic Office Employee',$2,$3)",
+    [workerId, office, workingDay],
+  );
+  await role(manager);
+  expect(await query("select public.can_access_site($1) as value", [site])).toBe(false);
+  expect(await query("select count(*)::int as value from public.sites where id=$1", [site])).toBe(
+    0,
+  );
+  expect(
+    await query("select public.photo_site_allowed($1) as value", [`${office}/synthetic.jpg`]),
+  ).toBe(false);
+  await expect(request("list", { month: scopeMonth }, office)).rejects.toThrow(
+    /Payroll access denied/,
+  );
+  const call = (day: string, action: string, rows: unknown[] = []) =>
+    query("select public.head_office_attendance($1,$2,$3,$4) as value", [
+      office,
+      day,
+      action,
+      JSON.stringify(rows),
+    ]);
+  const attendance = {
+    employeeId: workerId,
+    status: "present",
+    checkIn: 550,
+    checkout: 1110,
+    breakMinutes: 60,
+    remarks: "Reviewed paper register",
+    source: "excel",
+  };
+  expect(await call(workingDay, "save", [attendance])).toEqual({ changed: 1 });
+  await expect(call(workingDay, "save", [attendance])).rejects.toThrow(/Attendance changed/);
+  await expect(call(workingDay, "save", [attendance, attendance])).rejects.toThrow(/appear once/);
+  const report = await query<
+    {
+      regular: number;
+      additional: number;
+      overtime: number;
+      source: string;
+      office: { lateMinutes: number; updatedAt: string };
+    }[]
+  >("select public.head_office_report($1,$2,$2) as value", [office, workingDay]);
+  expect(report[0]).toMatchObject({
+    regular: 410,
+    additional: 30,
+    overtime: 60,
+    source: "head_office_excel",
+    office: { lateMinutes: 5 },
+  });
+  const today = await query<string>(
+    "select ((now() at time zone 'Asia/Dhaka')::date)::text as value",
+  );
+  expect(await call(today, "save", [{ employeeId: workerId, status: "absent" }])).toEqual({
+    changed: 1,
+  });
+  await expect(
+    call(workingDay, "delete", [{ ...attendance, expectedAt: report[0]?.office.updatedAt }]),
+  ).rejects.toThrow(/Admin or Developer/);
+  await expect(
+    query("select public.historical_attendance_request($1,$2,'manual_roster') as value", [
+      office,
+      scopeMonth,
+    ]),
+  ).rejects.toThrow(/attendance workflow for this department/);
+
+  await role(developer);
+  await request(
+    "structure",
+    {
+      employeeId: workerId,
+      effectiveFrom: scopeMonth,
+      category: "worker",
+      method: "hourly",
+      monthlyBasic: "2400000",
+      monthlyMinutes: 14400,
+      salaryDays: 30,
+      standardDailyMinutes: 480,
+      allowances: [],
+    },
+    office,
+  );
+  const policy = await request<{ id: string }>(
+    "policy",
+    {
+      effectiveFrom: scopeMonth,
+      payLeave: false,
+      payHolidays: false,
+      payAdditional: false,
+      approvalRequired: false,
+      overtimeBasis: "attendance_policy",
+      fixed: "10000",
+    },
+    office,
+  );
+  await request("policy", { id: policy.id }, office);
+  const result = await request<{ evidence: PayrollEvidence }>(
+    "inputs",
+    { employeeId: workerId, month: scopeMonth },
+    office,
+  );
+  const dayResult = evaluatePayroll(result.evidence).days.find((day) => day.date === workingDay);
+  expect(dayResult).toMatchObject({
+    regularMinutes: 410,
+    payableOvertimeMinutes: 60,
+    attendanceSource: "head_office_excel",
+  });
+
+  await query(
+    "select public.manage_account($1,'active','manager',array['site_office','head_office'],array[$2]::uuid[]) as value",
+    [manager, site],
+  );
+  await role(manager);
+  expect(
+    await query("select public.can_access_site($1) and public.can_access_site($2) as value", [
+      office,
+      site,
+    ]),
+  ).toBe(true);
+  await role(developer);
+  await db.query("update public.sites set latitude=23.8,longitude=90.4 where id=$1", [site]);
+  const submit = (location: string) =>
+    query(
+      "select public.submit_attendance(gen_random_uuid(),$1,null,'qr','morning_in',array[$2]::uuid[],null,null,null,'{}'::text[],0) as value",
+      [location, workerId],
+    );
+  await expect(submit(site)).rejects.toThrow(/location reading is required/i);
+  await expect(submit(office)).rejects.toThrow(/no valid location boundary/);
+  const savedDraft = await store(false, null, undefined, {
+    worker: workerId,
+    site: office,
+    month: scopeMonth,
+  });
+  await store(true, savedDraft.revision, undefined, {
+    worker: workerId,
+    site: office,
+    month: scopeMonth,
+  });
+  await role(developer);
+  await expect(
+    call(workingDay, "delete", [{ ...attendance, expectedAt: report[0]?.office.updatedAt }]),
+  ).rejects.toThrow(/Finalized payroll protects/);
+  await db.query("update public.employees set site_id=$1 where id=$2", [site, workerId]);
+  const past = await query("select day_site as value from payroll_private.day_sites($1,$2,$2)", [
+    workerId,
+    workingDay,
+  ]).catch(async () => {
+    await db.exec("reset role");
+    return query("select day_site as value from payroll_private.day_sites($1,$2,$2)", [
+      workerId,
+      workingDay,
+    ]);
+  });
+  expect(past).toBe(office);
+  expect(
+    await query("select day_site as value from payroll_private.day_sites($1,$2,$2)", [
+      workerId,
+      today,
+    ]),
+  ).toBe(office);
+  expect(
+    await query(
+      "select count(*)::int as value from public.audit_logs where action='head_office_attendance_save' and subject_id=$1",
+      [workerId],
+    ),
+  ).toBe(2);
+}, 30_000);
