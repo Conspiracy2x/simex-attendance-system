@@ -893,6 +893,11 @@ export type Database = {
         Returns: Json
       }
       can_access_site: { Args: { _site: string }; Returns: boolean }
+      can_manage_construction_sites: { Args: Record<PropertyKey, never>; Returns: boolean }
+      manage_work_location_permissions: {
+        Args: { p_site: string; p_user: string; p_payroll?: string[]; p_payment?: boolean }
+        Returns: Json
+      }
       create_invitation: {
         Args: { _days?: number; _email: string }
         Returns: string

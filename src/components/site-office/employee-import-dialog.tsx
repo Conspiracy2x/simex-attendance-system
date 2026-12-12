@@ -130,7 +130,7 @@ export function EmployeeImportDialog({
 }) {
   const queryClient = useQueryClient();
   const paymentAccess = useEmployeePaymentAccess(site.id);
-  const allowPayment = paymentAccess.data?.allowed === true;
+  const allowPayment = paymentAccess.isSuccess && paymentAccess.data.allowed;
   const [drafts, setDrafts] = useState<ImportDraft[] | null>(null);
   const [knownTeams, setKnownTeams] = useState(teams);
   const [foundCodes, setFoundCodes] = useState<string[]>([]);

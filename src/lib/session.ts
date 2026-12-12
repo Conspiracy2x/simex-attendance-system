@@ -9,7 +9,11 @@ export async function loadAccessState(): Promise<AccessState> {
   if (!session) return SIGNED_OUT;
   const uid = session.user.id;
   const [access, roles, profile] = await Promise.all([
-    supabase.from("account_access").select("status,modules").eq("user_id", uid).maybeSingle(),
+    supabase
+      .from("account_access")
+      .select("status,modules,updated_at")
+      .eq("user_id", uid)
+      .maybeSingle(),
     supabase.from("user_roles").select("role").eq("user_id", uid),
     supabase.from("profiles").select("full_name").eq("id", uid).maybeSingle(),
   ]);
@@ -23,6 +27,7 @@ export async function loadAccessState(): Promise<AccessState> {
     status: access.data?.status ?? null,
     role: highestRole((roles.data ?? []).map((r) => r.role)),
     modules: access.data?.modules ?? [],
+    ...(access.data?.updated_at ? { accessRevision: access.data.updated_at } : {}),
   };
 }
 

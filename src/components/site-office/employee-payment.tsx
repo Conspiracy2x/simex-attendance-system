@@ -1,4 +1,5 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -12,9 +13,10 @@ import {
 } from "@/lib/employee-fields";
 import { employeePayment, useEmployeePaymentAccess } from "@/lib/employee-information";
 import { downloadReportWorkbook } from "@/lib/report-workbook";
-import { fetchStaff, friendlyError, type Employee, type Site } from "@/lib/site-office";
+import { friendlyError, type Employee, type Site } from "@/lib/site-office";
 import { Field, inputClass } from "./ui";
 import { useSiteOffice } from "./context";
+import { canOpenDeveloperPanel } from "@/lib/access";
 
 export function PaymentFields({
   value,
@@ -71,17 +73,46 @@ export function PaymentFields({
 }
 
 export function EmployeePayment({ site, employee }: { site: Site; employee: Employee }) {
-  const actor = useSiteOffice().access.userId;
   const access = useEmployeePaymentAccess(site.id);
+  if (access.isPending)
+    return <p className="text-sm text-muted-foreground">Checking payment access…</p>;
+  if (access.isError)
+    return (
+      <p role="alert" className="text-sm text-muted-foreground">
+        Could not confirm payment access.
+      </p>
+    );
+  if (!access.data?.allowed)
+    return (
+      <p className="text-sm text-muted-foreground">Payment details require separate access.</p>
+    );
+  return (
+    <AuthorizedEmployeePayment
+      key={employee.id}
+      site={site}
+      employee={employee}
+      canExport={access.data.export}
+    />
+  );
+}
+
+function AuthorizedEmployeePayment({
+  site,
+  employee,
+  canExport,
+}: {
+  site: Site;
+  employee: Employee;
+  canExport: boolean;
+}) {
+  const actor = useSiteOffice().access.userId;
   const [revealed, setRevealed] = useState<PaymentDetails | null>(null);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [include, setInclude] = useState(false);
-  const allowed = access.data?.allowed === true;
   const masked = useQuery({
     queryKey: ["employee-payment", actor, site.id, employee.id, "masked"],
     queryFn: () => employeePayment(site.id, "masked", employee.id),
-    enabled: allowed,
     retry: false,
     gcTime: 0,
   });
@@ -125,12 +156,6 @@ export function EmployeePayment({ site, employee }: { site: Site; employee: Empl
       setBusy(false);
     }
   }
-  if (!allowed)
-    return (
-      <p className="text-sm text-muted-foreground">
-        {access.isPending ? "Checking payment access…" : "Payment details require separate access."}
-      </p>
-    );
   const values = revealed ?? masked.data;
   return (
     <div className="grid gap-4">
@@ -184,7 +209,7 @@ export function EmployeePayment({ site, employee }: { site: Site; employee: Empl
           </Button>
         )}
       </div>
-      {access.data?.export && (
+      {canExport && (
         <div className="grid gap-2 border-t pt-3">
           <label className="flex min-h-11 items-center gap-2">
             <input
@@ -208,87 +233,14 @@ export function EmployeePayment({ site, employee }: { site: Site; employee: Empl
   );
 }
 
-export function PaymentAccessSettings({ site }: { site: Site }) {
-  const access = useEmployeePaymentAccess(site.id);
-  const cache = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [user, setUser] = useState("");
-  const [busy, setBusy] = useState(false);
-  const enabled = open && access.data?.administer === true;
-  const grants = useQuery({
-    queryKey: ["employee-payment", site.id, "grants"],
-    queryFn: () => employeePayment<string[]>(site.id, "grants"),
-    enabled,
-  });
-  const staff = useQuery({
-    queryKey: ["employee-payment", site.id, "staff"],
-    queryFn: fetchStaff,
-    enabled,
-  });
-  if (!access.data?.administer) return null;
-  async function update(action: "grant" | "revoke", subject: string) {
-    setBusy(true);
-    try {
-      await employeePayment(site.id, action, subject);
-      await cache.invalidateQueries({ queryKey: ["employee-payment"] });
-      setUser("");
-      toast.success(action === "grant" ? "Payment access granted." : "Payment access removed.");
-    } catch (error) {
-      toast.error(friendlyError(error));
-    } finally {
-      setBusy(false);
-    }
-  }
+export function PaymentAccessSettings() {
+  const { access } = useSiteOffice();
+  if (!canOpenDeveloperPanel(access)) return null;
   return (
-    <details
-      className="rounded-lg border bg-card p-3"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="cursor-pointer font-medium">Payment access settings</summary>
-      <div className="mt-3 grid gap-3">
-        <p className="text-sm text-muted-foreground">
-          Grant payment access only to staff who need it at {site.name}. Payroll exports still need
-          the existing export permission.
-        </p>
-        {(grants.isError || staff.isError) && (
-          <p role="alert">Could not load the payment access list.</p>
-        )}
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label="Staff member" htmlFor="payment-access-user">
-            <select
-              id="payment-access-user"
-              className={inputClass}
-              value={user}
-              onChange={(event) => setUser(event.target.value)}
-            >
-              <option value="">Select staff member</option>
-              {(staff.data ?? [])
-                .filter((person) => !grants.data?.includes(person.user_id))
-                .map((person) => (
-                  <option key={person.user_id} value={person.user_id}>
-                    {person.full_name}
-                  </option>
-                ))}
-            </select>
-          </Field>
-          <Button disabled={!user || busy} onClick={() => void update("grant", user)}>
-            Grant access
-          </Button>
-        </div>
-        {(grants.data ?? []).map((person) => (
-          <div
-            key={person}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2"
-          >
-            <span>
-              {staff.data?.find((item) => item.user_id === person)?.full_name ?? "Staff account"}
-            </span>
-            <Button variant="outline" disabled={busy} onClick={() => void update("revoke", person)}>
-              Revoke
-            </Button>
-          </div>
-        ))}
-      </div>
-    </details>
+    <Button asChild variant="outline">
+      <Link to="/developer" search={{ view: "accounts" }}>
+        Manage payroll and payment access
+      </Link>
+    </Button>
   );
 }

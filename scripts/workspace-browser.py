@@ -40,7 +40,9 @@ liabilities = [
     for n, state, amount in [(850, "draft", "2450000"), (851, "historical", "2800000")]
 ]
 
-def setup(context, role="developer", detailed_profile=False):
+def setup(context, role="developer", detailed_profile=False, scope=None):
+    scope = scope if scope is not None else {}
+
     context.add_init_script("localStorage.setItem('sb-127-auth-token', " + json.dumps(json.dumps(session)) + ");"
         "navigator.geolocation.getCurrentPosition=(_good,bad)=>bad({code:1,message:'Location access denied'});"
         "navigator.geolocation.watchPosition=(_good,bad)=>{bad({code:1,message:'Location access denied'});return 1};")
@@ -56,14 +58,18 @@ def setup(context, role="developer", detailed_profile=False):
             return
         if path == "account_access":
             data = {"status": "active", "modules": ["site_office","head_office"]}
+            if "user_id" not in query and "modules" in scope:
+                data = []
+            if "modules" in scope and isinstance(data, dict):
+                data.update(modules=scope["modules"], updated_at=scope.get("revision", "initial"))
         elif path == "user_roles":
             data = [{"role": role}]
         elif path == "profiles":
-            data = {"full_name": "Synthetic Project Manager"}
+            data = [] if "modules" in scope and "id" not in query else {"full_name": "Synthetic Project Manager"}
         elif path == "user":
             data = session["user"]
         elif path == "sites":
-            data = [site,office]
+            data = scope.get("sites", [site,office])
         elif path == "employees":
             data = workers
             if detailed_profile:
@@ -255,9 +261,63 @@ def check_employee_profiles(browser):
         context.close()
 
 
+def check_permission_routes(browser):
+    import re
+
+    headquarters = {"modules":["head_office"],"sites":[office]}
+    for role, width in (("developer", 390), ("admin", 1280), ("manager", 390)):
+        scope = {**headquarters} if role != "manager" else {"modules":["site_office","head_office"],"sites":[site,office]}
+        context = browser.new_context(viewport={"width":width,"height":900})
+        setup(context, role, detailed_profile=True, scope=scope)
+        page = context.new_page()
+        page.goto(local + "/site-office/sites", wait_until="domcontentloaded")
+        if role == "developer":
+            expect(page.get_by_role("button", name="Create first site")).to_be_visible(timeout=20000)
+            scope["sites"] = [site,office]
+            page.reload(wait_until="domcontentloaded")
+            expect(page.get_by_text("Riverside Project", exact=True).last).to_be_visible(timeout=20000)
+        elif role == "admin":
+            page.wait_for_url("**/access-denied",timeout=20000)
+        else:
+            expect(page.get_by_text("Riverside Project", exact=True).last).to_be_visible(timeout=20000)
+            expect(page.get_by_role("button", name="Create first site")).to_have_count(0)
+            page.goto(local+"/site-office/salary",wait_until="domcontentloaded")
+            expect(page.get_by_text("Payroll access is required",exact=False)).to_be_visible(timeout=20000)
+            scope.update(modules=["head_office"],sites=[office],revision="changed")
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.wait_for_url("**/access-denied",timeout=20000)
+
+        page.goto(local+"/head-office?view=employees",wait_until="domcontentloaded")
+        page.get_by_role("button",name=re.compile("^Synthetic Employee With a Long Full Name")).click(timeout=20000)
+        dialog=page.get_by_role("dialog")
+        if role=="developer":
+            expect(dialog.get_by_role("tab",name="Salary")).to_be_visible()
+            expect(dialog.get_by_role("button",name="Reveal payment details")).to_be_visible()
+            expect(page.get_by_role("link",name="Manage payroll and payment access")).to_have_count(0)
+            page.keyboard.press("Escape")
+            link=page.get_by_role("link",name="Manage payroll and payment access")
+            expect(link).to_be_visible()
+            link.click()
+            expect(page.get_by_role("tab",name="Accounts")).to_have_attribute("aria-selected","true")
+            page.goto(local+"/site-office/employees",wait_until="domcontentloaded")
+            page.get_by_role("button",name=re.compile("^Synthetic Employee With a Long Full Name")).click(timeout=20000)
+            expect(dialog.get_by_role("button",name="Reveal payment details")).to_be_visible()
+        else:
+            expect(dialog.get_by_role("tab",name="Salary")).to_have_count(0)
+            expect(dialog.get_by_text("Payment details require separate access.")).to_be_visible()
+            page.goto(local+"/developer?view=accounts",wait_until="domcontentloaded")
+            page.wait_for_url("**/access-denied",timeout=20000)
+        print(f"{role}: direct routes, account controls and financial access render as expected",flush=True)
+        context.close()
+
+
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
                                     args=["--no-sandbox","--disable-dev-shm-usage"])
+    if os.environ.get("SIMEX_PERMISSION_ROUTES_ONLY") == "1":
+        check_permission_routes(browser)
+        browser.close()
+        raise SystemExit(0)
     if os.environ.get("SIMEX_EMPLOYEE_PROFILE_ONLY") == "1":
         check_employee_profiles(browser)
         browser.close()

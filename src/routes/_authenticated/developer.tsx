@@ -1,5 +1,6 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
+import { z } from "zod";
 
 import { AccountsPanel } from "@/components/developer/accounts-panel";
 import { ActivityPanel } from "@/components/developer/activity-panel";
@@ -8,6 +9,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { canOpenDeveloperPanel } from "@/lib/access";
 
 export const Route = createFileRoute("/_authenticated/developer")({
+  validateSearch: z.object({
+    view: z.enum(["requests", "accounts", "invitations", "activity"]).optional(),
+  }),
   beforeLoad: ({ context }) => {
     if (!canOpenDeveloperPanel(context.access)) throw redirect({ to: "/access-denied" });
   },
@@ -33,6 +37,8 @@ export const Route = createFileRoute("/_authenticated/developer")({
 
 function DeveloperPage() {
   const { access } = Route.useRouteContext();
+  const { view = "requests" } = Route.useSearch();
+  const navigate = Route.useNavigate();
   return (
     <div>
       <Link
@@ -48,7 +54,11 @@ function DeveloperPage() {
       <p className="mt-1 text-sm text-muted-foreground">
         Invite people, approve accounts and review activity.
       </p>
-      <Tabs defaultValue="requests" className="mt-5">
+      <Tabs
+        value={view}
+        onValueChange={(next) => void navigate({ search: { view: next as typeof view } })}
+        className="mt-5"
+      >
         <TabsList className="grid h-auto w-full grid-cols-2 sm:inline-grid sm:w-auto sm:grid-cols-4">
           <TabsTrigger value="requests" className="h-10">
             Requests

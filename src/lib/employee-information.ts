@@ -36,5 +36,8 @@ export function useEmployeePaymentAccess(site: string) {
     queryKey: ["employee-payment", access.userId, site, "access"],
     queryFn: () => employeePayment<PaymentAccess>(site, "access"),
     retry: false,
+    refetchOnWindowFocus: "always",
+    refetchInterval: 30_000,
+    gcTime: 0,
   });
 }

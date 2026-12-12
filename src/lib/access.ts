@@ -15,6 +15,7 @@ export interface AccessState {
   status: AccountStatus | null;
   role: AppRole | null;
   modules: string[];
+  accessRevision?: string;
 }
 
 export const SIGNED_OUT: AccessState = {
@@ -107,3 +108,14 @@ export const MODULE_LABELS: Record<ModuleId, string> = {
   site_office: "Site Office",
   factory: "Factory",
 };
+
+/** A role, department, or work location assignment change expires browser data scoped to it. */
+export function accessFingerprint(state: AccessState) {
+  return JSON.stringify([
+    state.userId,
+    state.status,
+    state.role,
+    [...state.modules].sort(),
+    state.accessRevision,
+  ]);
+}

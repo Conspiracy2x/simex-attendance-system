@@ -209,7 +209,7 @@ export function EmployeesView({ site }: { site: Site }) {
           <Download /> Download employees
         </Button>
       </PageTitle>
-      <PaymentAccessSettings site={site} />
+      <PaymentAccessSettings />
       {employees.data.length === 0 ? (
         <Empty title="No employees at this site yet">
           <p>Add workers one at a time, or import your existing list from Excel or CSV.</p>
@@ -535,7 +535,7 @@ function EmployeeDialog({
   );
   const [payment, setPayment] = useState<PaymentDetails>({});
   const paymentAccess = useEmployeePaymentAccess(form.site_id);
-  const canEnterPayment = !employee && paymentAccess.data?.allowed === true;
+  const canEnterPayment = !employee && paymentAccess.isSuccess && paymentAccess.data.allowed;
   const set = (key: keyof typeof form, value: string) =>
     setForm((f) => ({ ...f, [key]: value, ...(key === "site_id" ? { team_id: "" } : {}) }));
   const save = async () => {

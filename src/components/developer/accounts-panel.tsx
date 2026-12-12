@@ -42,6 +42,7 @@ import {
 import { formatDateTime } from "@/lib/session";
 import { fetchSites, soKeys } from "@/lib/site-office";
 import { developerKeys, fetchAccounts, type AccountRow } from "./data";
+import { LocationPermissions } from "./location-permissions";
 import { PanelEmpty, PanelError, PanelLoading } from "./panel-states";
 
 type Decision = Extract<AccountStatus, "active" | "rejected" | "suspended" | "deactivated">;
@@ -146,6 +147,8 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: developerKeys.accounts }),
       queryClient.invalidateQueries({ queryKey: developerKeys.activity }),
+      queryClient.invalidateQueries({ queryKey: ["developer", "location-grants"] }),
+      queryClient.invalidateQueries({ queryKey: soKeys.all }),
     ]);
     onClose();
   };
@@ -202,45 +205,55 @@ function AccountDialog({ row, onClose }: { row: AccountRow; onClose: () => void 
                 </p>
               ) : null}
             </fieldset>
-            <fieldset className="grid gap-3">
-              <legend className="mb-2 text-sm font-medium">Sites</legend>
-              {allModules ? (
-                <p className="text-xs text-muted-foreground">
-                  {ROLE_LABELS[role]} accounts can work on every site.
-                </p>
-              ) : (sites.data ?? []).filter(
+            {role === "manager" && modules.includes("site_office") ? (
+              <fieldset className="grid gap-3">
+                <legend className="mb-2 text-sm font-medium">Site Office assignments</legend>
+                {(sites.data ?? []).filter(
                   (s) =>
                     s.status !== "archived" && (s.department ?? "site_office") === "site_office",
                 ).length === 0 ? (
-                <p className="text-xs leading-5 text-muted-foreground">
-                  No sites exist yet. Create one in Site Office, then assign it here.
-                </p>
-              ) : (
-                (sites.data ?? [])
-                  .filter(
-                    (s) =>
-                      s.status !== "archived" && (s.department ?? "site_office") === "site_office",
-                  )
-                  .map((s) => (
-                    <label
-                      key={s.id}
-                      className="flex min-h-11 items-center gap-3 rounded-md border px-3 text-sm"
-                    >
-                      <Checkbox
-                        checked={siteIds.includes(s.id)}
-                        onCheckedChange={(checked) =>
-                          setSiteIds((cur) =>
-                            checked === true
-                              ? [...new Set([...cur, s.id])]
-                              : cur.filter((x) => x !== s.id),
-                          )
-                        }
-                      />
-                      <span className="min-w-0 truncate">{s.name}</span>
-                    </label>
-                  ))
-              )}
-            </fieldset>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    No sites exist yet. Create one in Site Office, then assign it here.
+                  </p>
+                ) : (
+                  (sites.data ?? [])
+                    .filter(
+                      (s) =>
+                        s.status !== "archived" &&
+                        (s.department ?? "site_office") === "site_office",
+                    )
+                    .map((s) => (
+                      <label
+                        key={s.id}
+                        className="flex min-h-11 items-center gap-3 rounded-md border px-3 text-sm"
+                      >
+                        <Checkbox
+                          checked={siteIds.includes(s.id)}
+                          onCheckedChange={(checked) =>
+                            setSiteIds((cur) =>
+                              checked === true
+                                ? [...new Set([...cur, s.id])]
+                                : cur.filter((x) => x !== s.id),
+                            )
+                          }
+                        />
+                        <span className="min-w-0 truncate">{s.name}</span>
+                      </label>
+                    ))
+                )}
+              </fieldset>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {role === "admin"
+                  ? "Admins can open every work location in their assigned departments."
+                  : role === "developer"
+                    ? "Developers have access to every department, work location and feature."
+                    : "Site assignments are only needed for Managers working in Site Office."}
+              </p>
+            )}
+            {row.role && role === row.role && (
+              <LocationPermissions row={row} sites={sites.data ?? []} />
+            )}
           </div>
           <DialogFooter className="gap-2 sm:flex-wrap sm:justify-start">
             <Button

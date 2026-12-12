@@ -917,3 +917,193 @@ it("protects confidential employee payment information independently of the empl
   await role(manager);
   await expect(call("reveal")).rejects.toThrow(/Employee payment access required/);
 }, 30_000);
+
+it("enforces Developer, Admin and Manager permissions independently at new and existing locations", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261212100000_permission_consistency.sql", "utf8"),
+  );
+  const office = await query<string>(
+    "select id as value from public.sites where department='head_office'",
+  );
+  const siteAccess = (location: string) =>
+    query("select public.can_access_site($1) as value", [location]);
+  const paymentAccess = (location: string) =>
+    query("select public.employee_payment_request($1,'access') as value", [location]);
+  const grants = (
+    location: string,
+    target: string,
+    caps: string[] | null = null,
+    payment: boolean | null = null,
+  ) =>
+    query("select public.manage_work_location_permissions($1,$2,$3,$4) as value", [
+      location,
+      target,
+      caps,
+      payment,
+    ]);
+
+  // Exercise RLS for a new location with an empty roster and no feature grants.
+  await role(developer);
+  const created = await query<string>(
+    "insert into public.sites(code,name,latitude,longitude) values('AUTH-T1','New permission test site',23.8,90.4) returning id as value",
+  );
+  expect(
+    await query("select count(*)::int as value from public.employees where site_id=$1", [created]),
+  ).toBe(0);
+  expect(await paymentAccess(created)).toMatchObject({ allowed: true, export: true });
+  expect(await paymentAccess(office)).toMatchObject({ allowed: true, export: true });
+  expect(await request("access", {}, created)).toMatchObject({
+    developer: true,
+    capabilities: expect.arrayContaining(["view", "import", "export", "approve"]),
+  });
+  await expect(grants(created, developer, ["view"], true)).rejects.toThrow(
+    /Developer access is automatic/,
+  );
+  await expect(
+    query(
+      "select public.submit_attendance(gen_random_uuid(),$1,null,'qr','morning_in',array[$2]::uuid[],null,null,null,'{}',0) as value",
+      [created, worker],
+    ),
+  ).rejects.toThrow(/location reading is required/i);
+  await query("select public.manage_account($1,'active','admin',array['head_office']) as value", [
+    admin,
+  ]);
+  await query(
+    "select public.manage_account($1,'active','manager',array['head_office','site_office'],array[$2]::uuid[]) as value",
+    [manager, site],
+  );
+
+  await role(admin);
+  expect(await siteAccess(office)).toBe(true);
+  expect(await siteAccess(created)).toBe(false);
+  expect(await query("select public.can_manage_construction_sites() as value")).toBe(false);
+  expect(await paymentAccess(office)).toMatchObject({ allowed: false, export: false });
+  expect(await request("access", {}, office)).toMatchObject({ capabilities: [] });
+  await expect(grants(office, admin, ["view"], true)).rejects.toThrow(/Developer access/);
+  await expect(paymentAccess(created)).rejects.toThrow(/Work location access/);
+
+  await role(manager);
+  expect(await siteAccess(site)).toBe(true);
+  expect(await siteAccess(office)).toBe(true);
+  expect(await siteAccess(created)).toBe(false);
+  await expect(
+    query(
+      "insert into public.sites(code,name) values('AUTH-NO','Denied site') returning id as value",
+    ),
+  ).rejects.toThrow(/row-level security/);
+  await expect(grants(site, manager, ["view"], true)).rejects.toThrow(/Developer access/);
+
+  await role(developer);
+  await expect(grants(created, manager, ["view"], true)).rejects.toThrow(
+    /department and work location/,
+  );
+  await expect(grants(office, admin, ["export"], null)).rejects.toThrow(/require View payroll/);
+  expect(await grants(office, admin, ["view", "export"], null)).toMatchObject({ payment: false });
+  expect(await grants(site, manager, null, true)).toMatchObject({ payroll: [], payment: true });
+
+  await role(admin);
+  expect(await request("access", {}, office)).toMatchObject({ capabilities: ["view", "export"] });
+  expect(await paymentAccess(office)).toMatchObject({ allowed: false, export: false });
+  await role(manager);
+  expect(await paymentAccess(site)).toMatchObject({ allowed: true, export: false });
+  expect(await request("access", {}, site)).toMatchObject({ capabilities: [] });
+  expect(await paymentAccess(office)).toMatchObject({ allowed: false, export: false });
+  await role(developer);
+  await grants(site, manager, ["view", "export"], null);
+  await role(manager);
+  expect(await paymentAccess(site)).toMatchObject({ allowed: true, export: true });
+  await role(developer);
+  await query("select public.manage_account($1,'active','manager',array['head_office']) as value", [
+    manager,
+  ]);
+  await role(manager);
+  await expect(paymentAccess(site)).rejects.toThrow(/Work location access/);
+  expect(await request("access", {}, site)).toMatchObject({ capabilities: [] });
+  await expect(
+    query("select details as value from payroll_private.employee_payment_details"),
+  ).rejects.toThrow(/permission denied/);
+  await role(developer);
+  expect(await grants(site, manager, [], false)).toMatchObject({
+    workLocationAccess: false,
+    payroll: [],
+    payment: false,
+  });
+
+  await db.exec("reset role");
+  expect(
+    await query("select public.has_department($1,'future_department') as value", [developer]),
+  ).toBe(true);
+  expect(
+    await query("select public.has_department($1,'future_department') as value", [admin]),
+  ).toBe(false);
+  expect(
+    await query(
+      "select exists(select from payroll_private.employee_payment_access where user_id=$1 and site_id=$2) as value",
+      [developer, created],
+    ),
+  ).toBe(false);
+  await db.query("update public.account_access set status='suspended' where user_id=$1", [
+    developer,
+  ]);
+  await role(developer);
+  expect(await siteAccess(office)).toBe(false);
+  await expect(paymentAccess(office)).rejects.toThrow(/Work location access/);
+  await db.exec("reset role");
+  await db.query("update public.account_access set status='active' where user_id=$1", [developer]);
+}, 30_000);
+
+it("blocks cross-department exception decisions, GPS bypass and edits to finalized attendance", async () => {
+  await db.exec("reset role");
+  const pending = await query<string>(
+    `insert into public.attendance_batches
+      (client_ref,site_id,mode,event,work_date,submitted_by,latitude,longitude,gps_verified,exception_status)
+    values(gen_random_uuid(),$1,'qr','morning_in','2025-02-01',$2,23,90,false,'pending') returning id as value`,
+    [site, manager],
+  );
+  await role(admin);
+  await expect(
+    query("select public.review_exception($1,false) as value", [pending]),
+  ).rejects.toThrow(/Site Office admin access/);
+  await role(developer);
+  await expect(
+    query("select public.review_exception($1,true) as value", [pending]),
+  ).rejects.toThrow(/requires verified GPS/);
+  await query("select public.review_exception($1,false) as value", [pending]);
+
+  await db.exec("reset role");
+  const locked = await query<{ site: string; worker: string; date: string }>(`
+    select jsonb_build_object('site',l.site_id,'worker',l.employee_id,'date',l.month) as value
+    from payroll_private.liabilities l join public.employees e on e.id=l.employee_id and e.site_id=l.site_id
+    join public.sites s on s.id=l.site_id and s.department='site_office'
+    where l.status in ('approved','paid','partially_paid') order by l.month limit 1`);
+  expect(locked).toBeDefined();
+  await role(developer);
+  await query(
+    "select public.manage_account($1,'active','manager',array['site_office'],array[$2]::uuid[]) as value",
+    [manager, locked.site],
+  );
+  await role(manager);
+  const correction = await query<string>(
+    `insert into public.attendance_corrections
+    (employee_id,site_id,work_date,event,remove,reason,requested_by)
+    values($1,$2,$3,'morning_in',true,'Synthetic correction',$4) returning id as value`,
+    [locked.worker, locked.site, locked.date, manager],
+  );
+  await role(developer);
+  await expect(
+    db.query("update public.attendance_corrections set status='approved' where id=$1", [
+      correction,
+    ]),
+  ).rejects.toThrow(/Finalized payroll protects/);
+  await expect(
+    db.query(
+      `insert into public.overtime_approvals (employee_id,site_id,work_date,minutes,status,decided_by)
+    values($1,$2,$3,30,'approved',$4)`,
+      [locked.worker, locked.site, locked.date, developer],
+    ),
+  ).rejects.toThrow(/Finalized payroll protects/);
+  await db.query("update public.attendance_corrections set status='rejected' where id=$1", [
+    correction,
+  ]);
+}, 30_000);

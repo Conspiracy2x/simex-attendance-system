@@ -11,7 +11,7 @@ import {
 
 import { canAdministerSites, type AccessState } from "@/lib/access";
 import { dhakaNow } from "@/lib/attendance-rules";
-import { SLOW_STALE_MS, fetchSites, soKeys, type Site } from "@/lib/site-office";
+import { fetchSites, soKeys, type Site } from "@/lib/site-office";
 
 interface SiteOfficeValue {
   access: AccessState;
@@ -42,11 +42,13 @@ export function SiteOfficeProvider({
   const query = useQuery({
     queryKey: [...soKeys.sites, access.userId],
     queryFn: fetchSites,
-    staleTime: SLOW_STALE_MS,
+    refetchOnWindowFocus: "always",
+    refetchInterval: 30_000,
   });
+  const selectionKey = `${STORAGE_KEY}:${access.userId}:${department}`;
   const [siteId, setSiteIdState] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY);
+      return localStorage.getItem(selectionKey);
     } catch {
       return null;
     }
@@ -73,14 +75,17 @@ export function SiteOfficeProvider({
       window.removeEventListener("offline", off);
     };
   }, []);
-  const setSiteId = useCallback((id: string) => {
-    setSiteIdState(id);
-    try {
-      localStorage.setItem(STORAGE_KEY, id);
-    } catch {
-      /* the choice just will not be remembered */
-    }
-  }, []);
+  const setSiteId = useCallback(
+    (id: string) => {
+      setSiteIdState(id);
+      try {
+        localStorage.setItem(selectionKey, id);
+      } catch {
+        /* the choice just will not be remembered */
+      }
+    },
+    [selectionKey],
+  );
   const value = useMemo<SiteOfficeValue>(() => {
     const transferSites = query.data ?? [];
     const sites = transferSites.filter(

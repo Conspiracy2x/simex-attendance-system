@@ -31,7 +31,7 @@ export const searchPlaces = createServerFn({ method: "POST" })
   .inputValidator((value) => input.parse(value))
   .handler(async ({ context, data }): Promise<{ results: PlaceResult[]; error: string | null }> => {
     const apiKey = process.env["GEOAPIFY_API_KEY"];
-    const { data: allowed, error } = await context.supabase.rpc("is_site_admin");
+    const { data: allowed, error } = await context.supabase.rpc("can_manage_construction_sites");
     if (!apiKey || error || !allowed) return { results: [], error: unavailable };
 
     const [latitude, longitude] = data.near ?? [23.8103, 90.4125];
