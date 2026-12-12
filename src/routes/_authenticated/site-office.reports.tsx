@@ -181,7 +181,7 @@ function ReportsView({ site }: { site: Site }) {
                 l.s.earlyDeparture,
                 l.s.breakMinutes ?? "",
                 l.s.worked,
-                f.overtime || "",
+                f.overtime,
                 f.working ? "Yes" : "",
                 f.missing.map((m) => EVENT_LABELS[m]).join(", "),
                 l.s.corrected ? "Yes" : "",

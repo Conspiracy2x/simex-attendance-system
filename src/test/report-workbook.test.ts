@@ -34,6 +34,43 @@ describe("employee information and report values", () => {
     expect(sheet.data[4]?.[1]).toMatchObject({ fontWeight: "bold", value: 14445 / 1440 });
   });
 
+  it("keeps every report cell bordered and uses elapsed time with the correct unit labels", () => {
+    const cases = [
+      [0, '[m]" minutes"'],
+      [1, '[m]" minute"'],
+      [50, '[m]" minutes"'],
+      [60, '[h]" hour"'],
+      [61, '[h]" hour "m" minute"'],
+      [80, '[h]" hour "m" minutes"'],
+      [90, '[h]" hour "m" minutes"'],
+      [480, '[h]" hours"'],
+      [14400, '[h]" hours"'],
+      [14445, '[h]" hours "m" minutes"'],
+    ] as const;
+    const headers = ["Employee", "Worked minutes", "Break (min)", "Check-in", "Gross (BDT)"];
+    const sheet = reportSheet({
+      title: "Working hours",
+      headers,
+      rows: cases.map(([minutes]) => ["Employee", minutes, null, "7:00 AM", "1250.50"]),
+      totals: ["Total", 14400],
+    });
+    const [heading, ...rows] = sheet.data.slice(2);
+    const style = { borderStyle: "thin", borderColor: "#000000", backgroundColor: "#FFFFFF" };
+    for (const cell of heading ?? []) expect(cell).toMatchObject({ ...style, fontWeight: "bold" });
+    for (const row of rows) {
+      expect(row).toHaveLength(headers.length);
+      for (const cell of row) expect(cell).toMatchObject(style);
+    }
+    cases.forEach(([minutes, format], index) => {
+      expect(rows[index]?.[1]).toMatchObject({ value: minutes / 1440, format });
+      expect(rows[index]?.[2]).toMatchObject({ value: "" });
+      expect(rows[index]?.[3]).toMatchObject({ value: "7:00 AM" });
+      expect(rows[index]?.[4]).toMatchObject({ value: 1250.5, format: "#,##0.00" });
+    });
+    for (const cell of rows.at(-1) ?? []) expect(cell).toMatchObject({ fontWeight: "bold" });
+    expect(rows.at(-1)?.[1]).toMatchObject({ value: 10, format: '[h]" hours"' });
+  });
+
   it("keeps old employee imports compatible and requires payment permission for optional sensitive fields", () => {
     const file = readImportDrafts([
       ["Employee ID", "Name", "Mobile", "Email", "Bank account number"],
