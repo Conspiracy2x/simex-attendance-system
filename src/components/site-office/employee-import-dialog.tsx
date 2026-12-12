@@ -1,3 +1,5 @@
+import { importEmployeesWithPayment, useEmployeePaymentAccess } from "@/lib/employee-information";
+import { PAYMENT_FIELDS } from "@/lib/employee-fields";
 import { useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
@@ -65,10 +67,30 @@ async function readTable(file: File): Promise<string[][]> {
   if (/\.csv$/i.test(file.name)) return parseCsv(await file.text());
   const { readSheet } = await import("read-excel-file/browser");
   const sheet = await readSheet(file);
-  return sheet.map((row) =>
-    row.map((cell) =>
-      cell === null ? "" : cell instanceof Date ? cell.toISOString().slice(0, 10) : String(cell),
+  const textOnly = new Set<string>(
+    [PAYMENT_FIELDS.bank_number, PAYMENT_FIELDS.bkash_number, PAYMENT_FIELDS.routing].map((value) =>
+      value.toLowerCase(),
     ),
+  );
+  return sheet.map((row, rowIndex) =>
+    row.map((cell, column) => {
+      if (
+        rowIndex &&
+        typeof cell === "number" &&
+        textOnly.has(String(sheet[0]?.[column]).trim().toLowerCase())
+      )
+        return "Re-enter as text";
+      const value =
+        cell === null ? "" : cell instanceof Date ? cell.toISOString().slice(0, 10) : String(cell);
+      if (
+        rowIndex &&
+        typeof cell === "number" &&
+        /^(?:mobile|emergency contact number)$/i.test(String(sheet[0]?.[column]).trim()) &&
+        /^1\d{9}$/.test(value)
+      )
+        return `0${value}`;
+      return value;
+    }),
   );
 }
 
@@ -107,6 +129,8 @@ export function EmployeeImportDialog({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
+  const paymentAccess = useEmployeePaymentAccess(site.id);
+  const allowPayment = paymentAccess.data?.allowed === true;
   const [drafts, setDrafts] = useState<ImportDraft[] | null>(null);
   const [knownTeams, setKnownTeams] = useState(teams);
   const [foundCodes, setFoundCodes] = useState<string[]>([]);
@@ -134,19 +158,20 @@ export function EmployeeImportDialog({
   );
   const result = useMemo(() => {
     if (!drafts) return null;
-    const entries = validateImport(drafts, existingCodes, knownTeams);
+    const entries = validateImport(drafts, existingCodes, knownTeams, allowPayment);
     if (!excluded.size) return entries;
     const selected = validateImport(
       drafts.filter((row) => !excluded.has(row.line)),
       existingCodes,
       knownTeams,
+      allowPayment,
     );
     const byLine = new Map(selected.entries.map((row) => [row.line, row]));
     return {
       ...selected,
       entries: entries.entries.map((row) => byLine.get(row.line) ?? row),
     };
-  }, [drafts, excluded, existingCodes, knownTeams]);
+  }, [drafts, excluded, existingCodes, knownTeams, allowPayment]);
   const filtered = useMemo(
     () => result?.entries.filter((row) => matchesImportFilter(filter, rowStatus(row))) ?? [],
     [filter, result],
@@ -248,6 +273,7 @@ export function EmployeeImportDialog({
         drafts.filter((row) => !excluded.has(row.line)),
         existingCodes,
         freshTeams,
+        allowPayment,
       );
       if ([...fresh.missingTeams.keys()].some((key) => !result.missingTeams.has(key))) {
         setConfirmedTeams(false);
@@ -277,14 +303,19 @@ export function EmployeeImportDialog({
       const finalTeams = names.length ? await fetchTeams(site.id) : freshTeams;
       setKnownTeams(finalTeams);
       const byName = importTeamIndex(finalTeams);
-      const records = fresh.newEmployees.flatMap(({ employee, missingTeamKey }) => {
+      const records = fresh.newEmployees.flatMap(({ employee, missingTeamKey, payment }) => {
         if (!employee) return [];
         const team = missingTeamKey ? byName.get(missingTeamKey) : undefined;
         if (missingTeamKey && !team)
           throw new Error(
             "A team could not be matched after creation. Review the site’s teams and try again.",
           );
-        return [{ ...employee, team_id: team?.id ?? employee.team_id, site_id: site.id }];
+        return [
+          {
+            record: { ...employee, team_id: team?.id ?? employee.team_id, site_id: site.id },
+            payment,
+          },
+        ];
       });
 
       const rowsByCode = new Map(
@@ -294,21 +325,32 @@ export function EmployeeImportDialog({
         const batch = records.slice(start, start + INSERT_BATCH);
         setProgress(`Saving employees (${start} of ${records.length})…`);
         try {
-          const saved = unwrap(
-            await supabase
-              .from("employees")
-              .upsert(batch, { onConflict: "employee_code", ignoreDuplicates: true })
-              .select("employee_code"),
-          );
+          const saved = batch.some((entry) => entry.payment)
+            ? await importEmployeesWithPayment(
+                site.id,
+                batch.map(({ record, payment }) => ({
+                  ...record,
+                  ...(payment ? { payment } : {}),
+                })),
+              )
+            : unwrap(
+                await supabase
+                  .from("employees")
+                  .upsert(
+                    batch.map(({ record }) => record),
+                    { onConflict: "employee_code", ignoreDuplicates: true },
+                  )
+                  .select("employee_code"),
+              );
           added += saved.length;
           const savedCodes = new Set(saved.map((record) => record.employee_code));
-          for (const record of batch) {
+          for (const { record } of batch) {
             const row = rowsByCode.get(record.employee_code);
             if (row && !savedCodes.has(record.employee_code))
               skippedAtSave.push(skippedRow(row, "Employee code was already saved."));
           }
         } catch (error) {
-          for (const record of batch) {
+          for (const { record } of batch) {
             const row = rowsByCode.get(record.employee_code);
             if (row)
               skippedAtSave.push(
@@ -316,7 +358,7 @@ export function EmployeeImportDialog({
               );
           }
           failed.push(
-            `Employee IDs ${batch[0]?.employee_code}–${batch.at(-1)?.employee_code}: ${friendlyError(error)}`,
+            `Employee IDs ${batch[0]?.record.employee_code}–${batch.at(-1)?.record.employee_code}: ${friendlyError(error)}`,
           );
         }
       }
@@ -511,6 +553,7 @@ export function EmployeeImportDialog({
               <EditImportRow
                 key={editing.line}
                 entry={editing}
+                allowPayment={allowPayment}
                 busy={busy}
                 onCancel={() => setEditLine(null)}
                 onSave={(values) => void saveEdit(editing, values)}
@@ -537,6 +580,11 @@ export function EmployeeImportDialog({
                             {row.status === "existing" ? (
                               <p>Already exists. This record will be skipped.</p>
                             ) : null}
+                            {row.payment && (
+                              <p className="text-muted-foreground">
+                                Payment details included (masked in preview).
+                              </p>
+                            )}
                             {row.problems.length > 0 ? (
                               <p className="text-destructive">{row.problems.join(" ")}</p>
                             ) : null}
@@ -651,11 +699,13 @@ export function EmployeeImportDialog({
 
 function EditImportRow({
   entry,
+  allowPayment,
   busy,
   onCancel,
   onSave,
 }: {
   entry: ImportEntry;
+  allowPayment: boolean;
   busy: boolean;
   onCancel: () => void;
   onSave: (values: ImportValues) => void;
@@ -676,6 +726,8 @@ function EditImportRow({
       ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         {IMPORT_HEADERS.map((name, index) => {
+          if (!allowPayment && Object.values(PAYMENT_FIELDS).some((column) => column === name))
+            return null;
           const id = `import-field-${index}`;
           return (
             <Field

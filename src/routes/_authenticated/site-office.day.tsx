@@ -321,9 +321,15 @@ function WorkerDay({ row, team, onOpen }: { row: BoardRow; team: string; onOpen:
       <span className="flex flex-wrap gap-1.5">
         {f.working ? <Pill tone="brand">Working now</Pill> : null}
         {f.onBreak ? <Pill>On break</Pill> : null}
-        {s.lateMorning > 0 ? <Pill tone="warn">Late morning {s.lateMorning} min</Pill> : null}
-        {s.lateAfternoon > 0 ? <Pill tone="warn">Late afternoon {s.lateAfternoon} min</Pill> : null}
-        {s.earlyDeparture > 0 ? <Pill tone="warn">Left early {s.earlyDeparture} min</Pill> : null}
+        {s.lateMorning > 0 ? (
+          <Pill tone="warn">Late morning {formatDuration(s.lateMorning)}</Pill>
+        ) : null}
+        {s.lateAfternoon > 0 ? (
+          <Pill tone="warn">Late afternoon {formatDuration(s.lateAfternoon)}</Pill>
+        ) : null}
+        {s.earlyDeparture > 0 ? (
+          <Pill tone="warn">Left early {formatDuration(s.earlyDeparture)}</Pill>
+        ) : null}
         {s.breakMinutes !== null ? <Pill>Break {formatDuration(s.breakMinutes)}</Pill> : null}
         {s.worked > 0 ? <Pill>Worked {formatDuration(s.worked)}</Pill> : null}
         {f.overtime > 0 ? (

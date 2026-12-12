@@ -94,11 +94,15 @@ export function formatClockText(clock: string): string {
 export function clockTo12Hour(text: string): string {
   return text.replace(/\b([01]\d|2[0-3]):([0-5]\d)(?!\s*[AP]M)\b/g, (m) => formatClockText(m));
 }
-export function formatDuration(minutes: number): string {
-  if (minutes <= 0) return "0m";
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return h === 0 ? `${m}m` : m === 0 ? `${h}h` : `${h}h ${m}m`;
+export function formatDuration(minutes: number, compact = false): string {
+  const total = Number.isFinite(minutes) ? Math.max(0, Math.round(minutes)) : 0;
+  const hours = Math.floor(total / 60);
+  const remainder = total % 60;
+  if (compact) return hours ? `${hours}h${remainder ? ` ${remainder}m` : ""}` : `${remainder}m`;
+  const parts = [];
+  if (hours) parts.push(`${hours} ${hours === 1 ? "hour" : "hours"}`);
+  if (remainder || !hours) parts.push(`${remainder} ${remainder === 1 ? "minute" : "minutes"}`);
+  return parts.join(" ");
 }
 
 const DHAKA_OFFSET_MS = 6 * 3600 * 1000;

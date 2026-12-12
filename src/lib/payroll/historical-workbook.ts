@@ -1,3 +1,4 @@
+import { reportSheet } from "../report-workbook";
 import { punchMinutes } from "@/lib/reviewed-attendance";
 import type { EmployeeMatch, WorkbookCell } from "./import-preview";
 import { HISTORICAL_STATUSES, type HistoricalAttendanceRow } from "./historical-types";
@@ -287,11 +288,7 @@ export async function downloadAttendanceTemplate() {
   const { default: writeExcel } = await import("write-excel-file/browser");
   const headings = Object.values(HISTORY_FIELDS);
   await writeExcel([
-    {
-      sheet: "Daily Attendance",
-      columns: headings.map((value) => ({ width: value.length + 4 })),
-      data: [headings.map((value) => ({ value, fontWeight: "bold" as const }))],
-    },
+    reportSheet({ sheet: "Daily Attendance", headers: headings, rows: [] }),
     {
       sheet: "Instructions",
       columns: [{ width: 108 }],

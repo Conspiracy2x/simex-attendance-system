@@ -1,3 +1,5 @@
+import { downloadReportWorkbook, reportDuration, reportTotals } from "@/lib/report-workbook";
+import { formatDuration } from "@/lib/attendance-rules";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
@@ -13,14 +15,7 @@ import { formatMoney } from "@/lib/payroll/money";
 import type { SavedPayrollPolicy } from "@/lib/payroll/policy-settings";
 import { salaryMethodName, type SalaryRevision } from "@/lib/payroll/presentation";
 import { runPayroll, runPayrollBatch } from "@/lib/payroll/payroll.functions";
-import {
-  downloadBlob,
-  fetchEmployees,
-  fetchStaff,
-  fetchTeams,
-  friendlyError,
-  soKeys,
-} from "@/lib/site-office";
+import { fetchEmployees, fetchStaff, fetchTeams, friendlyError, soKeys } from "@/lib/site-office";
 import { useSiteOffice } from "./context";
 import { fetchHistoricalSalaryTotals } from "@/lib/reviewed-attendance";
 import { HistoricalAttendanceLink } from "./historical-attendance-link";
@@ -577,9 +572,21 @@ export function PayrollWorkspace({
         heading.textContent = `SIMEX Bangladesh · ${site?.name ?? ""} ${employeeId ? "salary slip" : REPORT_NAMES[kind]} · ${month}`;
         report.append(heading);
         const table = document.createElement("table");
-        for (const row of rows) {
-          const line = table.insertRow();
-          for (const fieldValue of row) line.insertCell().textContent = fieldValue;
+        const header = table.createTHead().insertRow();
+        for (const label of rows[0] ?? []) {
+          const cell = document.createElement("th");
+          cell.textContent = label.replace(/ minutes$/i, "");
+          header.append(cell);
+        }
+        const body = table.createTBody();
+        for (const row of rows.slice(1)) {
+          const line = body.insertRow();
+          row.forEach((value, index) => {
+            line.insertCell().textContent =
+              value && reportDuration(rows[0]?.[index] ?? "")
+                ? formatDuration(Number(value))
+                : value;
+          });
         }
         report.append(table);
         const rules = document.createElement("style");
@@ -595,26 +602,14 @@ export function PayrollWorkspace({
           report.remove();
         }
       } else {
-        const { default: writeExcel } = await import("write-excel-file/browser");
-        const headings = table.columns.map((value) => ({
-          value,
-          fontWeight: "bold" as const,
-          color: "#FFFFFF",
-          backgroundColor: "#142B4A",
-        }));
-        const cells = table.rows.map((row) =>
-          row.map((value, index) => {
-            const column = table.columns[index];
-            if (!value || !/^-?\d+(?:\.\d{2})?$/.test(value)) return value;
-            if (column?.endsWith("(BDT)")) return { value: Number(value), format: "0.00" };
-            if (column?.endsWith(" minutes")) return Number(value);
-            return value;
-          }),
-        );
-        downloadBlob(
-          await writeExcel([{ sheet: "SIMEX Payroll", data: [headings, ...cells] }]).toBlob(),
-          `simex-payroll-${kind}-${month}.xlsx`,
-        );
+        await downloadReportWorkbook(`simex-payroll-${kind}-${month}.xlsx`, {
+          title: REPORT_NAMES[kind],
+          context: `${site?.name ?? "SIMEX"} · ${month}`,
+          headers: table.columns,
+          rows: table.rows,
+          sheet: "SIMEX Payroll",
+          ...(table.rows.length ? { totals: reportTotals(table.columns, table.rows) } : {}),
+        });
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Unable to export payroll.");
@@ -1685,9 +1680,15 @@ function ReportResults({ kind, records }: { kind: ReportKind; records: Report[] 
               </summary>
               <dl className="mt-2 grid grid-cols-2 gap-2">
                 {row.slice(2).map((value, index) => (
-                  <div key={columns[index + 2]} className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">{columns[index + 2]}</dt>
-                    <dd className="break-words">{value || "—"}</dd>
+                  <div key={columns[index + 2]?.replace(/ minutes$/i, "")} className="min-w-0">
+                    <dt className="text-xs text-muted-foreground">
+                      {columns[index + 2]?.replace(/ minutes$/i, "")}
+                    </dt>
+                    <dd className="break-words">
+                      {value && reportDuration(columns[index + 2] ?? "")
+                        ? formatDuration(Number(value))
+                        : value || "—"}
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -1701,7 +1702,7 @@ function ReportResults({ kind, records }: { kind: ReportKind; records: Report[] 
             <tr>
               {columns.map((column) => (
                 <th scope="col" className="p-3" key={column}>
-                  {column}
+                  {column.replace(/ minutes$/i, "")}
                 </th>
               ))}
             </tr>
@@ -1711,7 +1712,9 @@ function ReportResults({ kind, records }: { kind: ReportKind; records: Report[] 
               <tr key={index} className="border-t">
                 {row.map((cell, column) => (
                   <td key={column} className="p-3">
-                    {cell}
+                    {cell && reportDuration(columns[column] ?? "")
+                      ? formatDuration(Number(cell))
+                      : cell}
                   </td>
                 ))}
               </tr>

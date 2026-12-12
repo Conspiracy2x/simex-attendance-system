@@ -1,3 +1,4 @@
+import { formatDuration } from "../attendance-rules";
 import { formatMoney, roundRatio } from "./money";
 
 export type SalaryRevision = {
@@ -27,10 +28,7 @@ const methodNames: Record<string, string> = {
 export const salaryMethodName = (method: string) => methodNames[method] ?? method;
 
 export function hoursAndMinutes(minutes?: number | null) {
-  if (minutes == null) return "—";
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return `${hours}h${rest ? ` ${rest}m` : ""}`;
+  return minutes == null ? "—" : formatDuration(minutes);
 }
 
 export function salaryRates(revision: SalaryRevision) {

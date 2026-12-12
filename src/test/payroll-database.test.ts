@@ -810,3 +810,110 @@ it("scopes Head Office data and reuses attendance, transfers and the payroll cal
     ),
   ).toBe(2);
 }, 30_000);
+
+it("protects confidential employee payment information independently of the employee roster", async () => {
+  await db.exec("reset role");
+  const before = await query("select count(*)::int as value from public.employees");
+  await db.exec(
+    readFileSync("supabase/migrations/20261212093000_employee_information.sql", "utf8"),
+  );
+  expect(await query("select count(*)::int as value from public.employees")).toBe(before);
+  await role(developer);
+  const office = await query<string>(
+    "select id as value from public.sites where department='head_office'",
+  );
+  const workerId = await query<string>(
+    "select id as value from public.employees where employee_code='HO-T1'",
+  );
+  const currentSite = await query<string>(
+    "select site_id as value from public.employees where id=$1",
+    [workerId],
+  );
+  const call = (action: string, subject = workerId, payload: object = {}, location = currentSite) =>
+    query("select public.employee_payment_request($1,$2,$3,$4) as value", [
+      location,
+      action,
+      subject,
+      JSON.stringify(payload),
+    ]);
+  await expect(call("reveal")).rejects.toThrow(/Employee payment access required/);
+  await call("grant", developer);
+  const details = {
+    method: "bank",
+    bank_name: "Example Bank",
+    bank_number: "0012345678",
+    routing: "012345678",
+  };
+  await call("save", workerId, details);
+  expect(await call("masked")).toMatchObject({ bank_number: "•••• 5678", routing: "•••• 5678" });
+  expect(await call("reveal")).toEqual(details);
+  expect(await call("export")).toEqual(details);
+  await db.query("update public.employees set profile_details=$2 where id=$1", [
+    workerId,
+    JSON.stringify({ email: "worker@example.test", emergency_mobile: "01700000000" }),
+  ]);
+  await expect(
+    db.query("update public.employees set profile_details=$2 where id=$1", [
+      workerId,
+      JSON.stringify({ bank_number: "0012345678" }),
+    ]),
+  ).rejects.toThrow(/employee_profile_details_valid/);
+
+  await role(manager);
+  await expect(call("reveal")).rejects.toThrow(/Employee payment access required/);
+  await expect(call("grant", manager)).rejects.toThrow(/Developer access required/);
+  await expect(
+    query("select details as value from payroll_private.employee_payment_details"),
+  ).rejects.toThrow(/permission denied/);
+  expect(
+    await query("select profile_details->>'email' as value from public.employees where id=$1", [
+      workerId,
+    ]),
+  ).toBe("worker@example.test");
+
+  await role(developer);
+  await call("grant", manager);
+  await role(manager);
+  expect(await call("reveal")).toEqual(details);
+  await expect(call("export")).rejects.toThrow(/Payroll export permission required/);
+  await expect(call("save", workerId, details, office)).rejects.toThrow(
+    /Employee payment access required/,
+  );
+  const importRecord = {
+    employee_code: "PAY-TEST",
+    full_name: "Synthetic payment details",
+    department: "",
+    designation: "",
+    employment_type: "daily",
+    mobile_number: "",
+  };
+  const importBatch = (rows: object[]) =>
+    query("select public.import_employees_with_payment($1,$2) as value", [
+      currentSite,
+      JSON.stringify(rows),
+    ]);
+  await expect(
+    importBatch([{ ...importRecord, payment: { bank_number: 123 } }, importRecord]),
+  ).rejects.toThrow(/must be text/);
+  expect(
+    await query(
+      "select count(*)::int as value from public.employees where employee_code='PAY-TEST'",
+    ),
+  ).toBe(0);
+  expect(
+    await importBatch([
+      { ...importRecord, payment: { method: "bkash", bkash_number: "01700000000" } },
+    ]),
+  ).toEqual([{ employee_code: "PAY-TEST" }]);
+  expect(await importBatch([{ ...importRecord, payment: { method: "cash" } }])).toEqual([]);
+
+  await role(developer);
+  await call("revoke", manager);
+  expect(
+    await query(
+      "select count(*)::int as value from public.audit_logs where action like 'employee_payment%' and details::text like '%0012345678%'",
+    ),
+  ).toBe(0);
+  await role(manager);
+  await expect(call("reveal")).rejects.toThrow(/Employee payment access required/);
+}, 30_000);

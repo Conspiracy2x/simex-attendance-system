@@ -505,13 +505,15 @@ describe("QR scan feedback", () => {
   it("marks arrivals after 7:00 AM and 2:00 PM as late", () => {
     expect(punctuality("morning_in", at("07:00"), DEFAULT_POLICY).text).toBe("On time");
     expect(punctuality("morning_in", at("07:12"), DEFAULT_POLICY)).toEqual({
-      text: "Late by 12m",
+      text: "Late by 12 minutes",
       tone: "warn",
     });
-    expect(punctuality("afternoon_in", at("14:05"), DEFAULT_POLICY).text).toBe("Late by 5m");
+    expect(punctuality("afternoon_in", at("14:05"), DEFAULT_POLICY).text).toBe("Late by 5 minutes");
   });
   it("marks early departures and overtime eligibility from 5:31 PM", () => {
-    expect(punctuality("final_out", at("16:30"), DEFAULT_POLICY).text).toBe("Left 30m early");
+    expect(punctuality("final_out", at("16:30"), DEFAULT_POLICY).text).toBe(
+      "Left 30 minutes early",
+    );
     expect(punctuality("final_out", at("17:30"), DEFAULT_POLICY).text).toBe("On time");
     expect(punctuality("final_out", at("17:31"), DEFAULT_POLICY).text).toBe("Overtime eligible");
   });

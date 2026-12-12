@@ -1,3 +1,4 @@
+import { downloadReportWorkbook, reportDuration, reportTotals } from "@/lib/report-workbook";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Download, Printer } from "lucide-react";
@@ -158,6 +159,7 @@ function ReportsView({ site }: { site: Site }) {
             "Corrected",
             "Attendance source",
             "Remarks",
+            "Overtime in progress",
           ],
           rows: lines
             .filter((l) => l.s.status !== "pending")
@@ -177,16 +179,15 @@ function ReportsView({ site }: { site: Site }) {
                 l.s.lateMorning,
                 l.s.lateAfternoon,
                 l.s.earlyDeparture,
-                l.s.breakMinutes === null ? "" : formatDuration(l.s.breakMinutes),
-                formatDuration(l.s.worked),
-                f.overtime > 0
-                  ? `${formatDuration(f.overtime)}${f.overtimeRunning ? " so far" : ""}`
-                  : "",
+                l.s.breakMinutes ?? "",
+                l.s.worked,
+                f.overtime || "",
                 f.working ? "Yes" : "",
                 f.missing.map((m) => EVENT_LABELS[m]).join(", "),
                 l.s.corrected ? "Yes" : "",
                 l.s.source ? source(l.s) : "",
                 l.s.remarks ?? "",
+                f.overtimeRunning && f.overtime > 0 ? "Yes" : "",
               ];
             }),
         };
@@ -331,8 +332,8 @@ function ReportsView({ site }: { site: Site }) {
             g.leave,
             g.incomplete,
             g.late,
-            formatDuration(g.worked),
-            formatDuration(g.overtime),
+            g.worked,
+            g.overtime,
           ]),
         };
       }
@@ -451,9 +452,15 @@ function ReportsView({ site }: { site: Site }) {
   const exportCsv = () => {
     if (!table) return;
     const rows = table.rows.map((row) =>
-      row.map((value) =>
-        typeof value === "string" && /^\s*[=+@-]/.test(value) ? `'${value}` : value,
-      ),
+      row.map((value, index) => {
+        if (
+          typeof value === "number" &&
+          /^(Break|Worked|Overtime)$/.test(table.head[index] ?? "")
+        ) {
+          return formatDuration(value);
+        }
+        return typeof value === "string" && /^\s*[=+@-]/.test(value) ? `'${value}` : value;
+      }),
     );
     downloadBlob(
       new Blob([`\uFEFF${toCsv([table.head, ...rows])}`], { type: "text/csv" }),
@@ -462,23 +469,16 @@ function ReportsView({ site }: { site: Site }) {
   };
   const exportXlsx = async () => {
     if (!table) return;
-    const { default: writeExcelFile } = await import("write-excel-file/browser");
-    const headings = table.head.map((value) => ({
-      value,
-      fontWeight: "bold" as const,
-      color: "#FFFFFF",
-      backgroundColor: "#142B4A",
-    }));
-    const workbook = writeExcelFile([
-      {
-        sheet: "SIMEX Attendance",
-        columns: table.head.map((value) => ({
-          width: Math.min(28, Math.max(13, value.length + 2)),
-        })),
-        data: [headings, ...table.rows],
-      },
-    ]);
-    downloadBlob(await workbook.toBlob(), `${fileBase}.xlsx`);
+    await downloadReportWorkbook(`${fileBase}.xlsx`, {
+      title: REPORTS[report],
+      context: `${site.name} · ${from} to ${to}`,
+      headers: table.head,
+      rows: table.rows,
+      sheet: "SIMEX Attendance",
+      ...(table.rows.length && table.head.some(reportDuration)
+        ? { totals: reportTotals(table.head, table.rows) }
+        : {}),
+    });
   };
   const preset = (kind: "today" | "week" | "month") => {
     if (kind === "today") setFrom(now.date);
@@ -638,8 +638,12 @@ function ReportsView({ site }: { site: Site }) {
                 <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t pt-2">
                   {row.map((value, column) => (
                     <div key={column} className="min-w-0">
-                      <dt className="text-xs text-muted-foreground">{table.head[column]}</dt>
-                      <dd className="break-words tabular-nums">{value ?? "—"}</dd>
+                      <dt className="text-xs text-muted-foreground">
+                        {durationLabel(table.head[column])}
+                      </dt>
+                      <dd className="break-words tabular-nums">
+                        {showCell(table.head[column], value)}
+                      </dd>
                     </div>
                   ))}
                 </dl>
@@ -652,7 +656,7 @@ function ReportsView({ site }: { site: Site }) {
                 <tr>
                   {table.head.map((h, i) => (
                     <th key={i} className="whitespace-nowrap px-2.5 py-2 font-medium">
-                      {h}
+                      {durationLabel(h)}
                     </th>
                   ))}
                 </tr>
@@ -662,7 +666,7 @@ function ReportsView({ site }: { site: Site }) {
                   <tr key={i} className="border-t">
                     {r.map((c, j) => (
                       <td key={j} className="whitespace-nowrap px-2.5 py-1.5 tabular-nums">
-                        {c}
+                        {showCell(table.head[j], c)}
                       </td>
                     ))}
                   </tr>
@@ -679,4 +683,13 @@ function ReportsView({ site }: { site: Site }) {
       )}
     </div>
   );
+}
+
+function durationLabel(label = "") {
+  return label.replace(/\s*\(min\)$/i, "");
+}
+function showCell(label = "", value: Cell) {
+  return typeof value === "number" && reportDuration(label)
+    ? formatDuration(value)
+    : (value ?? "—");
 }

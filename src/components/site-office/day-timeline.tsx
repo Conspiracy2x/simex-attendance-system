@@ -59,8 +59,8 @@ export function DayTimeline({
     ["Morning out", formatClock(ev.mo)],
     ["Afternoon in", formatClock(ev.ai)],
     ["Final out", formatClock(ev.fo)],
-    ["Late", facts.late > 0 ? `${facts.late} min` : "—"],
-    ["Left early", summary.earlyDeparture > 0 ? `${summary.earlyDeparture} min` : "—"],
+    ["Late", facts.late > 0 ? formatDuration(facts.late) : "—"],
+    ["Left early", summary.earlyDeparture > 0 ? formatDuration(summary.earlyDeparture) : "—"],
     ["Break", summary.breakMinutes === null ? "—" : formatDuration(summary.breakMinutes)],
     ["Worked", summary.worked > 0 ? formatDuration(summary.worked) : "—"],
     [
@@ -84,7 +84,7 @@ export function DayTimeline({
           </Pill>
           {facts.working ? <Pill tone="brand">Working now</Pill> : null}
           {facts.onBreak ? <Pill>On break</Pill> : null}
-          {facts.late > 0 ? <Pill tone="warn">Late {facts.late} min</Pill> : null}
+          {facts.late > 0 ? <Pill tone="warn">Late {formatDuration(facts.late)}</Pill> : null}
           {facts.missing.map((m) => (
             <Pill key={m} tone="bad">
               Missing {label(m).toLowerCase()}

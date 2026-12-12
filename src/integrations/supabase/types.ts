@@ -390,6 +390,7 @@ export type Database = {
           id: string
           joining_date: string | null
           mobile_number: string
+          profile_details: Json
           qr_token: string
           site_id: string
           status: string
@@ -408,6 +409,7 @@ export type Database = {
           id?: string
           joining_date?: string | null
           mobile_number?: string
+          profile_details?: Json
           qr_token?: string
           site_id: string
           status?: string
@@ -425,6 +427,7 @@ export type Database = {
           id?: string
           joining_date?: string | null
           mobile_number?: string
+          profile_details?: Json
           qr_token?: string
           site_id?: string
           status?: string
@@ -872,6 +875,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      employee_payment_request: {
+        Args: { p_site: string; p_action: string; p_subject?: string; p_payload?: Json }
+        Returns: Json
+      }
+      import_employees_with_payment: {
+        Args: { p_site: string; p_rows: Json }
+        Returns: Json
+      }
       attendance_days: {
         Args: {
           _employee_id?: string
