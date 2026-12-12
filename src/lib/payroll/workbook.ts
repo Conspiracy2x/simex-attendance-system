@@ -11,7 +11,7 @@ import {
 import { parseMoney } from "./money";
 
 const OFFICE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const MAX_COMPRESSED = 16 * 1024 * 1024;
+export const MAX_WORKBOOK_BYTES = 16 * 1024 * 1024;
 const MAX_XML = 48 * 1024 * 1024;
 const MAX_ROWS = 20_000;
 const MAX_COLUMNS = 256;
@@ -49,12 +49,14 @@ export async function downloadPayrollTemplate(mode: "structures" | "historical")
 }
 
 function documentFrom(data: Uint8Array | undefined) {
-  if (!data) throw new Error("A required Excel workbook part is missing.");
+  if (!data)
+    throw new Error("A required worksheet is missing. Save a fresh .xlsx workbook and try again.");
   const xml = new TextDecoder().decode(data);
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error("Unsupported XML in the Excel workbook.");
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml))
+    throw new Error("This Excel workbook is unsupported. Save it again as .xlsx.");
   const document = new DOMParser().parseFromString(xml, "application/xml");
   if (document.getElementsByTagName("parsererror").length)
-    throw new Error("Invalid Excel workbook XML.");
+    throw new Error("The Excel workbook appears damaged. Open and save a fresh copy in Excel.");
   return document;
 }
 
@@ -63,7 +65,9 @@ function richText(element: Element) {
 }
 
 export function readPayrollWorkbook(bytes: Uint8Array): Map<string, WorkbookCell[][]> {
-  if (bytes.byteLength > MAX_COMPRESSED) throw new Error("Use an Excel workbook under 16 MB.");
+  if (bytes.byteLength > MAX_WORKBOOK_BYTES) throw new Error("Use an Excel workbook up to 16 MB.");
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b)
+    throw new Error("This file is not a readable Excel workbook. Save it as .xlsx and try again.");
   let extracted = 0;
   const parts = unzipSync(bytes, {
     filter(file) {

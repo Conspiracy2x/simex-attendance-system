@@ -39,16 +39,18 @@ export function DayTimeline({
   facts,
   onClose,
 }: {
-  employee: Employee;
+  employee: Pick<Employee, "id" | "full_name" | "employee_code">;
   date: string;
   teamName: string;
-  summary: Summary;
+  summary: Summary & { remarks?: string };
   facts: DayFacts;
   onClose: () => void;
 }) {
+  const imported = summary.source === "excel";
   const timeline = useQuery({
     queryKey: soKeys.timeline(employee.id, date),
     queryFn: () => fetchTimeline(employee.id, date),
+    enabled: !imported,
   });
   const staff = useStaff();
   const who = (id: string | null) =>
@@ -82,6 +84,7 @@ export function DayTimeline({
           <Pill tone={summary.status === "present" ? "good" : "neutral"}>
             {STATUS_TEXT[summary.status]}
           </Pill>
+          {imported && <Pill>Historical Excel import</Pill>}
           {facts.working ? <Pill tone="brand">Working now</Pill> : null}
           {facts.onBreak ? <Pill>On break</Pill> : null}
           {facts.late > 0 ? <Pill tone="warn">Late {formatDuration(facts.late)}</Pill> : null}
@@ -100,7 +103,12 @@ export function DayTimeline({
           ))}
         </dl>
         <h3 className="text-sm font-semibold">Timeline</h3>
-        {timeline.isPending ? (
+        {imported ? (
+          <div className="grid gap-1 rounded-md border p-3 text-sm text-muted-foreground">
+            <p>These hours were imported from a workbook. No live GPS or photos were recorded.</p>
+            {summary.remarks && <p className="break-words">{summary.remarks}</p>}
+          </div>
+        ) : timeline.isPending ? (
           <PanelLoading />
         ) : timeline.isError ? (
           <PanelError onRetry={() => void timeline.refetch()} />

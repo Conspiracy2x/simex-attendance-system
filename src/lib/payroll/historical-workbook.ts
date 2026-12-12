@@ -201,6 +201,7 @@ export function reviewAttendanceDrafts(
   drafts: HistoryDraft[],
   roster: EmployeeMatch[],
   month: string,
+  today?: string,
 ) {
   const index = (key: "code" | "name") => {
     const lookup = new Map<string, EmployeeMatch[]>();
@@ -237,7 +238,9 @@ export function reviewAttendanceDrafts(
     const total = regularMinutes + additionalMinutes + overtimeMinutes;
     const status = statusValue(draft.status) || (total > 0 ? "present" : "absent");
     const issues: string[] = [];
-    if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
+    if (today && date && date >= today)
+      issues.push("Import only completed dates before today in Bangladesh.");
+    else if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
     if (!Number.isFinite(total) || total > 1440)
       issues.push("Enter nonnegative hours totaling at most 24 per day.");
     if (punches && (minutes === null || draft.regular || draft.additional || draft.overtime))

@@ -72,6 +72,12 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
             data = scope.get("sites", [site,office])
         elif path == "employees":
             data = workers
+            if "import_calls" in scope:
+                if req.method == "POST":
+                    scope["import_calls"].append(("employees", payload))
+                    data = [{"id": workers[0]["id"], "employee_code": row["employee_code"]} for row in payload]
+                elif "employee_code" in query:
+                    data = []
             if detailed_profile:
                 selected = office if office_id in query.get("site_id", [""])[0] else site
                 data = [{**workers[0], "full_name": "Synthetic Employee With a Long Full Name for Responsive Layout",
@@ -79,6 +85,15 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
                          "profile_details": {"email": "employee@example.test", "notes": "Synthetic profile data"}}]
                 if req.method == "PATCH":
                     data = {"id": workers[0]["id"]}
+        elif path == "reviewed_attendance_days" and "import_calls" in scope:
+            data = [
+                {**row, "source": "excel", "attendanceEmployee": {"name": "Transferred Import Worker", "code": "OLD-EMPLOYEE"}}
+                for kind, batch in scope["import_calls"] if kind == "historical"
+                for row in batch["p_rows"][:1]
+                if payload["p_site"] == batch["p_site"] and payload["p_from"] <= row["date"] <= payload["p_to"]
+            ]
+            for row in data:
+                row["employeeId"] = prefix + "000000000899"
         elif path == "reviewed_attendance_days" and detailed_profile:
             is_office = payload["p_site"] == office_id
             data = [{"date": today, "employeeId": workers[0]["id"], "regularMinutes": 80,
@@ -102,10 +117,16 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
         elif path == "historical_attendance_request":
             action = (payload or {}).get("p_action")
             data = [{"id": w["id"],"code":w["employee_code"],"name":w["full_name"],"teamId":w["team_id"]} for w in workers] if action in ("manual_roster","roster") else []
-            if action == "manual_check":
+            if action in ("manual_check", "check"):
                 data = [None for row in payload["p_rows"]]
             if action == "manual_save":
                 data = {"changed": len(payload["p_rows"])}
+            if action == "save" and "import_calls" in scope:
+                scope["import_calls"].append(("historical", payload))
+                data = {"saved": len(payload["p_rows"])}
+        elif path == "head_office_attendance" and payload.get("p_action") == "save" and "import_calls" in scope:
+            scope["import_calls"].append(("office", payload))
+            data = {"changed": len(payload["p_rows"])}
         elif path == "head_office_attendance":
             data = [{"id": w["id"], "code": w["employee_code"], "name": w["full_name"], "attendance": None} for w in workers]
         elif path == "historical_salary_totals":
@@ -113,6 +134,8 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
         elif path == "payroll_request":
             op = payload.get("operation")
             caps = ["view","structures","policies","reports","generate","approve","payments","import","export","adjustments","advances"] if role == "developer" else []
+            if op == "import" and "import_calls" in scope:
+                scope["import_calls"].append(("salary", payload))
             payroll_rows = [{**w,"status":liabilities[i]["status"] if i<2 else None,"category":"worker" if i<2 else None,
                              "net":liabilities[i]["net"] if i<2 else None,"paid":"0"} for i,w in enumerate(workers)]
             picked = (payload.get("payload") or {}).get("employeeId")
@@ -310,10 +333,185 @@ def check_permission_routes(browser):
         print(f"{role}: direct routes, account controls and financial access render as expected",flush=True)
         context.close()
 
+def check_import_screens(browser):
+    from datetime import timedelta
+    from io import BytesIO
+    from openpyxl import Workbook, load_workbook
+
+    def workbook(rows):
+        book = Workbook()
+        for row in rows:
+            book.active.append(row)
+        data = BytesIO()
+        book.save(data)
+        return data.getvalue()
+
+    yesterday = (datetime.fromisoformat(today) - timedelta(days=1)).date().isoformat()
+    earlier = (datetime.fromisoformat(today) - timedelta(days=2)).date().isoformat()
+    if earlier[:7] != today[:7]:
+        earlier = yesterday
+    history_header = ["Employee ID", "Date", "Regular Hours", "Additional Hours", "Overtime Hours", "Attendance Status", "Remarks"]
+    history_data = [
+        ["S-120", yesterday, 8, 0, 1, "present", "Synthetic register"],
+        ["S-121", earlier, 7, 1, 0, "present", "Synthetic register"],
+        ["S-122", today, 8, 0, 0, "present", "Today is not eligible"],
+        ["NO-MATCH", yesterday, 8, 0, 0, "present", "Correct this ID"],
+    ]
+    directory = Path(os.environ["SIMEX_UI_SCREENSHOTS"])
+    directory.mkdir(parents=True, exist_ok=True)
+
+    for width in (360, 390, 768, 1024, 1440, 1920):
+        calls = []
+        context = browser.new_context(viewport={"width": width, "height": 900}, accept_downloads=True)
+        setup(context, scope={"import_calls": calls})
+        page = context.new_page()
+        test_actions = width == 390
+        screenshot = width in (360, 1440)
+
+        def get_upload(name):
+            return page.locator(f'input[type=file][aria-label="{name}"]')
+
+        def choose(name, content, filename="synthetic-workbook.xlsx", media="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"):
+            upload = get_upload(name)
+            expect(upload).to_be_hidden()
+            upload.set_input_files({"name": filename, "mimeType": media, "buffer": content})
+
+        def capture(name, anchor=None):
+            assert_fits(page, name, width)
+            if anchor is not None:
+                anchor.scroll_into_view_if_needed()
+                assert anchor.evaluate("element => element.getBoundingClientRect().right <= window.innerWidth + 1")
+            if screenshot:
+                page.screenshot(path=directory/f"{name}-{width}.png", animations="disabled")
+
+        page.goto(local + "/site-office/salary?history=true", wait_until="domcontentloaded")
+        browse = page.get_by_role("button", name="Browse files")
+        expect(browse).to_be_enabled(timeout=20000)
+        expect(page.get_by_label("Month and year")).to_have_value(today[:7])
+        if test_actions:
+            with page.expect_download() as event:
+                page.get_by_role("button", name="Download Historical attendance template").click()
+            assert load_workbook(BytesIO(event.value.path().read_bytes())).active["A1"].value == "Employee ID"
+            choose("Historical attendance workbook", b"unsupported", "record.txt", "text/plain")
+            expect(page.get_by_text("Choose a supported file", exact=False)).to_be_visible()
+            choose("Historical attendance workbook", b"not an Excel archive")
+            expect(page.get_by_text("Could not prepare this file.")).to_be_visible()
+            page.get_by_role("button", name="Remove file").click()
+            expect(browse).to_be_enabled()
+            with page.expect_file_chooser() as chooser:
+                browse.press("Space")
+            chooser.value.set_files({"name": "attendance.xlsx", "mimeType": "application/octet-stream",
+                                     "buffer": workbook([history_header, *history_data])})
+        else:
+            choose("Historical attendance workbook", workbook([history_header, *history_data]), "December attendance with a particularly long filename for review.xlsx")
+        review = page.get_by_role("button", name="Prepare attendance preview")
+        expect(review).to_be_visible()
+        capture("site-attendance-upload", page.get_by_role("region", name="Historical attendance workbook"))
+        review.click()
+        expect(page.get_by_text("Import only completed dates before today in Bangladesh.").last).to_be_visible()
+        capture("site-attendance-review", page.get_by_role("heading", name="Review attendance"))
+        if test_actions:
+            row = page.locator("li").filter(has_text="NO-MATCH")
+            row.get_by_role("button", name="Edit row").click()
+            page.get_by_label("Employee ID", exact=True).last.fill("S-122")
+            page.get_by_role("button", name="Save row edits").click()
+            page.get_by_role("checkbox", name="Skip invalid, duplicate and unmatched rows").check()
+            page.get_by_role("button", name="Check selected rows").click()
+            page.get_by_role("checkbox", name="I reviewed the historical hours and employee matches").check()
+            page.get_by_role("button", name="Import 3 attendance records").click()
+            expect(page.get_by_role("heading", name="Import results")).to_be_visible()
+            history = [payload for kind, payload in calls if kind == "historical"]
+            assert len(history) == 1 and len(history[0]["p_rows"]) == 3
+            assert {row["date"] for row in history[0]["p_rows"]} == {yesterday, earlier}
+            assert history[0]["p_overtime_reviewed"] is False
+            page.goto(local + f"/site-office/day?date={yesterday}&status=present", wait_until="domcontentloaded")
+            page.get_by_role("button", name="Transferred Import Worker, open the full day").click(timeout=10000)
+            expect(page.get_by_role("dialog").get_by_text("Historical Excel import")).to_be_visible()
+            expect(page.get_by_role("dialog").get_by_text("No live GPS or photos", exact=False)).to_be_visible()
+            page.keyboard.press("Escape")
+            page.goto(local + "/site-office/overtime", wait_until="domcontentloaded")
+            expect(page.get_by_text("Transferred Import Worker", exact=False)).to_be_visible(timeout=10000)
+
+        page.goto(local + "/site-office/employees", wait_until="domcontentloaded")
+        page.get_by_role("button", name="Import Excel", exact=True).click(timeout=20000)
+        dialog = page.get_by_role("dialog")
+        expect(dialog.get_by_role("button", name="Browse files")).to_be_enabled()
+        employee_file = b"Employee ID,Name,Employment Type\nNEW-100,New Worker,permanent\n,Missing ID,not a real type"
+        choose("Employee spreadsheet", employee_file, "employee-import.csv", "text/csv")
+        expect(dialog.get_by_text("New Worker", exact=True)).to_be_visible()
+        capture("employee-import", dialog)
+        if test_actions:
+            dialog.get_by_role("button", name="Confirm import (1)").click()
+            expect(dialog.get_by_text("1 employees added.", exact=False)).to_be_visible()
+            assert len([call for call in calls if call[0] == "employees"]) == 1
+        page.keyboard.press("Escape")
+
+        page.goto(local + "/head-office?view=attendance", wait_until="domcontentloaded")
+        page.get_by_role("button", name="Import Excel", exact=True).click(timeout=20000)
+        head_header = ["Employee ID","Date","Status","Check-in","Checkout","Break (minutes)","Remarks"]
+        head_rows = [head_header, ["S-120", today, "absent", "", "", "", "Synthetic entry"],
+                     ["BAD-CODE", today, "absent", "", "", "", "Synthetic entry"]]
+        choose("Head Office Excel workbook", workbook(head_rows), "office-attendance.xlsx")
+        expect(page.get_by_text("Synthetic Worker A", exact=True).last).to_be_visible()
+        expect(page.get_by_text("Enter the ID of an employee assigned to Head Office on this date.")).to_be_visible()
+        capture("head-attendance-review", page.get_by_role("heading", name="Review attendance"))
+        if test_actions:
+            page.get_by_role("checkbox", name="Import valid rows only").check()
+            page.get_by_role("button", name="Confirm import (1)").click()
+            expect(page.get_by_text("Imported", exact=True)).to_be_visible()
+            assert len([call for call in calls if call[0] == "office"]) == 1
+
+        for department, endpoint in (("site", "/site-office/salary"), ("head", "/head-office?view=payroll")):
+            page.goto(local + endpoint, wait_until="domcontentloaded")
+            page.get_by_role("button", name="Employee Salaries", exact=True).click(timeout=20000)
+            page.get_by_role("button", name="Excel import", exact=True).click()
+            page.get_by_text("Import Excel workbook", exact=True).click()
+            expect(page.get_by_role("button", name="Browse files")).to_be_enabled()
+            if test_actions and department == "site":
+                with page.expect_download() as event:
+                    page.get_by_role("button", name="Download Salary structure template").click()
+                assert load_workbook(BytesIO(event.value.path().read_bytes())).active["A1"].value == "Employee ID"
+            capture(f"{department}-salary-structures", page.get_by_role("region", name="Salary Excel workbook"))
+            if test_actions and department == "site":
+                page.get_by_label("Effective date for blank rows", exact=False).fill("2026-01-01")
+                headers = ["Employee ID", "Name", "Category", "Method", "Custom basis", "Monthly Basic", "Monthly Hours",
+                           "Monthly Salary Days", "Daily Hours", "Hourly Rate", "Daily Rate", "Overtime Rate",
+                           "Food Allowance", "Mobile Allowance", "Other Allowance", "Effective Date"]
+                choose("Salary Excel workbook", workbook([headers, ["S-120", "Synthetic Worker A", "worker", "monthly", None, 15000, 208, 26, 8]]), "salary-structures.xlsx")
+                expect(page.get_by_text("Structure row 2", exact=False).first).to_be_visible()
+                page.get_by_role("checkbox", name="I reviewed employee matches", exact=False).check()
+                page.get_by_role("button", name="Confirm import (1)").click()
+                expect(page.get_by_text("Imported 1 salary records", exact=False)).to_be_visible()
+                payload = [payload for kind,payload in calls if kind == "salary"][0]["payload"]
+                assert payload["mode"] == "structures" and payload["rows"][0]["effectiveFrom"] == "2026-01-01"
+            page.get_by_label("Import type").select_option("historical")
+            expect(page.get_by_label("Historical month")).to_be_visible()
+            capture(f"{department}-salary-history", page.get_by_role("region", name="Salary Excel workbook"))
+            if test_actions and department == "head":
+                last = (datetime.fromisoformat(month) - timedelta(days=1)).date().isoformat()[:7]
+                page.get_by_label("Historical month").fill(last)
+                headers = ["Employee ID", "Name", "Designation", "Total Hours", "Basic Earnings", "Food Allowance",
+                           "Mobile Allowance", "Other Allowance", "Advance Deduction", "Other Deductions", "Gross", "Net Payable"]
+                choose("Salary Excel workbook", workbook([headers, ["S-120", "Synthetic Worker A", "Foreman", 160, 15000, 0, 0, 0, 0, 0, 15000, 15000]]), "salary-history.xlsx")
+                expect(page.get_by_text("Salary History row 2", exact=False).first).to_be_visible()
+                page.get_by_role("checkbox", name="I reviewed employee matches", exact=False).check()
+                page.get_by_role("button", name="Confirm import (1)").click()
+                expect(page.get_by_text("Imported 1 salary records", exact=False)).to_be_visible()
+                payroll_calls = [payload["payload"] for kind,payload in calls if kind == "salary"]
+                assert len(payroll_calls) == 2 and payroll_calls[1]["mode"] == "historical"
+                assert payroll_calls[1]["month"] == last + "-01"
+        context.close()
+        print(f"{width}px checked: Site Office attendance, employee import, Head Office attendance and both salary views", flush=True)
+
+
 
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
                                     args=["--no-sandbox","--disable-dev-shm-usage"])
+    if os.environ.get("SIMEX_IMPORT_ROUTES_ONLY") == "1":
+        check_import_screens(browser)
+        browser.close()
+        raise SystemExit(0)
     if os.environ.get("SIMEX_PERMISSION_ROUTES_ONLY") == "1":
         check_permission_routes(browser)
         browser.close()

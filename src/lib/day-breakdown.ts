@@ -44,7 +44,10 @@ export interface DayFacts {
   /** Still to be recorded for the session in force now (today only). */
   waiting: boolean;
 }
-export type Summary = DaySummary & { events: DayEvents };
+export type Summary = DaySummary & {
+  events: DayEvents;
+  source?: "manual" | "excel" | "automated" | "corrected" | "head_office" | "head_office_excel";
+};
 
 /** Live facts about a worker's day. `nowMinutes` is null for a date that is already over. */
 export function dayFacts(s: Summary, policy: Policy, nowMinutes: number | null): DayFacts {
@@ -53,7 +56,11 @@ export function dayFacts(s: Summary, policy: Policy, nowMinutes: number | null):
   const session = today ? currentSession(nowMinutes, policy) : null;
   const off = s.status === "leave" || s.status === "holiday" || s.status === "rest_day";
   return {
-    present: ev.mi !== null || ev.ai !== null,
+    present:
+      ev.mi !== null ||
+      ev.ai !== null ||
+      ((s.source === "excel" || s.source === "manual") &&
+        (s.status === "present" || s.status === "half_day")),
     late: s.lateMorning + s.lateAfternoon,
     working: today && isCheckedIn(ev),
     onBreak: today && isOnBreak(ev),

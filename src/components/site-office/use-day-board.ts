@@ -2,13 +2,19 @@ import { useMemo } from "react";
 
 import { rulesForDate, type Policy } from "@/lib/attendance-rules";
 import { dayFacts, type DayFacts, type Summary } from "@/lib/day-breakdown";
-import { dayKey, summarize, type Employee, type Site } from "@/lib/site-office";
+import {
+  attendancePeople,
+  dayKey,
+  summarize,
+  type AttendancePerson,
+  type Site,
+} from "@/lib/site-office";
 import { useSiteOffice } from "./context";
 import { useCalendar, useDay, useEmployees } from "./queries";
 
 export interface BoardRow {
-  e: Employee;
-  s: Summary & { corrected: boolean };
+  e: AttendancePerson;
+  s: Summary & { corrected: boolean; remarks?: string };
   f: DayFacts;
 }
 /** Every worker's day at a site on one date. The dashboard numbers and the daily lists both come from this. */
@@ -23,7 +29,7 @@ export function useDayBoard(site: Site, date: string) {
     const days = day.data;
     const cal = calendar.data;
     const policy = rulesForDate(cal.versions, date).policy;
-    const rows = employees.data
+    const rows = attendancePeople(employees.data, days.values())
       .filter((e) => e.status === "active" || days.has(dayKey(e.id, date)))
       .map((e) => {
         const s = summarize(e.id, site.id, date, days, cal, now);

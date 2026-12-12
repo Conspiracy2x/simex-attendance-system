@@ -319,6 +319,7 @@ function WorkerDay({ row, team, onOpen }: { row: BoardRow; team: string; onOpen:
         ))}
       </span>
       <span className="flex flex-wrap gap-1.5">
+        {s.source === "excel" && <Pill>Historical Excel import</Pill>}
         {f.working ? <Pill tone="brand">Working now</Pill> : null}
         {f.onBreak ? <Pill>On break</Pill> : null}
         {s.lateMorning > 0 ? (

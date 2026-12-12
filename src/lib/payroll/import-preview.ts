@@ -287,6 +287,7 @@ export const STANDARD_HISTORICAL_COLUMNS: HistoricalColumns = {
 export function readSalaryStructures(
   grid: readonly (readonly WorkbookCell[])[],
   layout?: Partial<Record<(typeof STRUCTURE_HEADERS)[number], number>>,
+  defaultEffectiveDate = "",
 ) {
   const header = (grid[0] ?? []).map((cell) => normalize(String(cell?.value ?? "")));
   const indexes = new Map(
@@ -349,7 +350,7 @@ export function readSalaryStructures(
       issues.push("Unknown calculation method.");
     if (customBasis && !["monthly", "hourly", "daily"].includes(customBasis))
       issues.push("Unknown custom calculation basis.");
-    const effectiveDate = read("Effective Date", true);
+    const effectiveDate = read("Effective Date", !defaultEffectiveDate) || defaultEffectiveDate;
     const date = new Date(`${effectiveDate}T00:00:00Z`);
     if (
       effectiveDate &&

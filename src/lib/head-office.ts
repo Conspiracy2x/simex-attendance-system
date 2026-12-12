@@ -133,62 +133,69 @@ export const officeWorkbookHeaders = [
   "Remarks",
 ];
 
-export function officeWorkbookEntries(
+export function reviewOfficeWorkbook(
   rows: readonly (readonly unknown[])[],
   date: string,
   roster: readonly OfficePerson[],
-): OfficeEntry[] {
+  today: { date: string; minutes: number },
+  defaultBreak: number,
+) {
   const [header, ...body] = rows;
   if (
     !header ||
     officeWorkbookHeaders.some((value, index) => String(header[index]).trim() !== value)
   )
     throw new Error("Use the Head Office Excel template and keep its column headings.");
+
   const employees = new Map(roster.map((person) => [person.code.trim().toLowerCase(), person]));
   const seen = new Set<string>();
-  return body
-    .filter((row) => row.some((value) => value != null && value !== ""))
-    .map((row, index) => {
-      const [code, rawDate, rawStatus, rawIn, rawOut, rawBreak, rawRemarks] = row;
-      const person = employees.get(
-        String(code ?? "")
-          .trim()
-          .toLowerCase(),
-      );
-      const day =
-        rawDate instanceof Date
-          ? rawDate.toISOString().slice(0, 10)
-          : historyDate(String(rawDate ?? ""));
-      const status = String(rawStatus ?? "")
-        .trim()
-        .toLowerCase()
-        .replace(/[ -]+/g, "_");
-      const checkIn = workbookPunch(String(rawIn ?? ""));
-      const checkout = workbookPunch(String(rawOut ?? ""));
-      const breakMinutes = rawBreak == null || rawBreak === "" ? null : Number(rawBreak);
-      if (
-        !person ||
-        person.attendance ||
-        seen.has(person.id) ||
-        date !== day ||
-        !Object.hasOwn(OFFICE_STATUS, status) ||
-        [checkIn, checkout].some(Number.isNaN) ||
-        (breakMinutes !== null && (!Number.isInteger(breakMinutes) || breakMinutes < 0))
-      ) {
-        throw new Error(
-          `Excel row ${index + 2}. Check the employee ID, date, status and times. Import only new entries for the selected date.`,
-        );
-      }
-      seen.add(person.id);
-      return {
-        employeeId: person.id,
-        expectedAt: null,
-        status: status as OfficeStatus,
-        checkIn,
-        checkout,
-        breakMinutes,
-        remarks: String(rawRemarks ?? ""),
-        source: "excel",
-      };
-    });
+  return body.flatMap((row, index) => {
+    if (!row.some((value) => value != null && value !== "")) return [];
+    const values = officeWorkbookHeaders.map((_, field) => String(row[field] ?? "").trim());
+    const [code, rawDate, rawStatus, rawIn, rawOut, rawBreak, remarks] = values;
+    const person = employees.get(code!.toLowerCase());
+    const day = row[1] instanceof Date ? row[1].toISOString().slice(0, 10) : historyDate(rawDate!);
+    const status = rawStatus!.toLowerCase().replace(/[ -]+/g, "_");
+    const checkIn = workbookPunch(rawIn!);
+    const checkout = workbookPunch(rawOut!);
+    const breakMinutes = rawBreak === "" ? null : Number(rawBreak);
+    const work = status === "present" || status === "half_day";
+    const duplicate = !!person && (seen.has(person.id) || !!person.attendance);
+    let issue = "";
+    if (!person) issue = "Enter the ID of an employee assigned to Head Office on this date.";
+    else if (duplicate) issue = "Attendance already exists for this employee and date.";
+    else if (day !== date) issue = "Enter the selected attendance date.";
+    else if (!Object.hasOwn(OFFICE_STATUS, status))
+      issue = "Use present, absent, half-day or leave.";
+    else if (remarks!.length > 500 || (date < today.date && remarks!.length < 5))
+      issue = "For past entries, enter a reason of 5 to 500 characters.";
+    else if (
+      [checkIn, checkout].some(Number.isNaN) ||
+      (breakMinutes !== null &&
+        (!Number.isInteger(breakMinutes) || breakMinutes < 0 || breakMinutes >= 1440)) ||
+      (work &&
+        (checkIn === null ||
+          checkIn >= 1440 ||
+          (checkout === null && (date < today.date || status === "half_day")) ||
+          (checkout !== null &&
+            (checkout >= 1440 || checkout - checkIn <= (breakMinutes ?? defaultBreak))) ||
+          (date === today.date && Math.max(checkIn, checkout ?? 0) > today.minutes)))
+    )
+      issue = "Check the completed AM/PM times and make sure the break is shorter than the shift.";
+    const entry: OfficeEntry | null =
+      person && !issue
+        ? {
+            employeeId: person.id,
+            expectedAt: null,
+            status: status as OfficeStatus,
+            checkIn,
+            checkout,
+            breakMinutes,
+            remarks: remarks!,
+            source: "excel",
+          }
+        : null;
+    if (entry) seen.add(entry.employeeId);
+    return [{ line: index + 2, values, person, duplicate, issue, entry }];
+  });
 }

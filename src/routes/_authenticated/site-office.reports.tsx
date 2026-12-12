@@ -120,7 +120,11 @@ function ReportsView({ site }: { site: Site }) {
           e.employee_code.toLowerCase().includes(q)),
     );
     const lines = people.flatMap((e) =>
-      dates.map((d) => ({ d, e, s: summarize(e.id, site.id, d, days, cal, clock) })),
+      dates.flatMap((d) =>
+        e.recordedOnly && !days.has(`${e.id}|${d}`)
+          ? []
+          : [{ d, e, s: summarize(e.id, site.id, d, days, cal, clock) }],
+      ),
     );
     const base = (l: (typeof lines)[number]): Cell[] => [
       l.d,
@@ -355,14 +359,19 @@ function ReportsView({ site }: { site: Site }) {
             "Overtime (min)",
           ],
           rows: people.map((e) => {
-            const s = dates.map((d) => summarize(e.id, site.id, d, days, cal, clock));
+            const register = dates.map((d) =>
+              e.recordedOnly && !days.has(`${e.id}|${d}`)
+                ? null
+                : summarize(e.id, site.id, d, days, cal, clock),
+            );
+            const s = register.filter((day) => day !== null);
             const n = (x: string) => s.filter((v) => v.status === x).length;
             return [
               e.employee_code,
               e.full_name,
               e.designation,
               teamName(e.team_id),
-              ...s.map((v) => STATUS_CODE[v.status]),
+              ...register.map((v) => (v ? STATUS_CODE[v.status] : "")),
               n("present"),
               n("half_day"),
               n("absent"),

@@ -1,6 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { fetchCalendar, fetchDays, fetchEmployees, indexDays, soKeys } from "@/lib/site-office";
+import {
+  attendancePeople,
+  fetchCalendar,
+  fetchDays,
+  fetchEmployees,
+  indexDays,
+  soKeys,
+} from "@/lib/site-office";
 
 /** Workers, recorded days and the calendar (rules, holidays, approved leave) for a site and period. */
 export function useRange(siteId: string, from: string, to: string) {
@@ -13,7 +20,7 @@ export function useRange(siteId: string, from: string, to: string) {
         fetchDays(from, to, siteId),
         fetchCalendar(siteId, from, to),
       ]);
-      return { employees, days: indexDays(days), cal };
+      return { employees: attendancePeople(employees, days), days: indexDays(days), cal };
     },
   });
 }

@@ -251,6 +251,35 @@ export interface DayRow extends DayEvents {
   corrected: boolean;
   reviewed?: ReviewedDay;
 }
+export type AttendancePerson = Pick<
+  Employee,
+  "id" | "employee_code" | "full_name" | "designation" | "team_id" | "status"
+> & {
+  recordedOnly?: boolean;
+};
+
+/** A transferred employee stays visible on their recorded days at this site. */
+export function attendancePeople(
+  roster: readonly AttendancePerson[],
+  days: Iterable<DayRow>,
+): AttendancePerson[] {
+  const people = new Map(roster.map((employee) => [employee.id, employee]));
+  for (const { employeeId, reviewed } of days) {
+    const identity = reviewed?.attendanceEmployee;
+    if (!identity || people.has(employeeId)) continue;
+    people.set(employeeId, {
+      id: employeeId,
+      employee_code: identity.code,
+      full_name: identity.name,
+      designation: "",
+      team_id: null,
+      status: "inactive",
+      recordedOnly: true,
+    });
+  }
+  return [...people.values()];
+}
+
 /** Each worker's four recorded times per day, with approved corrections already applied by the server. */
 export async function fetchDays(
   from: string,
@@ -268,9 +297,8 @@ export async function fetchDays(
     fetchReviewedDays(siteId, from, to, employeeId),
   ]);
   const raw = unwrap(live);
-  if (!Array.isArray(raw)) return [];
   const out: DayRow[] = [];
-  for (const r of raw) {
+  for (const r of Array.isArray(raw) ? raw : []) {
     if (!Array.isArray(r) || typeof r[0] !== "string" || typeof r[1] !== "string") continue;
     const date = r[1];
     const m = (v: unknown) => (typeof v === "number" ? minutesOnDate(v, date) : null);

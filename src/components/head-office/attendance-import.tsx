@@ -1,0 +1,373 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+
+import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
+import { Button } from "@/components/ui/button";
+import { inputClass } from "@/components/site-office/ui";
+import { formatClock } from "@/lib/attendance-rules";
+import {
+  OFFICE_STATUS,
+  officeWorkbookHeaders,
+  reviewOfficeWorkbook,
+  writeOfficeAttendance,
+  type OfficePerson,
+  type OfficeSchedule,
+} from "@/lib/head-office";
+import { MAX_WORKBOOK_BYTES } from "@/lib/payroll/workbook";
+import { downloadReportWorkbook } from "@/lib/report-workbook";
+import { friendlyError, refreshAttendance } from "@/lib/site-office";
+
+const PAGE_SIZE = 15;
+const MAX_ENTRIES = 1000;
+
+export function OfficeAttendanceImport({
+  site,
+  date,
+  today,
+  roster,
+  schedule,
+  disabled,
+}: {
+  site: string;
+  date: string;
+  today: { date: string; minutes: number };
+  roster: OfficePerson[];
+  schedule: OfficeSchedule;
+  disabled: boolean;
+}) {
+  const cache = useQueryClient();
+  const lock = useRef(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [grid, setGrid] = useState<unknown[][]>([]);
+  const [phase, setPhase] = useState<"reading" | "saving" | null>(null);
+  const [fileError, setFileError] = useState("");
+  const [message, setMessage] = useState("");
+  const [result, setResult] = useState<{
+    imported: number;
+    skipped: number;
+    failed: number;
+  } | null>(null);
+  const [page, setPage] = useState(0);
+  const [filter, setFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const [validOnly, setValidOnly] = useState(false);
+  const [edit, setEdit] = useState<{ line: number; values: string[] } | null>(null);
+  const rows = grid.length
+    ? reviewOfficeWorkbook(grid, date, roster, today, schedule.breakMinutes)
+    : [];
+  const ready = rows.flatMap(({ entry }) => (entry ? [entry] : []));
+  const invalid = rows.length - ready.length;
+  const filtered = rows.filter(
+    (row) =>
+      (filter === "" || (filter === "errors" ? !!row.issue : !row.issue)) &&
+      `${row.values[0]} ${row.person?.name ?? ""}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
+  const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
+  const currentPage = Math.min(page, lastPage);
+  const busy = disabled || phase !== null;
+  const blocker = edit
+    ? "Save or cancel this row edit first."
+    : !ready.length
+      ? "Include at least one valid new record."
+      : ready.length > MAX_ENTRIES
+        ? "Use a workbook with up to 1,000 valid records per import."
+        : invalid && !validOnly
+          ? "Fix the flagged records or choose Import valid rows only."
+          : "";
+
+  function clearFile() {
+    setFile(null);
+    setGrid([]);
+    setEdit(null);
+    setFileError("");
+    setMessage("");
+    setResult(null);
+    setValidOnly(false);
+    setPage(0);
+    setSearch("");
+    setFilter("");
+  }
+
+  async function load(next: File) {
+    if (lock.current) return;
+    lock.current = true;
+    clearFile();
+    setFile(next);
+    setPhase("reading");
+    try {
+      const { readPayrollWorkbook } = await import("@/lib/payroll/workbook");
+      const sheets = readPayrollWorkbook(new Uint8Array(await next.arrayBuffer()));
+      const sheet = sheets.values().next().value ?? [];
+      const data = sheet.map((row) =>
+        row.map((cell) => (cell?.error ? "Invalid cell" : cell?.value)),
+      );
+      if (!reviewOfficeWorkbook(data, date, roster, today, schedule.breakMinutes).length)
+        throw new Error("The workbook has no attendance records.");
+      setGrid(data);
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : "The workbook could not be read.");
+    } finally {
+      setPhase(null);
+      lock.current = false;
+    }
+  }
+
+  async function download() {
+    try {
+      await downloadReportWorkbook("head-office-attendance-template.xlsx", {
+        headers: officeWorkbookHeaders,
+        rows: [],
+        sheet: "Office Attendance",
+      });
+    } catch {
+      setMessage("Could not download the template. Try again.");
+    }
+  }
+
+  async function save() {
+    if (lock.current || blocker) return;
+    lock.current = true;
+    setPhase("saving");
+    setMessage("");
+    try {
+      await writeOfficeAttendance(site, date, ready);
+      setResult({ imported: ready.length, skipped: invalid, failed: 0 });
+      setGrid([]);
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: ["head-office", site] }),
+        cache.invalidateQueries({ queryKey: ["payroll"] }),
+        cache.invalidateQueries({ queryKey: ["site-office", "employee-attendance", site] }),
+        refreshAttendance(cache),
+      ]);
+    } catch (error) {
+      setResult({ imported: 0, skipped: validOnly ? invalid : 0, failed: ready.length });
+      setMessage(friendlyError(error));
+    } finally {
+      setPhase(null);
+      lock.current = false;
+    }
+  }
+
+  return (
+    <div className="mt-2 grid min-w-0 gap-3">
+      <ImportStage
+        step={
+          result && !result.failed
+            ? "Import results"
+            : !rows.length
+              ? "Upload"
+              : blocker
+                ? "Review and validate"
+                : "Confirm import"
+        }
+      />
+      <ImportTemplate
+        name="Head Office attendance template"
+        description={`One row per employee for ${date}. Use AM/PM times.`}
+        onDownload={() => void download()}
+        disabled={busy}
+      />
+      <ImportFile
+        title="Head Office Excel workbook"
+        description="Include employee IDs, status and remarks for past dates."
+        maxBytes={MAX_WORKBOOK_BYTES}
+        file={file}
+        state={
+          phase === "reading"
+            ? "reading"
+            : fileError
+              ? "error"
+              : rows.length || result
+                ? "reviewed"
+                : undefined
+        }
+        records={
+          rows.length || (result && !result.failed ? result.imported + result.skipped : undefined)
+        }
+        error={fileError}
+        onSelect={(next) => void load(next)}
+        onRemove={clearFile}
+        disabled={busy}
+      />
+      {!!rows.length && (
+        <section className="grid min-w-0 gap-3">
+          <h3 className="text-sm font-semibold">Review attendance</h3>
+          <ImportCounts
+            items={[
+              ["Total", rows.length],
+              ["Valid", ready.length],
+              ["Invalid", invalid],
+              ["Duplicates", rows.filter(({ duplicate }) => duplicate).length],
+              ["Unmatched", rows.filter(({ person }) => !person).length],
+              ["Skipped", validOnly ? invalid : 0],
+            ]}
+          />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="grid gap-1 text-sm">
+              Search employees
+              <input
+                className={inputClass}
+                type="search"
+                value={search}
+                placeholder="Name or employee ID"
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(0);
+                }}
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              Show rows
+              <select
+                className={inputClass}
+                value={filter}
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="">All rows</option>
+                <option value="valid">Valid rows</option>
+                <option value="errors">Rows with issues</option>
+              </select>
+            </label>
+          </div>
+          {edit && (
+            <form
+              className="grid min-w-0 gap-2 rounded-md border p-3 sm:grid-cols-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setGrid((before) =>
+                  before.map((row, index) => (index === edit.line - 1 ? edit.values : row)),
+                );
+                setEdit(null);
+                setResult(null);
+                setMessage("");
+              }}
+            >
+              <p className="text-sm font-medium sm:col-span-2">Edit spreadsheet row {edit.line}</p>
+              {officeWorkbookHeaders.map((label, index) => (
+                <label className="grid min-w-0 gap-1 text-sm" key={label}>
+                  {label}
+                  <input
+                    className={inputClass}
+                    value={edit.values[index]}
+                    onChange={(event) =>
+                      setEdit({
+                        ...edit,
+                        values: edit.values.map((value, field) =>
+                          field === index ? event.target.value : value,
+                        ),
+                      })
+                    }
+                  />
+                </label>
+              ))}
+              <div className="flex flex-wrap gap-2 sm:col-span-2">
+                <Button type="submit">Save row edits</Button>
+                <Button type="button" variant="outline" onClick={() => setEdit(null)}>
+                  Cancel edit
+                </Button>
+              </div>
+            </form>
+          )}
+          <ul className="divide-y rounded-md border">
+            {filtered
+              .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
+              .map(({ line, person, values, issue, entry }) => (
+                <li
+                  key={line}
+                  className="grid min-w-0 items-start gap-2 p-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto]"
+                >
+                  <div className="min-w-0 break-words">
+                    <p className="font-medium">
+                      {person?.name ?? (values[0] || "Missing employee ID")}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Row {line} ·{" "}
+                      {entry
+                        ? `${OFFICE_STATUS[entry.status]} · ${formatClock(entry.checkIn)} · ${formatClock(entry.checkout)}`
+                        : values[1]}
+                    </p>
+                    {issue && <p className="text-destructive">{issue}</p>}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-10 w-fit"
+                    disabled={busy}
+                    onClick={() => setEdit({ line, values })}
+                  >
+                    Edit row
+                  </Button>
+                </li>
+              ))}
+          </ul>
+          {!filtered.length && <p className="text-sm text-muted-foreground">No rows match.</p>}
+          {lastPage > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <Button
+                variant="outline"
+                disabled={!currentPage}
+                onClick={() => setPage(currentPage - 1)}
+              >
+                Previous
+              </Button>
+              <span>
+                Page {currentPage + 1} of {lastPage + 1}
+              </span>
+              <Button
+                variant="outline"
+                disabled={currentPage === lastPage}
+                onClick={() => setPage(currentPage + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
+          {!!invalid && (
+            <label className="flex min-h-10 items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={validOnly}
+                disabled={busy}
+                onChange={(event) => setValidOnly(event.target.checked)}
+              />
+              Import valid rows only
+            </label>
+          )}
+          {blocker && (
+            <p className="text-sm text-muted-foreground" id="office-import-blocker">
+              {blocker}
+            </p>
+          )}
+          <Button
+            className="w-fit"
+            onClick={() => void save()}
+            disabled={busy || !!blocker}
+            aria-describedby={blocker ? "office-import-blocker" : undefined}
+          >
+            {phase === "saving" ? "Importing attendance…" : `Confirm import (${ready.length})`}
+          </Button>
+        </section>
+      )}
+      {message && (
+        <p role="alert" className="text-sm text-destructive">
+          {message}
+        </p>
+      )}
+      {result && (
+        <ImportCounts
+          items={[
+            ["Imported", result.imported],
+            ["Skipped", result.skipped],
+            ["Failed", result.failed],
+          ]}
+        />
+      )}
+    </div>
+  );
+}

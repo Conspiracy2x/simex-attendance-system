@@ -67,6 +67,23 @@ describe("historical attendance preview", () => {
       reviewAttendanceDrafts(drafts, [...roster, { ...roster[0]!, id: "b" }], "2026-06")[3]?.person,
     ).toBeUndefined();
   });
+  it("accepts completed dates and flags today and future dates using the supplied Bangladesh date", () => {
+    const grid = cells([
+      ["Employee ID", "Date", "Regular Hours"],
+      ["E-01", "2026-12-01", 8],
+      ["E-01", "2026-12-11", 8],
+      ["E-01", "2026-12-12", 8],
+      ["E-01", "2026-12-13", 8],
+    ]);
+    const drafts = readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-12", "daily", "");
+    const rows = reviewAttendanceDrafts(drafts, roster, "2026-12", "2026-12-12");
+    expect(rows.slice(0, 2).map(({ row }) => row?.date)).toEqual(["2026-12-01", "2026-12-11"]);
+    for (const invalid of rows.slice(2)) {
+      expect(invalid.row).toBeNull();
+      expect(invalid.issues).toEqual(["Import only completed dates before today in Bangladesh."]);
+    }
+  });
+
   it("imports paired shift times, rejects mixed hours and preserves remarks", () => {
     const grid = cells([
       [

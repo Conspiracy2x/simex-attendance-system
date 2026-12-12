@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
 
+import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
+import { MAX_WORKBOOK_BYTES } from "@/lib/payroll/workbook";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
@@ -64,19 +66,13 @@ async function historyRequest<T>(
   return data as T;
 }
 
-function previousMonth(day: string) {
-  const date = new Date(`${day.slice(0, 7)}-01T00:00:00Z`);
-  date.setUTCMonth(date.getUTCMonth() - 1);
-  return date.toISOString().slice(0, 7);
-}
-
 export function HistoricalAttendance() {
   const { site, sites, setSiteId, now } = useSiteOffice();
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <PageTitle
         title="Historical attendance import"
-        description="Bring past working hours into payroll from Excel."
+        description="Import completed attendance dates from Excel, including earlier days this month."
       />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <label className="grid gap-1 text-sm font-medium">
@@ -99,12 +95,13 @@ export function HistoricalAttendance() {
           <Link to="/site-office/salary">Back to payroll</Link>
         </Button>
       </div>
-      {site && <HistoryPeriod key={site.id} site={site.id} lastMonth={previousMonth(now.date)} />}
+      {site && <HistoryPeriod key={site.id} site={site.id} today={now.date} />}
     </div>
   );
 }
 
-function HistoryPeriod({ site, lastMonth }: { site: string; lastMonth: string }) {
+function HistoryPeriod({ site, today }: { site: string; today: string }) {
+  const lastMonth = today.slice(0, 7);
   const access = usePayrollAccess();
   const [month, setMonth] = useState(lastMonth);
   const permitted = access.data?.capabilities.includes("import");
@@ -121,6 +118,7 @@ function HistoryPeriod({ site, lastMonth }: { site: string; lastMonth: string })
         />
       </label>
       {access.isPending && <p role="status">Checking permissions…</p>}
+      {permitted && (!month || month > lastMonth) && <ImportStage step="Setup" />}
       {!access.isPending && !permitted && <p>You need salary import permission for this site.</p>}
       {permitted && month && month <= lastMonth && (
         <HistoryReview
@@ -128,7 +126,7 @@ function HistoryPeriod({ site, lastMonth }: { site: string; lastMonth: string })
           site={site}
           month={month}
           canGenerate={access.data?.capabilities.includes("generate") ?? false}
-          canApprove={access.data?.capabilities.includes("approve") ?? false}
+          today={today}
         />
       )}
     </>
@@ -139,15 +137,23 @@ function HistoryReview({
   site,
   month,
   canGenerate,
-  canApprove,
+  today,
 }: {
   site: string;
   month: string;
   canGenerate: boolean;
-  canApprove: boolean;
+  today: string;
 }) {
   const cache = useQueryClient();
   const scope = usePayrollScope();
+  const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState("");
+  const [reading, setReading] = useState(false);
+  const [outcome, setOutcome] = useState<{ saved: number; skipped: number; failed: number } | null>(
+    null,
+  );
+  const [progress, setProgress] = useState("");
+  const [search, setSearch] = useState("");
   const [book, setBook] = useState<Map<string, WorkbookCell[][]>>();
   const [sheet, setSheet] = useState("");
   const [header, setHeader] = useState(1);
@@ -161,7 +167,6 @@ function HistoryReview({
   const [checked, setChecked] = useState(false);
   const [skip, setSkip] = useState(false);
   const [reviewed, setReviewed] = useState(false);
-  const [overtimeReviewed, setOvertimeReviewed] = useState(false);
   const [employee, setEmployee] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
   const [estimateNote, setEstimateNote] = useState("");
@@ -181,8 +186,8 @@ function HistoryReview({
     queryFn: () => historyRequest<SavedHistory[]>(site, month, "saved"),
   });
   const rows = useMemo(
-    () => reviewAttendanceDrafts(drafts, roster.data ?? [], month),
-    [drafts, roster.data, month],
+    () => reviewAttendanceDrafts(drafts, roster.data ?? [], month, today),
+    [drafts, roster.data, month, today],
   );
   const counts = new Map<string, number>();
   const references = new Map<string, Set<string>>();
@@ -212,7 +217,14 @@ function HistoryReview({
         ? "Use one monthly payable amount for the employee."
         : "") ||
       "";
-    return { ...entry, localProblem, problem: localProblem || backend.get(draft.key) || "" };
+    return {
+      ...entry,
+      localProblem,
+      duplicate:
+        (!!row && (counts.get(`${row.employeeId}:${row.date}`) ?? 0) > 1) ||
+        backend.get(draft.key)?.includes("already exists") === true,
+      problem: localProblem || backend.get(draft.key) || "",
+    };
   });
   const ready = entries.flatMap(({ draft, row, problem }) =>
     row && !problem && !excluded.has(draft.key) ? [{ key: draft.key, row }] : [],
@@ -223,7 +235,11 @@ function HistoryReview({
   const issues = entries.filter(({ draft, problem }) => problem && !excluded.has(draft.key)).length;
   const invalid = entries.filter(({ problem }) => problem).length;
   const displayed = entries.filter(
-    ({ problem }) => filter === "all" || (filter === "issues" ? problem : !problem),
+    ({ problem, person, draft }) =>
+      (filter === "all" || (filter === "issues" ? !!problem : !problem)) &&
+      historyKey(`${person?.name ?? draft.name} ${draft.code} ${draft.date}`).includes(
+        historyKey(search),
+      ),
   );
   const maxPage = Math.max(0, Math.ceil(displayed.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, maxPage);
@@ -245,11 +261,13 @@ function HistoryReview({
     active.current = true;
     setBusy(true);
     setMessage("");
+    setProgress("");
     try {
       await action();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not complete this action.");
     } finally {
+      setProgress("");
       setBusy(false);
       active.current = false;
     }
@@ -264,6 +282,33 @@ function HistoryReview({
     setDrafts([]);
     setEditing(undefined);
     invalidateReview();
+  }
+
+  function clearFile() {
+    setFile(null);
+    setFileError("");
+    setBook(undefined);
+    setDrafts([]);
+    setOutcome(null);
+    setMessage("");
+    setEditing(undefined);
+    setSearch("");
+    invalidateReview();
+  }
+
+  async function choose(selected: File) {
+    await perform(async () => {
+      clearFile();
+      setReading(true);
+      setFile(selected);
+      try {
+        await load(selected);
+      } catch (error) {
+        setFileError(error instanceof Error ? error.message : "Could not open the workbook.");
+      } finally {
+        setReading(false);
+      }
+    });
   }
 
   async function load(file: File) {
@@ -289,6 +334,8 @@ function HistoryReview({
     if (!next.length)
       throw new Error("There are no attendance rows in that worksheet for this selection.");
     setDrafts(next);
+    setOutcome(null);
+    setSearch("");
     setExcluded(new Set());
     setEditing(undefined);
     setPage(0);
@@ -300,6 +347,7 @@ function HistoryReview({
     const results = new Map<string, string>();
     for (let index = 0; index < checkable.length; index += BATCH) {
       const batch = checkable.slice(index, index + BATCH);
+      setProgress(`Checking records ${index + 1}–${index + batch.length} of ${checkable.length}…`);
       const reasons = await historyRequest<(string | null)[]>(
         site,
         month,
@@ -323,23 +371,30 @@ function HistoryReview({
 
   async function save() {
     let savedCount = 0;
+    const savedKeys = new Set<string>();
     try {
       for (let index = 0; index < ready.length; index += BATCH) {
+        const batch = ready.slice(index, index + BATCH);
+        setProgress(`Importing records ${index + 1}–${index + batch.length} of ${ready.length}…`);
         const result = await historyRequest<{ saved: number }>(
           site,
           month,
           "save",
-          ready.slice(index, index + BATCH).map(({ row }) => row),
-          overtimeReviewed,
+          batch.map(({ row }) => row),
         );
         savedCount += result.saved;
+        for (const { key } of batch) savedKeys.add(key);
       }
       setDrafts([]);
       setEstimate(undefined);
-      setMessage(
-        `${savedCount} historical attendance days saved.${drafts.length > savedCount ? ` ${drafts.length - savedCount} skipped.` : ""} Select an employee below to preview payroll.`,
-      );
+      setOutcome({ saved: savedCount, skipped: drafts.length - ready.length, failed: 0 });
     } catch (error) {
+      setOutcome({
+        saved: savedCount,
+        skipped: drafts.length - ready.length,
+        failed: ready.length - savedCount,
+      });
+      setDrafts((before) => before.filter(({ key }) => !savedKeys.has(key)));
       invalidateReview();
       const detail = error instanceof Error ? error.message : "Check the selection and try again.";
       throw new Error(
@@ -411,152 +466,184 @@ function HistoryReview({
 
   return (
     <div className="grid min-w-0 gap-4">
+      <ImportStage
+        step={
+          outcome && !outcome.failed
+            ? "Import results"
+            : reviewed && !blockers
+              ? "Confirm import"
+              : book
+                ? "Review and validate"
+                : "Upload"
+        }
+      />
       <section className="grid gap-3 rounded-lg border bg-card p-3">
-        <h2 className="font-semibold">1. Upload an Excel workbook</h2>
+        <h2 className="font-semibold">Attendance workbook</h2>
         <p className="text-sm text-muted-foreground">
-          Historical hours are labelled separately from live attendance. You do not need photos,
-          GPS, or punch times.
+          Choose completed dates before today in Bangladesh. Imported attendance is labelled
+          separately from live attendance.
         </p>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => void perform(downloadAttendanceTemplate)}
-          >
-            Download Excel template
-          </Button>
-          <label className="grid min-w-0 gap-1 text-sm">
-            Excel workbook
-            <input
-              className={inputClass}
-              type="file"
-              accept=".xlsx"
-              disabled={busy || !roster.data}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (file) void perform(() => load(file));
-              }}
-            />
-          </label>
-        </div>
+        <ImportTemplate
+          name="Historical attendance template"
+          description="Employee IDs, dates, shift times or working hours."
+          onDownload={() => void perform(downloadAttendanceTemplate)}
+          disabled={busy}
+        />
+        <ImportFile
+          title="Historical attendance workbook"
+          description="Use a daily sheet or a monthly attendance matrix."
+          maxBytes={MAX_WORKBOOK_BYTES}
+          file={file}
+          state={
+            reading
+              ? "reading"
+              : fileError
+                ? "error"
+                : checked || (outcome && !outcome.failed)
+                  ? "reviewed"
+                  : book
+                    ? "open"
+                    : undefined
+          }
+          records={
+            drafts.length ||
+            (outcome && !outcome.failed ? outcome.saved + outcome.skipped : undefined)
+          }
+          error={fileError}
+          disabled={busy || !roster.data}
+          onSelect={(next) => void choose(next)}
+          onRemove={clearFile}
+        />
         {roster.isPending && <p role="status">Loading employees…</p>}
         {roster.error && <p role="alert">{roster.error.message}</p>}
       </section>
-      {book && (
-        <section className="grid min-w-0 gap-3 rounded-lg border bg-card p-3">
-          <h2 className="font-semibold">2. Match the worksheet columns</h2>
-          <fieldset disabled={busy} className="grid min-w-0 gap-2 sm:grid-cols-2">
-            <label className="grid min-w-0 gap-1 text-sm">
-              Worksheet
-              <select
-                className={inputClass}
-                value={sheet}
-                onChange={(event) =>
-                  mapSheet(event.target.value, book.get(event.target.value) ?? [])
-                }
-              >
-                {[...book.keys()].map((name) => (
-                  <option key={name}>{name}</option>
-                ))}
-              </select>
-            </label>
-            <label className="grid gap-1 text-sm">
-              Heading row
-              <input
-                className={inputClass}
-                type="number"
-                min="1"
-                value={header}
-                onChange={(event) => {
-                  const next = Number(event.target.value);
-                  setHeader(next);
-                  setMapping(historyMapping(book.get(sheet)?.[next - 1] ?? []));
-                }}
-              />
-            </label>
-            <label className="grid gap-1 text-sm">
-              Worksheet layout
-              <select
-                className={inputClass}
-                value={layout}
-                onChange={(event) =>
-                  setLayout(event.target.value === "matrix" ? "matrix" : "daily")
-                }
-              >
-                <option value="daily">One row per employee and date</option>
-                <option value="matrix">Dates across columns (Sylhet layout)</option>
-              </select>
-            </label>
-            {layout === "matrix" && (
+      {book && (!outcome || !!outcome.failed) && (
+        <details open={!drafts.length} className="min-w-0 rounded-lg border bg-card p-3">
+          <summary className="cursor-pointer font-semibold">Match the worksheet columns</summary>
+          <div className="mt-3 grid min-w-0 gap-3">
+            <fieldset disabled={busy} className="grid min-w-0 gap-2 sm:grid-cols-2">
+              <label className="grid min-w-0 gap-1 text-sm">
+                Worksheet
+                <select
+                  className={inputClass}
+                  value={sheet}
+                  onChange={(event) =>
+                    mapSheet(event.target.value, book.get(event.target.value) ?? [])
+                  }
+                >
+                  {[...book.keys()].map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
               <label className="grid gap-1 text-sm">
-                Regular hours per day (optional)
+                Heading row
                 <input
                   className={inputClass}
-                  value={cap}
-                  inputMode="decimal"
-                  onChange={(event) => setCap(event.target.value)}
+                  type="number"
+                  min="1"
+                  value={header}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    setHeader(next);
+                    setMapping(historyMapping(book.get(sheet)?.[next - 1] ?? []));
+                  }}
                 />
               </label>
-            )}
-            {(Object.keys(HISTORY_FIELDS) as (keyof HistoryMapping)[])
-              .filter(
-                (key) =>
-                  layout === "daily" || key === "code" || key === "name" || key === "reference",
-              )
-              .map((key) => (
-                <label key={key} className="grid min-w-0 gap-1 text-sm">
-                  {HISTORY_FIELDS[key]}
-                  <select
+              <label className="grid gap-1 text-sm">
+                Worksheet layout
+                <select
+                  className={inputClass}
+                  value={layout}
+                  onChange={(event) =>
+                    setLayout(event.target.value === "matrix" ? "matrix" : "daily")
+                  }
+                >
+                  <option value="daily">One row per employee and date</option>
+                  <option value="matrix">Dates across columns (Sylhet layout)</option>
+                </select>
+              </label>
+              {layout === "matrix" && (
+                <label className="grid gap-1 text-sm">
+                  Regular hours per day (optional)
+                  <input
                     className={inputClass}
-                    value={mapping[key] ?? ""}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setMapping(({ [key]: _previous, ...other }) =>
-                        value ? { ...other, [key]: Number(value) } : other,
-                      );
-                    }}
-                  >
-                    <option value="">Not mapped</option>
-                    {Array.from(columns, (cell, index) => (
-                      <option key={index} value={index}>
-                        Column {index + 1} · {String(cell?.value ?? "").slice(0, 55)}
-                      </option>
-                    ))}
-                  </select>
+                    value={cap}
+                    inputMode="decimal"
+                    onChange={(event) => setCap(event.target.value)}
+                  />
                 </label>
-              ))}
-          </fieldset>
-          {layout === "matrix" && (
-            <p className="text-sm text-muted-foreground">
-              Blank date cells are skipped. Daily totals are treated as regular hours unless you
-              enter a daily limit, which moves the excess into additional hours. Review any daily
-              overtime yourself. Monthly overtime totals are not spread across days.
-            </p>
-          )}
-          {!!drafts.length && (
-            <p className="text-sm text-muted-foreground">
-              Preparing the preview again replaces any edits made to these rows.
-            </p>
-          )}
-          <Button
-            className="w-fit"
-            disabled={busy}
-            onClick={() => void perform(async () => prepare())}
-          >
-            Prepare attendance preview
-          </Button>
-        </section>
+              )}
+              {(Object.keys(HISTORY_FIELDS) as (keyof HistoryMapping)[])
+                .filter(
+                  (key) =>
+                    layout === "daily" ||
+                    key === "code" ||
+                    key === "name" ||
+                    key === "remarks" ||
+                    key === "reference",
+                )
+                .map((key) => (
+                  <label key={key} className="grid min-w-0 gap-1 text-sm">
+                    {HISTORY_FIELDS[key]}
+                    <select
+                      className={inputClass}
+                      value={mapping[key] ?? ""}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setMapping(({ [key]: _previous, ...other }) =>
+                          value ? { ...other, [key]: Number(value) } : other,
+                        );
+                      }}
+                    >
+                      <option value="">Not mapped</option>
+                      {Array.from(columns, (cell, index) => (
+                        <option key={index} value={index}>
+                          Column {index + 1} · {String(cell?.value ?? "").slice(0, 55)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+            </fieldset>
+            {layout === "matrix" && (
+              <p className="text-sm text-muted-foreground">
+                Blank date cells are skipped. Daily totals are treated as regular hours unless you
+                enter a daily limit, which moves the excess into additional hours. Review any daily
+                overtime yourself. Monthly overtime totals are not spread across days.
+              </p>
+            )}
+            {!!drafts.length && (
+              <p className="text-sm text-muted-foreground">
+                Preparing the preview again replaces any edits made to these rows.
+              </p>
+            )}
+            <Button
+              className="w-fit"
+              disabled={busy}
+              onClick={() => void perform(async () => prepare())}
+            >
+              Prepare attendance preview
+            </Button>
+          </div>
+        </details>
       )}
       {!!drafts.length && (
         <section className="grid gap-3 rounded-lg border bg-card p-3">
-          <h2 className="font-semibold">3. Review and save attendance</h2>
-          <PayrollFigures
+          <h2 className="font-semibold">Review attendance</h2>
+          <ImportCounts
             items={[
-              ["Matched", rows.filter(({ person }) => person).length],
-              ["Unmatched", rows.filter(({ person }) => !person).length],
-              ["Rows with issues", invalid],
-              ["Ready to save", ready.length],
+              ["Total", entries.length],
+              [checked ? "Valid" : "Ready to check", ready.length],
+              ["Invalid", invalid],
+              ["Duplicates", entries.filter(({ duplicate }) => duplicate).length],
+              ["Unmatched", entries.filter(({ person }) => !person).length],
+              [
+                "Skipped",
+                entries.filter(
+                  ({ draft, problem }) => excluded.has(draft.key) || (skip && !!problem),
+                ).length,
+              ],
             ]}
           />
           <ImportIssues
@@ -564,21 +651,36 @@ function HistoryReview({
               .filter(({ draft }) => !excluded.has(draft.key))
               .map(({ problem }) => problem)}
           />
-          <label className="grid max-w-xs gap-1 text-sm">
-            Show rows
-            <select
-              className={inputClass}
-              value={filter}
-              onChange={(event) => {
-                setFilter(event.target.value);
-                setPage(0);
-              }}
-            >
-              <option value="all">All rows</option>
-              <option value="issues">Rows with issues</option>
-              <option value="valid">Valid rows</option>
-            </select>
-          </label>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="grid gap-1 text-sm">
+              Search records
+              <input
+                type="search"
+                className={inputClass}
+                value={search}
+                placeholder="Employee, ID or date"
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(0);
+                }}
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              Show rows
+              <select
+                className={inputClass}
+                value={filter}
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="all">All rows</option>
+                <option value="issues">Rows with issues</option>
+                <option value="valid">Valid rows</option>
+              </select>
+            </label>
+          </div>
           {drafts.some((row) => !row.date) && (
             <div className="flex flex-wrap items-end gap-2 rounded-md border p-2">
               <label className="grid gap-1 text-sm">
@@ -594,7 +696,12 @@ function HistoryReview({
               <Button
                 type="button"
                 variant="outline"
-                disabled={busy || !!editing || !historyDate(bulkDate).startsWith(`${month}-`)}
+                disabled={
+                  busy ||
+                  !!editing ||
+                  bulkDate >= today ||
+                  !historyDate(bulkDate).startsWith(`${month}-`)
+                }
                 onClick={() => {
                   setDrafts((before) =>
                     before.map((row) => (row.date ? row : { ...row, date: bulkDate })),
@@ -748,16 +855,6 @@ function HistoryReview({
               />{" "}
               I reviewed the historical hours and employee matches
             </label>
-            {canApprove && (
-              <label className="flex min-h-9 items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={overtimeReviewed}
-                  onChange={(event) => setOvertimeReviewed(event.target.checked)}
-                />{" "}
-                Management already approved the daily overtime in these records
-              </label>
-            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="outline"
@@ -767,7 +864,7 @@ function HistoryReview({
                 Check selected rows
               </Button>
               <Button disabled={!!blockers} onClick={() => void perform(save)}>
-                Save historical attendance
+                Import {ready.length} attendance records
               </Button>
             </div>
           </fieldset>
@@ -781,124 +878,135 @@ function HistoryReview({
       )}
       {busy && (
         <p role="status" className="text-sm">
-          Working…
+          {progress || (!reading ? "Working…" : "")}
         </p>
       )}
-      <section className="grid gap-3 rounded-lg border bg-card p-3">
-        <h2 className="font-semibold">4. Test or generate payroll</h2>
-        <p className="text-sm text-muted-foreground">
-          Previews save nothing. Draft generation requires saved attendance and uses the existing
-          salary structures, overtime rules, allowances and deductions.
-        </p>
-        {saved.error && <p role="alert">{saved.error.message}</p>}
-        {!choices.size && !saved.isPending && (
-          <p className="text-sm">No saved historical attendance for this month yet.</p>
-        )}
-        {!canGenerate && (
-          <p className="text-sm">
-            You need payroll generation permission to test or create drafts.
+      {outcome && (
+        <section className="grid gap-2 rounded-lg border bg-card p-3">
+          <h2 className="font-semibold">Import results</h2>
+          <ImportCounts
+            items={[
+              ["Imported", outcome.saved],
+              ["Skipped", outcome.skipped],
+              ["Failed or unsaved", outcome.failed],
+            ]}
+          />
+          <p className="text-sm text-muted-foreground">
+            Overtime is available for review. Importing does not approve overtime or finalize
+            payroll.
           </p>
-        )}
-        {!!choices.size && canGenerate && (
-          <>
-            <label className="grid max-w-md gap-1 text-sm">
-              Employee for payroll
-              <select
-                className={inputClass}
-                value={picked}
-                disabled={busy}
-                onChange={(event) => {
-                  setEmployee(event.target.value);
-                  setEstimate(undefined);
-                }}
-              >
-                {[...choices.values()].map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {person.name} · {person.code}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {savedWorker && (
-              <p className="text-sm">Historical attendance saved for {savedWorker.days} days.</p>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                disabled={busy || !checked || !ready.some(({ row }) => row.employeeId === picked)}
-                onClick={() => void perform(() => calculate(false, true))}
-              >
-                Test checked upload
-              </Button>
-              <Button
-                variant="outline"
-                disabled={busy || !savedWorker}
-                onClick={() => void perform(() => calculate(false))}
-              >
-                Preview saved hours
-              </Button>
-              <Button
-                disabled={busy || !savedWorker || savedWorker.archived !== null}
-                onClick={() => void perform(() => calculate(true))}
-              >
-                Generate draft payroll
-              </Button>
-              {savedWorker && (
-                <Button variant="outline" asChild>
-                  <Link
-                    to="/site-office/salary"
-                    search={{ employee: picked, month: `${month}-01` }}
-                  >
-                    Open monthly payroll
-                  </Link>
-                </Button>
-              )}
-            </div>
-            {savedWorker?.archived != null && (
-              <p className="text-sm">
-                This month already has an archived salary. Preview the calculation to compare
-                amounts.
-              </p>
-            )}
-          </>
-        )}
-        {estimate && (
-          <>
-            <p className="text-sm text-muted-foreground">{estimateNote}</p>
-            <PayrollFigures
-              items={[
-                ["Total hours", hoursAndMinutes(estimate.actualMinutes)],
-                ["Payable overtime", hoursAndMinutes(estimate.overtimeMinutes)],
-                ["Regular pay", payrollMoney(estimate.regular)],
-                ["Overtime pay", payrollMoney(estimate.overtime)],
-                ["Allowances", payrollMoney(estimate.allowances)],
-                ["Deductions", payrollMoney(estimate.deductions)],
-                ["Final payable", payrollMoney(estimate.net)],
-                ...(comparison !== null
-                  ? ([
-                      ["Imported monthly payable", payrollMoney(comparison)],
-                      [
-                        "Calculated minus imported",
-                        payrollMoney((BigInt(estimate.net) - BigInt(comparison)).toString()),
-                      ],
-                    ] as [string, string][])
-                  : []),
-              ]}
-            />
-            <DailyPayroll days={estimate.days ?? []} />
-            {!!estimate.issues?.length && (
-              <details className="text-sm">
-                <summary>Review {estimate.issues.length} payroll issues</summary>
-                <ul className="list-disc pl-5">
-                  {estimate.issues.map((issue) => (
-                    <li key={issue}>{issue}</li>
+        </section>
+      )}
+      {(saved.error ||
+        (canGenerate && (savedWorkers.size > 0 || (checked && ready.length > 0)))) && (
+        <section className="grid gap-3 rounded-lg border bg-card p-3">
+          <h2 className="font-semibold">Preview or generate payroll</h2>
+          <p className="text-sm text-muted-foreground">
+            Previews save nothing. Draft generation requires saved attendance and uses the existing
+            salary structures, overtime rules, allowances and deductions.
+          </p>
+          {saved.error && <p role="alert">{saved.error.message}</p>}
+          {!!choices.size && canGenerate && (
+            <>
+              <label className="grid max-w-md gap-1 text-sm">
+                Employee for payroll
+                <select
+                  className={inputClass}
+                  value={picked}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setEmployee(event.target.value);
+                    setEstimate(undefined);
+                  }}
+                >
+                  {[...choices.values()].map((person) => (
+                    <option key={person.id} value={person.id}>
+                      {person.name} · {person.code}
+                    </option>
                   ))}
-                </ul>
-              </details>
-            )}
-          </>
-        )}
-      </section>
+                </select>
+              </label>
+              {savedWorker && (
+                <p className="text-sm">Historical attendance saved for {savedWorker.days} days.</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  disabled={busy || !checked || !ready.some(({ row }) => row.employeeId === picked)}
+                  onClick={() => void perform(() => calculate(false, true))}
+                >
+                  Test checked upload
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy || !savedWorker}
+                  onClick={() => void perform(() => calculate(false))}
+                >
+                  Preview saved hours
+                </Button>
+                <Button
+                  disabled={busy || !savedWorker || savedWorker.archived !== null}
+                  onClick={() => void perform(() => calculate(true))}
+                >
+                  Generate draft payroll
+                </Button>
+                {savedWorker && (
+                  <Button variant="outline" asChild>
+                    <Link
+                      to="/site-office/salary"
+                      search={{ employee: picked, month: `${month}-01` }}
+                    >
+                      Open monthly payroll
+                    </Link>
+                  </Button>
+                )}
+              </div>
+              {savedWorker?.archived != null && (
+                <p className="text-sm">
+                  This month already has an archived salary. Preview the calculation to compare
+                  amounts.
+                </p>
+              )}
+            </>
+          )}
+          {estimate && (
+            <>
+              <p className="text-sm text-muted-foreground">{estimateNote}</p>
+              <PayrollFigures
+                items={[
+                  ["Total hours", hoursAndMinutes(estimate.actualMinutes)],
+                  ["Payable overtime", hoursAndMinutes(estimate.overtimeMinutes)],
+                  ["Regular pay", payrollMoney(estimate.regular)],
+                  ["Overtime pay", payrollMoney(estimate.overtime)],
+                  ["Allowances", payrollMoney(estimate.allowances)],
+                  ["Deductions", payrollMoney(estimate.deductions)],
+                  ["Final payable", payrollMoney(estimate.net)],
+                  ...(comparison !== null
+                    ? ([
+                        ["Imported monthly payable", payrollMoney(comparison)],
+                        [
+                          "Calculated minus imported",
+                          payrollMoney((BigInt(estimate.net) - BigInt(comparison)).toString()),
+                        ],
+                      ] as [string, string][])
+                    : []),
+                ]}
+              />
+              <DailyPayroll days={estimate.days ?? []} />
+              {!!estimate.issues?.length && (
+                <details className="text-sm">
+                  <summary>Review {estimate.issues.length} payroll issues</summary>
+                  <ul className="list-disc pl-5">
+                    {estimate.issues.map((issue) => (
+                      <li key={issue}>{issue}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+        </section>
+      )}
     </div>
   );
 }

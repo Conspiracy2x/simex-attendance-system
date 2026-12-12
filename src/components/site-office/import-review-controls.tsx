@@ -1,3 +1,4 @@
+import { ImportCounts } from "@/components/ui/import-file";
 import { Button } from "@/components/ui/button";
 import type { ImportFilter } from "@/lib/import-review";
 import { inputClass } from "./ui";
@@ -12,7 +13,15 @@ export function ImportReviewControls({
   onInclude,
   disabled,
 }: {
-  counts: { matched: number; unmatched: number; invalid: number; ready: number };
+  counts: {
+    total: number;
+    matched: number;
+    unmatched: number;
+    invalid: number;
+    ready: number;
+    duplicates: number;
+    skipped: number;
+  };
   filter: ImportFilter;
   onFilter: (value: ImportFilter) => void;
   validOnly: boolean;
@@ -23,21 +32,16 @@ export function ImportReviewControls({
 }) {
   return (
     <section aria-label="Import review" className="grid min-w-0 gap-3">
-      <dl className="grid grid-cols-2 gap-2 rounded-md border p-3 sm:grid-cols-4">
-        {(
-          [
-            ["Matched", counts.matched],
-            ["Unmatched", counts.unmatched],
-            ["Invalid", counts.invalid],
-            ["Ready to import", counts.ready],
-          ] as const
-        ).map(([label, count]) => (
-          <div key={label}>
-            <dt className="text-sm text-muted-foreground">{label}</dt>
-            <dd className="text-lg font-semibold tabular-nums">{count}</dd>
-          </div>
-        ))}
-      </dl>
+      <ImportCounts
+        items={[
+          ["Total", counts.total],
+          ["Valid", counts.ready],
+          ["Invalid", counts.invalid],
+          ["Duplicates", counts.duplicates],
+          ["Unmatched", counts.unmatched],
+          ["Skipped", counts.skipped],
+        ]}
+      />
       <label className="flex min-h-11 items-center gap-2 text-sm">
         <input
           type="checkbox"

@@ -1107,3 +1107,224 @@ it("blocks cross-department exception decisions, GPS bypass and edits to finaliz
     correction,
   ]);
 }, 30_000);
+
+it("imports completed workdays this month without opening today's live attendance", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261212170000_current_month_attendance_import.sql", "utf8"),
+  );
+  const period = await query<{
+    today: string;
+    tomorrow: string;
+    recent: string;
+    recentMonth: string;
+    current: string;
+    prior: string;
+    future: string;
+  }>(`
+    select jsonb_build_object('today',d,'tomorrow',d+1,'recent',d-1,
+      'recentMonth',date_trunc('month',d-1)::date,'current',date_trunc('month',d)::date,
+      'prior',(date_trunc('month',d)-interval '1 month')::date,
+      'future',(date_trunc('month',d)+interval '1 month')::date) as value
+    from (select (now() at time zone 'Asia/Dhaka')::date d) days`);
+  const a = "00000000-0000-4000-8000-000000000733";
+  const b = "00000000-0000-4000-8000-000000000734";
+  const late = "00000000-0000-4000-8000-000000000735";
+  const moved = "00000000-0000-4000-8000-000000000736";
+  await db.query(
+    `insert into public.employees(id,employee_code,full_name,site_id,joining_date)
+     values ($1,'CUR-A','Current A',$5,$7),($2,'CUR-B','Current B',$5,$7),
+       ($3,'CUR-L','Just Joined',$5,$8),($4,'CUR-M','Transferred',$6,$7)`,
+    [a, b, late, moved, site, otherSite, period.prior, period.today],
+  );
+  await db.query(
+    "insert into public.employee_transfers(employee_id,from_site_id,to_site_id,moved_at) values($1,$2,$3,($4::date+time '12:00') at time zone 'Asia/Dhaka')",
+    [moved, site, otherSite, period.today],
+  );
+  const row = (employeeId: string, date: string, overtimeMinutes = 0) => ({
+    employeeId,
+    date,
+    regularMinutes: 480,
+    additionalMinutes: 15,
+    overtimeMinutes,
+    status: "present",
+    remarks: "Synthetic workbook",
+  });
+  const call = <T>(
+    action: string,
+    selected: string,
+    rows: ReturnType<typeof row>[] = [],
+    location = site,
+  ) =>
+    query<T>("select public.historical_attendance_request($1,$2,$3,$4) as value", [
+      location,
+      selected,
+      action,
+      JSON.stringify(rows),
+    ]);
+
+  await role(manager);
+  await expect(call("roster", period.current)).rejects.toThrow(/Payroll access denied/);
+  await role(developer);
+  await query("select public.manage_account($1,'active','admin',array['site_office']) as value", [
+    admin,
+  ]);
+  await query(
+    "select public.manage_account($1,'active','manager',array['site_office'],array[$2]::uuid[]) as value",
+    [manager, site],
+  );
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view','import'],null) as value",
+    [site, admin],
+  );
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view','import'],null) as value",
+    [site, manager],
+  );
+  await expect(call("roster", period.future)).rejects.toThrow(/current month or an earlier month/);
+  const closed = /completed dates before today in Bangladesh/;
+  expect(
+    await call("check", period.current, [row(a, period.today), row(b, period.tomorrow)]),
+  ).toEqual([expect.stringMatching(closed), expect.stringMatching(closed)]);
+  await expect(call("save", period.current, [row(a, period.today)])).rejects.toThrow(closed);
+
+  await role(admin);
+  expect(
+    await call("check", period.recentMonth, [row(late, period.recent), row(moved, period.recent)]),
+  ).toEqual([expect.stringMatching(/not joined/), null]);
+  await role(manager);
+  await expect(call("roster", period.current, [], otherSite)).rejects.toThrow(
+    /Payroll access denied/,
+  );
+  const recent = [row(a, period.recent, 35), row(b, period.recent), row(moved, period.recent)];
+  expect(await call("check", period.recentMonth, recent)).toEqual([null, null, null]);
+  expect(await call("save", period.recentMonth, recent)).toMatchObject({ saved: 3 });
+  expect(await call("check", period.recentMonth, [recent[0]!])).toEqual([
+    expect.stringMatching(/Historical attendance already exists/),
+  ]);
+  expect(await call("check", period.recentMonth, recent.concat(recent[0]!))).toEqual([
+    expect.stringMatching(/more than once/),
+    expect.stringMatching(/already exists/),
+    expect.stringMatching(/already exists/),
+    expect.stringMatching(/more than once/),
+  ]);
+  expect(await call("save", period.prior, [row(a, period.prior)])).toMatchObject({ saved: 1 });
+  await db.exec("reset role");
+  const blocked = await query<{ site: string; employee: string; day: string; month: string }>(`
+    select jsonb_build_object('site',l.site_id,'employee',l.employee_id,'day',d.day::date,'month',l.month) as value
+    from payroll_private.liabilities l
+    join public.sites s on s.id=l.site_id and s.department='site_office'
+    cross join lateral payroll_private.day_sites(l.employee_id,l.month,(l.month+interval '1 month - 1 day')::date) d
+    where l.status in ('approved','paid','partially_paid') and d.day_site=l.site_id and not d.collision
+    and exists(select from public.employees e where e.id=l.employee_id and (e.joining_date is null or e.joining_date<=d.day))
+    and not payroll_private.history_live_conflict(l.employee_id,d.day::date)
+    and not exists (select from payroll_private.historical_attendance h where h.employee_id=l.employee_id and h.work_date=d.day::date)
+    order by l.month,d.day limit 1`);
+  expect(blocked).toBeDefined();
+  const shifted = await query<string>("select ($1::date+1)::text as value", [period.prior]);
+  const batch = await query<string>(
+    `
+    insert into public.attendance_batches(client_ref,site_id,mode,event,work_date,submitted_by,latitude,longitude,gps_verified)
+    values (gen_random_uuid(),$1,'qr','morning_in',$2,$3,23,90,true) returning id as value`,
+    [site, period.prior, developer],
+  );
+  await db.query(
+    `
+    insert into public.attendance_records(batch_id,employee_id,site_id,work_date,event,recorded_at,recorded_by,status)
+    values ($1,$2,$3,$4,'morning_in',$4::date::timestamptz,$5,'confirmed')`,
+    [batch, b, site, period.prior, developer],
+  );
+  await role(developer);
+  const correction = await query<string>(
+    `
+    insert into public.attendance_corrections(employee_id,site_id,work_date,event,remove,reason,requested_by)
+    values($1,$2,$3,'morning_out',true,'Synthetic correction',$4) returning id as value`,
+    [b, site, shifted, developer],
+  );
+  await db.query("update public.attendance_corrections set status='approved' where id=$1", [
+    correction,
+  ]);
+  expect(await call("check", period.prior, [row(b, period.prior), row(b, shifted)])).toEqual([
+    expect.stringMatching(/Live attendance or a correction/),
+    expect.stringMatching(/Live attendance or a correction/),
+  ]);
+  await expect(
+    call("save", blocked.month, [row(blocked.employee, blocked.day)], blocked.site),
+  ).rejects.toThrow(/already approved or paid/);
+  expect(await call("check", period.prior, [{ ...row(a, shifted), regularMinutes: 1500 }])).toEqual(
+    [expect.stringMatching(/Check the hours and attendance status/)],
+  );
+  await role(manager);
+  const reviewed = await query<unknown[]>(
+    "select public.reviewed_attendance_days($1,$2,$2,$3) as value",
+    [site, period.recent, a],
+  );
+  expect(reviewed).toEqual([
+    expect.objectContaining({
+      date: period.recent,
+      employeeId: a,
+      source: "excel",
+      regularMinutes: 480,
+      additionalMinutes: 15,
+      overtimeMinutes: 35,
+      remarks: "Synthetic workbook",
+    }),
+  ]);
+  const report = await query<unknown[]>(
+    "select public.reviewed_attendance_days($1,$2,$2) as value",
+    [site, period.recent],
+  );
+  expect(report).toHaveLength(3);
+
+  await role(developer);
+  await request("structure", {
+    employeeId: a,
+    effectiveFrom: period.recentMonth,
+    category: "worker",
+    method: "hourly",
+    monthlyBasic: "2400000",
+    monthlyMinutes: 12000,
+    salaryDays: 25,
+    standardDailyMinutes: 480,
+  });
+  const policy = await request<{ id: string }>("policy", {
+    effectiveFrom: period.recentMonth,
+    payLeave: false,
+    payHolidays: false,
+    payAdditional: true,
+    approvalRequired: true,
+    overtimeBasis: "attendance_policy",
+    bps: 20000,
+  });
+  await request("policy", { id: policy.id });
+  const inputs = await request<{ evidence: PayrollEvidence; fingerprint: string }>("inputs", {
+    employeeId: a,
+    month: period.recentMonth,
+  });
+  expect(inputs.evidence.days.find((day) => day.date === period.recent)?.historical).toMatchObject({
+    regularMinutes: 480,
+    overtimeReviewed: false,
+  });
+  const draft = await store(false, null, inputs, { worker: a, site, month: period.recentMonth });
+  expect(draft.calculation.days.find((day) => day.date === period.recent)).toMatchObject({
+    attendanceSource: "historical",
+    actualMinutes: 530,
+    regularMinutes: 480,
+    payableOvertimeMinutes: 0,
+  });
+  expect(draft.calculation.issues).toContain(`${period.recent}: overtime approval is pending.`);
+  await db.exec("reset role");
+  const preserved = await query<unknown>(
+    `select jsonb_build_object('source',source,'reviewedBy',reviewed_by,'overtimeReviewed',overtime_reviewed,
+      'punches',punches,'liveRows',(select count(*) from public.attendance_records where employee_id=$1)) as value
+     from payroll_private.historical_attendance where employee_id=$1 and work_date=$2`,
+    [a, period.recent],
+  );
+  expect(preserved).toEqual({
+    source: "excel",
+    reviewedBy: manager,
+    overtimeReviewed: false,
+    punches: null,
+    liveRows: 0,
+  });
+});

@@ -1,7 +1,7 @@
 import { importEmployeesWithPayment, useEmployeePaymentAccess } from "@/lib/employee-information";
 import { PAYMENT_FIELDS } from "@/lib/employee-fields";
 import { useQueryClient } from "@tanstack/react-query";
-import { Download } from "lucide-react";
+import { ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
 import { useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -134,7 +134,9 @@ export function EmployeeImportDialog({
   const [drafts, setDrafts] = useState<ImportDraft[] | null>(null);
   const [knownTeams, setKnownTeams] = useState(teams);
   const [foundCodes, setFoundCodes] = useState<string[]>([]);
-  const [fileName, setFileName] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState("");
+  const [search, setSearch] = useState("");
   const [phase, setPhase] = useState<"reading" | "checking" | "saving" | null>(null);
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState("");
@@ -186,7 +188,10 @@ export function EmployeeImportDialog({
       }) ?? [],
     [excluded, result],
   );
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const matching = filtered.filter(({ values }) =>
+    `${values.Name} ${values["Employee ID"]}`.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  const pageCount = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const editing = result?.entries.find((row) => row.line === editLine);
 
@@ -194,7 +199,9 @@ export function EmployeeImportDialog({
     if (inProgress.current) return;
     inProgress.current = true;
     setPhase("reading");
-    setFileName(file.name);
+    setFile(file);
+    setFileError("");
+    setSearch("");
     setMessage("");
     setDrafts(null);
     setFoundCodes([]);
@@ -216,7 +223,7 @@ export function EmployeeImportDialog({
       setFoundCodes(codes);
       setDrafts(next);
     } catch (error) {
-      setMessage(`Could not prepare the import. ${friendlyError(error)}`);
+      setFileError(`Could not prepare the import. ${friendlyError(error)}`);
     } finally {
       inProgress.current = false;
       setPhase(null);
@@ -398,55 +405,75 @@ export function EmployeeImportDialog({
             saving.
           </DialogDescription>
         </DialogHeader>
-        <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline" className="h-10">
-            <a href={`${import.meta.env.BASE_URL}simex-employees-template.xlsx`} download>
-              <Download className="size-4" aria-hidden="true" /> Excel template
-            </a>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className="h-10"
-            onClick={() =>
-              downloadBlob(
-                new Blob([toCsv([IMPORT_HEADERS])], { type: "text/csv" }),
-                "simex-employees-template.csv",
-              )
-            }
-          >
-            <Download className="size-4" aria-hidden="true" /> CSV template
-          </Button>
-        </div>
-        <Field
-          label="Spreadsheet file"
-          htmlFor="import-file"
-          hint={fileName || "Excel (.xlsx) or CSV"}
-        >
-          <input
-            id="import-file"
-            type="file"
-            accept=".xlsx,.csv"
-            disabled={busy}
-            className="w-full text-sm file:mr-3 file:h-11 file:rounded-md file:border file:bg-card file:px-4 file:text-sm file:font-medium"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void choose(file);
-            }}
-          />
-        </Field>
+        <ImportStage
+          step={
+            done
+              ? "Import results"
+              : !drafts
+                ? "Upload"
+                : blockers.length
+                  ? "Review and validate"
+                  : "Confirm import"
+          }
+        />
+        <details open={!file} className="min-w-0">
+          <summary className="min-h-9 cursor-pointer py-2 text-sm font-medium">
+            Download templates
+          </summary>
+          <div className="grid min-w-0 gap-2">
+            <ImportTemplate
+              name="Employee Excel template"
+              description={
+                allowPayment
+                  ? "Employee profiles with optional bank and bKash columns."
+                  : "Employee profiles, employment type and team."
+              }
+              href={`${import.meta.env.BASE_URL}simex-employees-template.xlsx`}
+              disabled={busy}
+            />
+            <ImportTemplate
+              name="Employee CSV template"
+              description="Use a plain spreadsheet with the same column headings."
+              disabled={busy}
+              onDownload={() =>
+                downloadBlob(
+                  new Blob([toCsv([IMPORT_HEADERS])], { type: "text/csv" }),
+                  "simex-employees-template.csv",
+                )
+              }
+            />
+          </div>
+        </details>
+        <ImportFile
+          title="Employee spreadsheet"
+          description="Select an Excel or CSV file for this work location."
+          extensions={[".xlsx", ".csv"]}
+          file={file}
+          state={
+            phase === "reading" ? "reading" : fileError ? "error" : drafts ? "reviewed" : undefined
+          }
+          records={drafts?.length}
+          error={fileError}
+          disabled={busy}
+          onSelect={(next) => void choose(next)}
+          onRemove={() => {
+            setFile(null);
+            setFileError("");
+            setDrafts(null);
+            setDone(null);
+            setMessage("");
+            setEditLine(null);
+            setSearch("");
+          }}
+        />
         {message ? (
           <p role="alert" className="text-sm text-destructive">
             {message}
           </p>
         ) : null}
-        {busy ? (
+        {busy && phase !== "reading" ? (
           <p role="status" className="text-sm">
-            {progress ||
-              (phase === "reading"
-                ? "Reading spreadsheet and checking employee IDs…"
-                : "Checking employee ID…")}
+            {progress || "Checking employee ID…"}
           </p>
         ) : null}
         {done ? (
@@ -486,6 +513,13 @@ export function EmployeeImportDialog({
             />
             <ImportReviewControls
               counts={{
+                total: result.entries.length,
+                duplicates: result.entries.filter(
+                  (row) =>
+                    row.status === "existing" ||
+                    row.problems.some((issue) => /duplicat|repeated/i.test(issue)),
+                ).length,
+                skipped: skipped.length,
                 matched: result.entries.filter((row) => row.status === "existing").length,
                 unmatched: result.entries.filter((row) => row.status !== "existing").length,
                 invalid: result.entries.filter((row) => row.status === "invalid").length,
@@ -516,6 +550,19 @@ export function EmployeeImportDialog({
               }}
               disabled={busy || !!editing}
             />
+            <label className="grid max-w-xs gap-1 text-sm">
+              Search employees
+              <input
+                className={inputClass}
+                type="search"
+                value={search}
+                placeholder="Name or employee ID"
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(0);
+                }}
+              />
+            </label>
             <p className="text-muted-foreground">
               Matched rows are already in the employee directory and are skipped. Review unmatched
               rows to create new profiles. Edit a row to assign a missing employee code.
@@ -560,12 +607,15 @@ export function EmployeeImportDialog({
               />
             ) : (
               <>
-                {filtered.length ? (
+                {matching.length ? (
                   <ul className="divide-y rounded-md border">
-                    {filtered
+                    {matching
                       .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
                       .map((row) => (
-                        <li key={row.line} className="flex items-start justify-between gap-2 p-3">
+                        <li
+                          key={row.line}
+                          className="grid min-w-0 gap-2 p-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+                        >
                           <div className="min-w-0 break-words">
                             <p className="font-medium">{row.values.Name || "Missing name"}</p>
                             <p className="text-muted-foreground">
@@ -590,7 +640,7 @@ export function EmployeeImportDialog({
                             ) : null}
                           </div>
                           {row.status !== "existing" && (
-                            <div className="grid shrink-0 justify-items-end gap-1">
+                            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                               <label className="flex min-h-10 items-center gap-2">
                                 <input
                                   type="checkbox"
@@ -659,7 +709,7 @@ export function EmployeeImportDialog({
             )}
           </div>
         ) : null}
-        {!done && blockers.length > 0 && (
+        {!done && drafts && blockers.length > 0 && (
           <p
             id="employee-import-blockers"
             className="text-sm text-muted-foreground"
@@ -678,7 +728,7 @@ export function EmployeeImportDialog({
           >
             {done ? "Close" : "Cancel"}
           </Button>
-          {!done ? (
+          {!done && drafts ? (
             <Button
               type="button"
               className="h-11"

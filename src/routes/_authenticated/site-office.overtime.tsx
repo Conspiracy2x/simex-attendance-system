@@ -170,8 +170,11 @@ export function OvertimeView({ site }: { site: Site }) {
                     </span>
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {r.date} · checked out {formatClock(r.s.events.fo)} · worked{" "}
-                    {formatDuration(r.s.worked)} · overtime {formatDuration(r.s.overtime)}
+                    {r.date} ·{" "}
+                    {r.s.source === "excel"
+                      ? "Historical Excel import"
+                      : `checked out ${formatClock(r.s.events.fo)}`}{" "}
+                    · worked {formatDuration(r.s.worked)} · overtime {formatDuration(r.s.overtime)}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

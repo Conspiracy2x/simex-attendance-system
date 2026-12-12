@@ -1,4 +1,4 @@
-import { downloadReportWorkbook } from "@/lib/report-workbook";
+import { OfficeAttendanceImport } from "./attendance-import";
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -20,8 +20,6 @@ import {
   OFFICE_STATUS,
   officeSchedule,
   officeStatus,
-  officeWorkbookEntries,
-  officeWorkbookHeaders,
   writeOfficeAttendance,
   type OfficeEntry,
   type OfficePerson,
@@ -114,7 +112,6 @@ export function OfficeAttendanceView({
   const [editing, setEditing] = useState<OfficeEntry | null>(null);
   const [bulk, setBulk] = useState<OfficeStatus | "standard" | null>(null);
   const [reason, setReason] = useState("");
-  const [imported, setImported] = useState<OfficeEntry[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [notice, setNotice] = useState("");
   const [filter, setFilter] = useState("");
@@ -139,7 +136,6 @@ export function OfficeAttendanceView({
       setEditing(null);
       setSelected([]);
       setBulk(null);
-      setImported([]);
       setConfirmDelete(false);
       setReason("");
       await Promise.all([
@@ -159,7 +155,6 @@ export function OfficeAttendanceView({
     setSelected([]);
     setEditing(null);
     setBulk(null);
-    setImported([]);
     setNotice("");
   }
   const people = roster.data ?? [];
@@ -192,30 +187,6 @@ export function OfficeAttendanceView({
   const checked = new Set(selected);
   const unrecorded = people.filter((person) => !person.attendance).length;
 
-  async function load(file: File) {
-    setNotice("");
-    setImported([]);
-    try {
-      const { readPayrollWorkbook } = await import("@/lib/payroll/workbook");
-      const worksheets = readPayrollWorkbook(new Uint8Array(await file.arrayBuffer()));
-      const sheet = worksheets.values().next().value ?? [];
-      const rows = sheet.map((row) =>
-        row.map((cell) => (cell?.error ? "Invalid cell" : cell?.value)),
-      );
-      const entries = officeWorkbookEntries(rows, date, people);
-      if (!entries.length) throw new Error("The workbook has no attendance entries.");
-      setImported(entries);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "The workbook could not be read.");
-    }
-  }
-  async function template() {
-    await downloadReportWorkbook("head-office-attendance-template.xlsx", {
-      headers: officeWorkbookHeaders,
-      rows: [],
-      sheet: "Office Attendance",
-    });
-  }
   if (roster.isPending || calendar.isPending) return <PanelLoading />;
   if (roster.isError || calendar.isError)
     return <PanelError onRetry={() => void Promise.all([roster.refetch(), calendar.refetch()])} />;
@@ -301,6 +272,22 @@ export function OfficeAttendanceView({
               Download Excel
             </Button>
           </div>
+          {schedule && (
+            <details ref={importPanel} className="scroll-mt-24 rounded-lg border bg-card p-3">
+              <summary className="cursor-pointer py-1 font-medium">
+                Import attendance from Excel
+              </summary>
+              <OfficeAttendanceImport
+                key={date}
+                site={site.id}
+                date={date}
+                today={now}
+                roster={people}
+                schedule={schedule}
+                disabled={mutation.isPending}
+              />
+            </details>
+          )}
           <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_12rem]">
             <input
               className={`${inputClass} min-w-0 flex-1`}
@@ -558,55 +545,6 @@ export function OfficeAttendanceView({
               );
             })}
           </div>
-          {schedule && (
-            <details ref={importPanel} className="scroll-mt-24 rounded-lg border bg-card p-3">
-              <summary className="cursor-pointer font-medium">Import attendance from Excel</summary>
-              <div className="mt-3 grid gap-2">
-                <p className="text-sm">
-                  Use one worksheet for the selected date. Enter present, absent, half-day or leave.
-                  Use AM/PM times and add remarks for past dates.
-                </p>
-                <Button
-                  className="justify-self-start"
-                  variant="outline"
-                  onClick={() => void template()}
-                >
-                  Download template
-                </Button>
-                <input
-                  aria-label="Head Office Excel workbook"
-                  type="file"
-                  accept=".xlsx"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = "";
-                    if (file) void load(file);
-                  }}
-                />
-                {imported.length > 0 && (
-                  <>
-                    <p className="text-sm">{imported.length} new entries ready for review.</p>
-                    <ul className="max-h-56 overflow-auto text-sm">
-                      {imported.map((row) => (
-                        <li key={row.employeeId}>
-                          {people.find((person) => person.id === row.employeeId)?.name} ·{" "}
-                          {OFFICE_STATUS[row.status]} · {formatClock(row.checkIn)} ·{" "}
-                          {formatClock(row.checkout)}
-                        </li>
-                      ))}
-                    </ul>
-                    <Button
-                      className="justify-self-start"
-                      disabled={mutation.isPending}
-                      onClick={() => save(imported)}
-                    >
-                      Confirm Excel import
-                    </Button>
-                  </>
-                )}
-              </div>
-            </details>
-          )}
         </>
       )}
     </div>

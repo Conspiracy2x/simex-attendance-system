@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 
+import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
 import { Button } from "@/components/ui/button";
 import {
   downloadSkippedImport,
@@ -22,6 +23,7 @@ import { PAYROLL_CATEGORIES, PAYROLL_METHODS } from "@/lib/payroll/calculation";
 import { formatMoney, parseMoney } from "@/lib/payroll/money";
 import {
   downloadPayrollTemplate,
+  MAX_WORKBOOK_BYTES,
   previewSylhetWorkbook,
   readPayrollWorkbook,
 } from "@/lib/payroll/workbook";
@@ -169,6 +171,12 @@ export function PayrollImport({
   canImportStructures: boolean;
 }) {
   const [workbook, setWorkbook] = useState<File | null>(null);
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState("");
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState<{ saved: number; skipped: number; failed: number } | null>(
+    null,
+  );
   const [editing, setEditing] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>(canImportStructures ? "structures" : "historical");
   const [custom, setCustom] = useState(false);
@@ -186,6 +194,7 @@ export function PayrollImport({
   const [filter, setFilter] = useState<ImportFilter>("all");
   const [validOnly, setValidOnly] = useState(false);
   const [historicalMonth, setHistoricalMonth] = useState("");
+  const [defaultEffectiveDate, setDefaultEffectiveDate] = useState("");
   const [creating, setCreating] = useState<string | null>(null);
   const [creationError, setCreationError] = useState("");
   const [createdEmployees, setCreatedEmployees] = useState<EmployeeMatch[]>([]);
@@ -228,7 +237,16 @@ export function PayrollImport({
     });
   }, [rows, matches, roster, mode, edits, excluded]);
 
-  const visible = reviewRows.filter((entry) => matchesImportFilter(filter, entry));
+  const visible = reviewRows.filter(
+    (entry) =>
+      matchesImportFilter(filter, entry) &&
+      `${entry.row.name} ${entry.row.code} ${entry.link.matched?.name ?? ""}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  );
+  const date = new Date(`${currentMonth}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() - 1);
+  const lastMonth = date.toISOString().slice(0, 7);
   const lastPage = Math.max(0, Math.ceil(visible.length / 15) - 1);
   const pageIndex = Math.min(page, lastPage);
   const selected = reviewRows.filter(({ row }) => !excluded[row.key]);
@@ -262,6 +280,10 @@ export function PayrollImport({
     inProgress.current = true;
     setBusy(true);
     setWorkbook(file);
+    setReading(true);
+    setFileError("");
+    setSearch("");
+    setOutcome(null);
     setRows([]);
     setCompletedSkips([]);
     setFilter("all");
@@ -280,7 +302,9 @@ export function PayrollImport({
           )
         : {};
       if (mode === "structures" && first) {
-        candidates.push(...readSalaryStructures(first, overrides).map(structureCandidate));
+        candidates.push(
+          ...readSalaryStructures(first, overrides, defaultEffectiveDate).map(structureCandidate),
+        );
       } else if (first) {
         const reference = custom
           ? []
@@ -361,24 +385,25 @@ export function PayrollImport({
       setReviewed(false);
       setPage(0);
       if (!candidates.length)
-        setMessage("No salary rows were detected. Check the template or selected import type.");
+        setFileError("No salary rows were detected. Check the template or selected import type.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Unable to read the salary workbook.");
+      setFileError(error instanceof Error ? error.message : "Unable to read the salary workbook.");
     } finally {
       inProgress.current = false;
+      setReading(false);
       setBusy(false);
     }
   }
 
-  const step = !workbook
-    ? 0
-    : !rows.length || unresolved
-      ? 1
-      : invalidSettings
-        ? 3
-        : reviewed
-          ? 4
-          : 2;
+  function clearFile() {
+    setRows([]);
+    setWorkbook(null);
+    setFileError("");
+    setMessage("");
+    setCompletedSkips([]);
+    setOutcome(null);
+    setReviewed(false);
+  }
 
   function fixStructure(row: Candidate, data: FormData) {
     const [edited] = readSalaryStructures([
@@ -466,10 +491,11 @@ export function PayrollImport({
       });
       setCompletedSkips(skipped);
       setRows([]);
-      setWorkbook(null);
       setReviewed(false);
+      setOutcome({ saved: batch.length, skipped: skipped.length, failed: 0 });
       setMessage(`Imported ${batch.length} salary records. ${skipped.length} rows skipped.`);
     } catch (error) {
+      setOutcome({ saved: 0, skipped: skipped.length, failed: ready.length });
       const detail = error instanceof Error ? error.message : "";
       setMessage(
         /duplicate key value|already exists/i.test(detail)
@@ -498,70 +524,103 @@ export function PayrollImport({
   return (
     <details className="rounded-lg border bg-card p-3">
       <summary className="cursor-pointer py-1 font-medium">Import Excel workbook</summary>
-      <ol className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-5" aria-label="Import steps">
-        {[
-          "Upload",
-          "Match employees and columns",
-          "Review rows",
-          "Correct issues",
-          "Confirm import",
-        ].map((label, index) => (
-          <li
-            key={label}
-            aria-current={index === step ? "step" : undefined}
-            className="rounded-md border px-2 py-1.5 text-xs aria-[current=step]:border-primary aria-[current=step]:bg-brand-soft"
-          >
-            {index + 1}. {label}
-          </li>
-        ))}
-      </ol>
-      <p className="mt-3 text-sm text-muted-foreground">
-        Download a template or use your own workbook. After uploading, check the matches and fix any
-        flagged details here before confirming.
-      </p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-        <Button variant="outline" onClick={() => void downloadTemplate("structures")}>
-          Salary structure template
-        </Button>
-        <Button variant="outline" onClick={() => void downloadTemplate("historical")}>
-          Salary history template
-        </Button>
-        <label className="grid gap-1 text-sm">
-          Import type
-          <select
-            className={inputClass}
-            value={mode}
-            disabled={busy}
-            onChange={(event) => {
-              setMode(event.target.value as Mode);
-              setRows([]);
-              setWorkbook(null);
-              setMessage("");
-              setCompletedSkips([]);
-            }}
-          >
-            <option value="structures">Salary structures</option>
-            <option value="historical">Historical salary</option>
-          </select>
-        </label>
-        <label className="grid gap-1 text-sm">
-          Workbook
-          <input
-            className={inputClass}
-            type="file"
-            accept=".xlsx"
-            disabled={busy}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              if (file) void load(file);
-            }}
-          />
-        </label>
+      <div className="mt-2 grid min-w-0 gap-3">
+        <ImportStage
+          step={
+            outcome && !outcome.failed
+              ? "Import results"
+              : rows.length
+                ? blockers.length
+                  ? "Review and validate"
+                  : "Confirm import"
+                : mode === "historical" && !historicalMonth
+                  ? "Setup"
+                  : "Upload"
+          }
+        />
+        <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+          <label className="grid gap-1 text-sm">
+            Import type
+            <select
+              className={inputClass}
+              value={mode}
+              disabled={busy}
+              onChange={(event) => {
+                setMode(event.target.value as Mode);
+                clearFile();
+              }}
+            >
+              {canImportStructures && <option value="structures">Salary structures</option>}
+              <option value="historical">Historical salary</option>
+            </select>
+          </label>
+          {mode === "historical" && (
+            <label className="grid gap-1 text-sm">
+              Historical month
+              <input
+                type="month"
+                className={inputClass}
+                max={lastMonth}
+                value={historicalMonth}
+                disabled={busy}
+                onChange={(event) => {
+                  setHistoricalMonth(event.target.value);
+                  setReviewed(false);
+                }}
+              />
+            </label>
+          )}
+          {mode === "structures" && (
+            <label className="grid gap-1 text-sm">
+              Effective date for blank rows
+              <input
+                type="date"
+                className={inputClass}
+                value={defaultEffectiveDate}
+                disabled={busy || !!workbook}
+                onChange={(event) => setDefaultEffectiveDate(event.target.value)}
+              />
+              <span className="text-xs text-muted-foreground">
+                Optional. Set it before choosing the workbook. Dates already in the file take
+                precedence.
+              </span>
+            </label>
+          )}
+        </div>
+        <ImportTemplate
+          name={mode === "historical" ? "Salary history template" : "Salary structure template"}
+          description={
+            mode === "historical"
+              ? "Monthly earnings and take-home totals for a completed month."
+              : "Employee IDs, salary rates and effective dates."
+          }
+          onDownload={() => void downloadTemplate(mode)}
+          disabled={busy}
+        />
+        <ImportFile
+          title="Salary Excel workbook"
+          description="Match and review employee salaries before importing."
+          maxBytes={MAX_WORKBOOK_BYTES}
+          file={workbook}
+          records={
+            rows.length ||
+            (outcome && !outcome.failed ? outcome.saved + outcome.skipped : undefined)
+          }
+          state={
+            reading
+              ? "reading"
+              : fileError
+                ? "error"
+                : rows.length || outcome
+                  ? "reviewed"
+                  : undefined
+          }
+          error={fileError}
+          disabled={busy}
+          onSelect={(file) => void load(file)}
+          onRemove={clearFile}
+        />
       </div>
-      {workbook && (
-        <p className="mt-2 break-all text-xs text-muted-foreground">Workbook: {workbook.name}</p>
-      )}
       {!busy && (
         <details className="mt-3 rounded border p-2">
           <summary className="cursor-pointer text-sm">Custom worksheet columns</summary>
@@ -641,6 +700,10 @@ export function PayrollImport({
           />
           <ImportReviewControls
             counts={{
+              total: reviewRows.length,
+              duplicates: reviewRows.filter(({ problem }) => problem.includes("another valid row"))
+                .length,
+              skipped: skipped.length,
               matched: reviewRows.filter(({ matched }) => matched).length,
               unmatched: reviewRows.filter(({ matched }) => !matched).length,
               invalid: reviewRows.filter(({ invalid }) => invalid).length,
@@ -687,6 +750,19 @@ export function PayrollImport({
               Download skipped rows
             </Button>
           )}
+          <label className="grid max-w-xs gap-1 text-sm">
+            Search employees
+            <input
+              className={inputClass}
+              type="search"
+              value={search}
+              placeholder="Name or employee ID"
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(0);
+              }}
+            />
+          </label>
           {!visible.length && (
             <p className="text-sm text-muted-foreground">No rows match this filter.</p>
           )}
@@ -985,20 +1061,6 @@ export function PayrollImport({
               </Button>
             </div>
           )}
-          {mode === "historical" && (
-            <label className="grid gap-1 text-sm">
-              Historical month
-              <input
-                type="month"
-                className={inputClass}
-                value={historicalMonth}
-                onChange={(event) => {
-                  setHistoricalMonth(event.target.value);
-                  setReviewed(false);
-                }}
-              />
-            </label>
-          )}
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -1026,9 +1088,20 @@ export function PayrollImport({
             aria-describedby={blockers.length ? "salary-import-blockers" : undefined}
             type="submit"
           >
-            Confirm import
+            {busy ? "Importing…" : `Confirm import (${ready.length})`}
           </Button>
         </form>
+      )}
+      {outcome && (
+        <div className="mt-3">
+          <ImportCounts
+            items={[
+              ["Imported", outcome.saved],
+              ["Skipped", outcome.skipped],
+              ["Failed", outcome.failed],
+            ]}
+          />
+        </div>
       )}
       {completedSkips.length > 0 && (
         <Button
