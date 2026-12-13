@@ -11,9 +11,11 @@ export type SalaryRevision = {
   monthly_minutes?: number;
   salary_days?: number;
   standard_daily_minutes?: number;
+  daily_minutes?: number;
   hourly_rate?: string | null;
   daily_rate?: string | null;
   overtime_rate?: string | null;
+  allowances?: { id: string; basis: string; amount: string | number }[];
 };
 
 export const payrollMoney = (value?: string | bigint | null) =>

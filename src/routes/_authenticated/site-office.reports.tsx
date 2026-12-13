@@ -1,3 +1,4 @@
+import { attendanceWorkbook } from "@/lib/monthly-workbooks";
 import { downloadReportWorkbook, reportDuration, reportTotals } from "@/lib/report-workbook";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
@@ -23,6 +24,12 @@ import {
 import { dayFacts } from "@/lib/day-breakdown";
 import { toCsv } from "@/lib/employee-import";
 import {
+  attendancePeople,
+  dayKey,
+  indexDays,
+  fetchCalendar,
+  fetchDays,
+  fetchEmployees,
   downloadBlob,
   fetchBatches,
   fetchCorrections,
@@ -489,6 +496,66 @@ function ReportsView({ site }: { site: Site }) {
         : {}),
     });
   };
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  async function downloadMonthlyAttendance() {
+    if (exporting || !valid) return;
+    const month = from.slice(0, 7);
+    const range = monthRange(month);
+    const last = range.to > now.date ? now.date : range.to;
+    setExporting(true);
+    setExportError("");
+    try {
+      const [staff, real, rules] = await Promise.all([
+        fetchEmployees(site.id),
+        fetchDays(range.from, last, site.id),
+        fetchCalendar(site.id, range.from, last),
+      ]);
+      const days = indexDays(real);
+      const dates = datesBetween(range.from, last);
+      const people = attendancePeople(staff, real).filter(
+        (worker) =>
+          (!team || worker.team_id === (team === "none" ? null : team)) &&
+          (!q || `${worker.full_name} ${worker.employee_code}`.toLowerCase().includes(q)) &&
+          (worker.status === "active" || dates.some((date) => days.has(dayKey(worker.id, date)))),
+      );
+      await downloadReportWorkbook(
+        `SIMEX_Attendance_${site.code}_${month}.xlsx`,
+        attendanceWorkbook(
+          site,
+          month,
+          now.date,
+          people.map((worker) => ({
+            code: worker.employee_code,
+            name: worker.full_name,
+            designation: worker.designation,
+            team: extra.data?.teams.find((item) => item.id === worker.team_id)?.name ?? "",
+            days: dates.flatMap((date) => {
+              if (!days.has(dayKey(worker.id, date))) return [];
+              const summary = summarize(worker.id, site.id, date, days, rules, clock);
+              return [
+                {
+                  date,
+                  status: summary.status,
+                  regular: summary.regular,
+                  additional:
+                    summary.additional ??
+                    Math.max(summary.worked - summary.overtime - summary.regular, 0),
+                  overtime: summary.overtime,
+                },
+              ];
+            }),
+          })),
+        ),
+      );
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : "Could not prepare Attendance Excel.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
   const preset = (kind: "today" | "week" | "month") => {
     if (kind === "today") setFrom(now.date);
     else if (kind === "week") setFrom(shift(now.date, 6));
@@ -569,6 +636,19 @@ function ReportsView({ site }: { site: Site }) {
             />
           </Field>
           <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void downloadMonthlyAttendance()}
+              disabled={exporting || !valid || from.slice(0, 7) !== to.slice(0, 7)}
+            >
+              {exporting ? "Preparing attendance…" : "Download Attendance Excel"}
+            </Button>
+            {exportError && (
+              <p role="alert" className="text-sm text-destructive">
+                {exportError}
+              </p>
+            )}
             <Button
               type="button"
               variant="outline"

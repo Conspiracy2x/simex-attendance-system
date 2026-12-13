@@ -1328,3 +1328,134 @@ it("imports completed workdays this month without opening today's live attendanc
     liveRows: 0,
   });
 });
+
+it("exports payroll snapshots only with independent report and export access", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261213113000_monthly_salary_workbook.sql", "utf8"),
+  );
+  const read = (location = site, after: string | null = null) =>
+    query<
+      { id: string; employee_code: string; status: string; calculation: Record<string, unknown> }[]
+    >("select public.monthly_salary_workbook($1,$2,$3) as value", [location, month, after]);
+  await role(manager);
+  await expect(read()).rejects.toThrow(/Payroll access denied/);
+  await role(developer);
+  await query(
+    "select public.manage_account($1,'active','manager',array['site_office'],array[$2]::uuid[]) as value",
+    [manager, site],
+  );
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view','reports'],null) as value",
+    [site, manager],
+  );
+  await role(manager);
+  await expect(read()).rejects.toThrow(/Payroll access denied/);
+  await role(developer);
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view','reports','export'],null) as value",
+    [site, manager],
+  );
+  const records = await read();
+  expect(records.length).toBeGreaterThan(0);
+  expect(records.every((record) => !("sourceSheet" in record.calculation))).toBe(true);
+  expect(await read(site, records.at(-1)!.id)).toEqual([]);
+  await role(manager);
+  const scoped = await read();
+  expect(scoped.length).toBeGreaterThan(0);
+  expect(scoped.length).toBeLessThan(records.length);
+  expect(records).toEqual(expect.arrayContaining(scoped));
+  await expect(read(otherSite)).rejects.toThrow(/Payroll access denied/);
+  await role("", "anon");
+  await expect(read()).rejects.toThrow(/permission denied/);
+});
+
+it("keeps partial salary rows independent, idempotent and protected by the existing permissions", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync(
+      "supabase/migrations/20261213130000_payroll_register_and_partial_import.sql",
+      "utf8",
+    ),
+  );
+  const partial = (rows: unknown[], mode = "historical", target = "2020-10-01") =>
+    query<{ index: number; status: string; reason?: string }[]>(
+      "select public.payroll_import_reviewed_rows($1,$2) as value",
+      [
+        site,
+        JSON.stringify({ mode, month: target, fingerprint: "c".repeat(64), reviewed: true, rows }),
+      ],
+    );
+  const valid = {
+    employeeId: worker,
+    code: "T-1",
+    gross: "120001",
+    net: "100000",
+    dailyEarnings: ["0", null],
+  };
+  const bad = { employeeId: importedWorker, code: "T-2", gross: "100", net: "200" };
+  await role("", "anon");
+  await expect(partial([valid])).rejects.toThrow(/permission denied/);
+  await role(manager);
+  await expect(partial([valid])).rejects.toThrow(/Payroll access denied/);
+  await role(developer);
+  await expect(partial([valid], "historical", "2099-01-01")).rejects.toThrow(/closed month/);
+  expect(await partial([bad, valid])).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        index: 0,
+        status: "failed",
+        reason: expect.stringMatching(/cannot exceed gross/),
+      }),
+      expect.objectContaining({ index: 1, status: "saved" }),
+    ]),
+  );
+  expect(await partial([valid])).toEqual([
+    expect.objectContaining({ index: 0, status: "already_saved" }),
+  ]);
+  expect(await partial([{ ...valid, net: "1" }])).toEqual([
+    expect.objectContaining({ status: "failed" }),
+  ]);
+  expect(await partial([{ ...bad, net: "99" }])).toEqual([
+    expect.objectContaining({ status: "saved" }),
+  ]);
+  expect(await partial([valid], "historical", month)).toEqual([
+    expect.objectContaining({ status: "failed" }),
+  ]);
+  const summary = (location = site, totals = false) =>
+    query<{ gross: string; net: string; workers: { figures: unknown; structure: unknown }[] }>(
+      "select public.payroll_review_register($1,$2,p_summary=>$3) as value",
+      [location, "2020-10-01", totals],
+    );
+  expect(await summary(site, true)).toMatchObject({ gross: "120101", net: "100099" });
+  expect((await summary()).workers.filter(({ figures }) => figures !== null)).toHaveLength(2);
+  expect(
+    await partial(
+      [
+        {
+          employeeId: worker,
+          code: "T-1",
+          effectiveFrom: "2020-10-01",
+          category: "worker",
+          method: "hourly",
+          monthlyBasic: "120001",
+          monthlyMinutes: 12000,
+          salaryDays: 25,
+          standardDailyMinutes: 480,
+        },
+      ],
+      "structures",
+    ),
+  ).toEqual([expect.objectContaining({ status: "saved" })]);
+  const configured = (await summary()).workers;
+  expect(
+    configured.some(
+      ({ structure }) =>
+        (structure as { standard_daily_minutes?: number } | null)?.standard_daily_minutes === 480,
+    ),
+  ).toBe(true);
+  await role(manager);
+  await expect(summary(otherSite)).rejects.toThrow(/Payroll access denied/);
+  await role("", "anon");
+  await expect(summary()).rejects.toThrow(/permission denied/);
+});

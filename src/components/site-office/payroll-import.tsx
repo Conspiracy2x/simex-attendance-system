@@ -1,3 +1,4 @@
+import type { SalaryImportOutcome } from "@/lib/payroll/api";
 import { useMemo, useRef, useState } from "react";
 
 import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
@@ -24,6 +25,7 @@ import { formatMoney, parseMoney } from "@/lib/payroll/money";
 import {
   downloadPayrollTemplate,
   MAX_WORKBOOK_BYTES,
+  legacySalaryColumns,
   previewSylhetWorkbook,
   readPayrollWorkbook,
 } from "@/lib/payroll/workbook";
@@ -160,17 +162,23 @@ function historicalValues(row: Candidate, edit: { gross?: string; net?: string }
 export function PayrollImport({
   employees,
   submit,
+  submitPartial,
   createEmployee,
   currentMonth,
   canImportStructures,
 }: {
   employees: EmployeeMatch[];
   submit: (operation: string, payload: Record<string, Json>) => Promise<void>;
+  submitPartial: (payload: Record<string, Json>) => Promise<SalaryImportOutcome[]>;
   createEmployee: ((draft: NewImportEmployee) => Promise<EmployeeMatch>) | undefined;
   currentMonth: string;
   canImportStructures: boolean;
 }) {
   const [workbook, setWorkbook] = useState<File | null>(null);
+  const [sheetChoices, setSheetChoices] = useState<string[]>([]);
+  const [legacySheet, setLegacySheet] = useState("");
+  const [sourceMonth, setSourceMonth] = useState("");
+  const [snapshotReview, setSnapshotReview] = useState(false);
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState("");
   const [search, setSearch] = useState("");
@@ -193,6 +201,9 @@ export function PayrollImport({
   const [page, setPage] = useState(0);
   const [filter, setFilter] = useState<ImportFilter>("all");
   const [validOnly, setValidOnly] = useState(false);
+  const [serverIssues, setServerIssues] = useState<Record<string, string>>({});
+  const [confirmedCount, setConfirmedCount] = useState(0);
+  const [partialStarted, setPartialStarted] = useState(false);
   const [historicalMonth, setHistoricalMonth] = useState("");
   const [defaultEffectiveDate, setDefaultEffectiveDate] = useState("");
   const [creating, setCreating] = useState<string | null>(null);
@@ -239,7 +250,10 @@ export function PayrollImport({
 
   const visible = reviewRows.filter(
     (entry) =>
-      matchesImportFilter(filter, entry) &&
+      matchesImportFilter(filter, {
+        ...entry,
+        invalid: entry.invalid || !!serverIssues[entry.row.key],
+      }) &&
       `${entry.row.name} ${entry.row.code} ${entry.link.matched?.name ?? ""}`
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
@@ -260,6 +274,12 @@ export function PayrollImport({
     return reason ? [{ row: row.key, code: row.code, name: row.name, reason }] : [];
   });
   const blockers = [
+    snapshotReview
+      ? "This is an export of saved payroll. It can be reviewed here, but cannot be imported again."
+      : null,
+    sourceMonth && mode === "historical" && sourceMonth !== historicalMonth
+      ? `This worksheet is dated ${sourceMonth}. Choose the matching closed payroll month.`
+      : null,
     !ready.length ? "Include at least one valid salary row." : null,
     ready.length > 2000 ? "Select at most 2,000 valid rows per import." : null,
     !validOnly && (unresolved || invalidSettings)
@@ -275,12 +295,14 @@ export function PayrollImport({
     !reviewed ? "Check the box to confirm that you reviewed the matches and amounts." : null,
   ].filter(Boolean);
 
-  async function load(file: File) {
+  async function load(file: File, chosenSheet = "") {
     if (inProgress.current) return;
     inProgress.current = true;
     setBusy(true);
     setWorkbook(file);
     setReading(true);
+    setSourceMonth("");
+    setSnapshotReview(false);
     setFileError("");
     setSearch("");
     setOutcome(null);
@@ -291,9 +313,18 @@ export function PayrollImport({
     setMessage("");
     try {
       const contents = await file.arrayBuffer();
-      const sheets = readPayrollWorkbook(new Uint8Array(contents));
+      const sheets = readPayrollWorkbook(
+        new Uint8Array(contents),
+        mode === "historical" ? "salary" : "structures",
+      );
+      const legacy = [...sheets.keys()].filter((name) => /^salary count by day\b/i.test(name));
+      setSheetChoices(legacy);
+      setLegacySheet(chosenSheet);
+      if (legacy.length && !chosenSheet) return;
       const candidates: Candidate[] = [];
-      const first = sheets.values().next().value;
+      const exported = mode === "historical" && sheets.has("Monthly Salary");
+      setSnapshotReview(exported);
+      const first = chosenSheet ? sheets.get(chosenSheet) : sheets.values().next().value;
       const overrides = custom
         ? Object.fromEntries(
             Object.entries(mapping)
@@ -309,14 +340,18 @@ export function PayrollImport({
         const reference = custom
           ? []
           : previewSylhetWorkbook(sheets).filter((sheet) => sheet.available);
-        const layout: HistoricalColumns = { ...STANDARD_HISTORICAL_COLUMNS };
+        const layout: HistoricalColumns =
+          chosenSheet || exported
+            ? legacySalaryColumns(first, exported)
+            : { ...STANDARD_HISTORICAL_COLUMNS };
+        setSourceMonth(layout.sourceMonth ?? "");
         if (custom) {
           const row = Number(firstDataRow);
           if (!Number.isInteger(row) || row < 1 || row > 20000)
             throw new Error("Enter a valid first data row.");
-          for (const key of ["name", "totalHours", "basic", "gross", "net"]) {
+          for (const key of ["name", "basic", "gross", "net"]) {
             if (!(key in overrides))
-              throw new Error("Map Name, Total hours, Basic earnings, Gross and Net payable.");
+              throw new Error("Map Name, Basic earnings, Gross and Net payable.");
           }
           for (const key of Object.keys(layout))
             delete (layout as unknown as Record<string, number>)[key];
@@ -329,7 +364,7 @@ export function PayrollImport({
           ? reference
           : [
               {
-                sheet: "Salary History",
+                sheet: chosenSheet || "Salary History",
                 rows: readHistoricalSheet(first, layout),
                 difference: null,
               },
@@ -355,6 +390,20 @@ export function PayrollImport({
                 advance: encode(row.advance),
                 totalHours: row.totalHours,
                 dailyHours: row.dailyHours,
+                ...(row.dailyEarnings
+                  ? {
+                      dailyEarnings: row.dailyEarnings.map(encode),
+                      earningsBasis: "imported_daily_source",
+                    }
+                  : {}),
+                overtime: encode(row.overtime),
+                monthlyBasic: encode(row.monthlyBasic),
+                dailyRate: encode(row.dailyRate),
+                hourlyRate: encode(row.hourlyRate),
+                overtimeRate: encode(row.overtimeRate),
+                workingDays: row.workingDays,
+                overtimeHours: row.overtimeHours,
+                sourceCategory: row.category,
                 grossDifference: encode(row.grossDifference),
                 netDifference: encode(row.netDifference),
                 sourceSheet: group.sheet,
@@ -376,6 +425,9 @@ export function PayrollImport({
           byte.toString(16).padStart(2, "0"),
         ).join(""),
       );
+      setServerIssues({});
+      setConfirmedCount(0);
+      setPartialStarted(false);
       setRows(candidates);
       setMatches({});
       setManualCodes({});
@@ -397,7 +449,14 @@ export function PayrollImport({
 
   function clearFile() {
     setRows([]);
+    setServerIssues({});
+    setConfirmedCount(0);
+    setPartialStarted(false);
     setWorkbook(null);
+    setSheetChoices([]);
+    setLegacySheet("");
+    setSourceMonth("");
+    setSnapshotReview(false);
     setFileError("");
     setMessage("");
     setCompletedSkips([]);
@@ -482,18 +541,74 @@ export function PayrollImport({
         const values = mode === "historical" ? historicalValues(row, edits[row.key]) : row.payload;
         return { ...values, employeeId: link.matched!.id, matchConfirmed: !!matches[row.key] };
       });
-      await submit("import", {
+      const payload = {
         mode,
         fingerprint,
         reviewed: true,
         month: mode === "historical" ? `${historicalMonth}-01` : null,
-        rows: batch,
-      });
-      setCompletedSkips(skipped);
-      setRows([]);
+      };
+      if (!validOnly && !partialStarted) {
+        await submit("import", { ...payload, rows: batch });
+        setCompletedSkips(skipped);
+        setRows([]);
+        setReviewed(false);
+        setOutcome({ saved: batch.length, skipped: skipped.length, failed: 0 });
+        setMessage(`Imported ${batch.length} salary records. ${skipped.length} rows skipped.`);
+        return;
+      }
+      setPartialStarted(true);
+      const completed = new Set<string>();
+      const failures: Record<string, string> = {};
+      let interrupted = false;
+      for (let offset = 0; offset < batch.length; offset += 50) {
+        try {
+          const items = batch.slice(offset, offset + 50);
+          const results = await submitPartial({ ...payload, rows: items });
+          if (results.length !== items.length)
+            throw new Error("The server did not confirm all rows.");
+          for (const result of results) {
+            const key = ready[offset + result.index]?.row.key;
+            if (!key || result.index < 0 || result.index >= items.length)
+              throw new Error("The server returned an unexpected row.");
+            if (result.status === "saved" || result.status === "already_saved") completed.add(key);
+            else failures[key] = result.reason ?? "Review this salary row and try again.";
+          }
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "Connection interrupted.";
+          for (const { row } of ready.slice(offset)) failures[row.key] = reason;
+          interrupted = true;
+          break;
+        }
+      }
+      const totalSaved = confirmedCount + completed.size;
+      setConfirmedCount(totalSaved);
+      setServerIssues(failures);
+      setCompletedSkips([
+        ...skipped,
+        ...ready.flatMap(({ row }) =>
+          failures[row.key]
+            ? [{ row: row.key, code: row.code, name: row.name, reason: failures[row.key]! }]
+            : [],
+        ),
+      ]);
+      setRows((current) =>
+        Object.keys(failures).length ? current.filter((row) => !completed.has(row.key)) : [],
+      );
       setReviewed(false);
-      setOutcome({ saved: batch.length, skipped: skipped.length, failed: 0 });
-      setMessage(`Imported ${batch.length} salary records. ${skipped.length} rows skipped.`);
+      setPage(0);
+      setFilter("all");
+      setOutcome({
+        saved: totalSaved,
+        skipped: skipped.length,
+        failed: Object.keys(failures).length,
+      });
+      setMessage(
+        interrupted
+          ? `${totalSaved} records confirmed so far. The import stopped. Retry the remaining rows to check uncertain results.`
+          : Object.keys(failures).length
+            ? `${totalSaved} records confirmed. Correct or exclude the remaining rows and retry.`
+            : `Imported ${totalSaved} salary records. ${skipped.length} rows skipped.`,
+      );
     } catch (error) {
       setOutcome({ saved: 0, skipped: skipped.length, failed: ready.length });
       const detail = error instanceof Error ? error.message : "";
@@ -621,6 +736,25 @@ export function PayrollImport({
           onRemove={clearFile}
         />
       </div>
+      {workbook && sheetChoices.length > 0 && (
+        <label className="mt-3 grid gap-1 text-sm">
+          Salary worksheet
+          <select
+            className={inputClass}
+            value={legacySheet}
+            disabled={busy}
+            onChange={(event) => void load(workbook, event.target.value)}
+          >
+            <option value="">Choose the salary worksheet</option>
+            {sheetChoices.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+          <span className="text-xs text-muted-foreground">
+            Only the selected salary worksheet will be reviewed.
+          </span>
+        </label>
+      )}
       {!busy && (
         <details className="mt-3 rounded border p-2">
           <summary className="cursor-pointer text-sm">Custom worksheet columns</summary>
@@ -669,7 +803,7 @@ export function PayrollImport({
               <Button
                 variant="outline"
                 className="justify-self-start"
-                onClick={() => void load(workbook)}
+                onClick={() => void load(workbook, legacySheet)}
               >
                 Apply column matches
               </Button>
@@ -848,9 +982,9 @@ export function PayrollImport({
                         Suggested: {link.suggestions.map((worker) => worker.name).join(", ")}
                       </p>
                     ) : null}
-                    {problem && (
+                    {(problem || serverIssues[row.key]) && (
                       <p className="break-words text-sm text-destructive sm:col-span-2">
-                        {problem}
+                        {problem || serverIssues[row.key]}
                       </p>
                     )}
                     {mode === "historical" && row.issues.length > 0 && (

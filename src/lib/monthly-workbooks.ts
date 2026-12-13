@@ -1,0 +1,369 @@
+import { datesBetween } from "./attendance-rules";
+import { formatMoney } from "./payroll/money";
+import { monthRange } from "./site-office";
+
+type ExportSite = { name: string; department?: string };
+type Value = string | number | null | { minutes: number; status: "half_day" };
+type AttendanceDay = {
+  date: string;
+  status: string;
+  regular: number;
+  additional: number;
+  overtime: number;
+};
+type AttendanceWorker = {
+  code: string;
+  name: string;
+  designation?: string;
+  team?: string;
+  days: AttendanceDay[];
+};
+export type SalaryRecord = {
+  employee_code: string;
+  full_name: string;
+  designation: string;
+  status: string;
+  net: string;
+  paid: string | null;
+  calculation: {
+    issues?: string[];
+    basic?: string;
+    category?: string | null;
+    monthlyBasic?: string | null;
+    dailyRate?: string | null;
+    hourlyRate?: string | null;
+    overtimeRate?: string | null;
+    workingDays?: number | null;
+    overtimeHours?: number | null;
+    regular?: string;
+    overtime?: string;
+    allowances?: string;
+    deductions?: string;
+    food?: string;
+    mobile?: string;
+    other?: string;
+    advance?: string;
+    gross?: string;
+    totalHours?: number | null;
+    dailyHours?: (number | null)[];
+    dailyEarnings?: (string | null)[];
+    days?: {
+      date: string;
+      actualMinutes?: number;
+      payableOvertimeMinutes?: number;
+      allowances?: { id: string; amount: string }[];
+      regularEarnings: string;
+      overtimeEarnings: string;
+      status: string;
+      attendanceSource?: string;
+    }[];
+  };
+};
+const common = ["SL", "Employee ID", "Name", "Designation"];
+const statuses: Record<string, string> = {
+  absent: "A",
+  leave: "L",
+  holiday: "HD",
+  rest_day: "R",
+  incomplete: "Incomplete",
+  in_progress: "Incomplete",
+};
+function daysOf(month: string) {
+  const { from, to } = monthRange(month);
+  return datesBetween(from, to);
+}
+function scope(site: ExportSite, month: string, generated: string, detail: string) {
+  return `SIMEX Bangladesh · ${site.department === "head_office" ? "Head Office" : "Site Office"} · ${site.name} · ${month} · Generated ${generated} · ${detail}`;
+}
+function sum(values: (number | null)[]) {
+  const known = values.filter((value): value is number => value !== null);
+  return known.length ? known.reduce((total, value) => total + value, 0) : null;
+}
+const poisha = (value?: string | null) =>
+  typeof value === "string" && /^-?\d{1,18}$/.test(value) ? BigInt(value) : null;
+const money = (value: bigint | null) => (value === null ? null : formatMoney(value));
+const sumMoney = (values: (string | null)[]) => {
+  const known = values.filter((value): value is string => value !== null);
+  return known.length
+    ? money(known.reduce((total, value) => total + BigInt(value.replace(".", "")), 0n))
+    : null;
+};
+
+export function attendanceWorkbook(
+  site: ExportSite,
+  month: string,
+  generated: string,
+  people: AttendanceWorker[],
+) {
+  const dates = daysOf(month);
+  const matrix = people.map((person) => {
+    const byDay = new Map(person.days.map((day) => [day.date, day]));
+    const days = dates.flatMap((date) => (byDay.has(date) ? [byDay.get(date)!] : []));
+    const usable = days.filter((day) => !["incomplete", "in_progress"].includes(day.status));
+    return {
+      person,
+      cells: dates.map<Value>((date) => {
+        const d = byDay.get(date);
+        if (!d) return null;
+        const total = d.regular + d.additional + d.overtime;
+        return d.status === "half_day"
+          ? { minutes: total, status: "half_day" }
+          : (statuses[d.status] ?? total);
+      }),
+      totals: [
+        days.length,
+        days.filter((day) => day.status === "present").length,
+        days.filter((day) => day.status === "half_day").length,
+        days.filter((day) => day.status === "absent").length,
+        days.filter((day) => day.status === "leave").length,
+        ...(["regular", "additional", "overtime"] as const).map((type) =>
+          sum(usable.map((day) => day[type])),
+        ),
+        sum(usable.map((day) => day.regular + day.additional + day.overtime)),
+      ],
+    };
+  });
+  const durations = [...dates.map(() => "duration" as const)];
+  const summary = [
+    "Recorded days",
+    "Present",
+    "Half days",
+    "Absent",
+    "Leave",
+    "Regular (min)",
+    "Additional (min)",
+    "Overtime (min)",
+    "Worked (min)",
+  ];
+  return {
+    sheet: "Monthly Attendance",
+    title: "Monthly Attendance",
+    context: scope(
+      site,
+      month,
+      generated,
+      "Totals cover recorded values. A = absent, L = leave, HD = holiday, R = rest day.",
+    ),
+    headers: [...common, "Team", ...dates, ...summary],
+    types: [undefined, "text" as const, undefined, undefined, undefined, ...durations],
+    freezeColumns: 3,
+    filter: true,
+    rows: matrix.map(({ person, cells, totals }, i) => [
+      i + 1,
+      person.code,
+      person.name,
+      person.designation ?? null,
+      person.team ?? null,
+      ...cells,
+      ...totals,
+    ]),
+    totals: [
+      "Known totals",
+      null,
+      null,
+      null,
+      null,
+      ...dates.map((_, i) =>
+        sum(
+          matrix.map(({ cells }) =>
+            typeof cells[i] === "number"
+              ? (cells[i] as number)
+              : typeof cells[i] === "object" && cells[i] !== null
+                ? (cells[i]?.minutes ?? null)
+                : null,
+          ),
+        ),
+      ),
+      ...summary.map((_, i) => sum(matrix.map(({ totals }) => totals[i] ?? null))),
+    ],
+  };
+}
+
+export function salaryWorkbook(
+  site: ExportSite,
+  month: string,
+  generated: string,
+  records: SalaryRecord[],
+) {
+  const dates = daysOf(month);
+  const headers = [
+    ...common,
+    "Category",
+    "Monthly basic (BDT)",
+    "Daily rate (BDT)",
+    "Hourly rate (BDT)",
+    "Overtime rate (BDT)",
+    "Payroll status",
+    ...dates,
+    "Working days",
+    "Payable overtime (min)",
+    "Worked (min)",
+    "Basic earnings (BDT)",
+    "Overtime earnings (BDT)",
+    "Food allowance (BDT)",
+    "Mobile allowance (BDT)",
+    "Other allowances (BDT)",
+    "Allowances (BDT)",
+    "Gross (BDT)",
+    "Advance deductions (BDT)",
+    "Deductions (BDT)",
+    "Net payable (BDT)",
+    "Paid (BDT)",
+    "Outstanding (BDT)",
+    "Daily reconciliation",
+  ];
+  const rows = records.map((r, index) => {
+    const c = r.calculation;
+    const historical = r.status === "historical";
+    const days = new Map((c.days ?? []).map((d) => [d.date, d]));
+    const amounts = dates.map((date, i) => {
+      if (historical) return money(poisha(c.dailyEarnings?.[i]));
+      const day = days.get(date);
+      if (!day) return null;
+      const regular = poisha(day.regularEarnings),
+        overtime = poisha(day.overtimeEarnings);
+      if (regular === null || overtime === null) return null;
+      if (regular + overtime === 0n && !day.attendanceSource && !day.actualMinutes) return null;
+      return money(regular + overtime);
+    });
+    const daily = sumMoney(amounts);
+    const basic = poisha(c.regular ?? c.basic);
+    const overtime = poisha(c.overtime);
+    const target = basic !== null && overtime !== null ? basic + overtime : null;
+    const gross = poisha(c.gross),
+      net = poisha(r.net);
+    const paid = historical || r.status === "draft" ? null : poisha(r.paid);
+    const allowances =
+      poisha(c.allowances) ??
+      (historical && [c.food, c.mobile, c.other].some((v) => v != null)
+        ? [c.food, c.mobile, c.other].reduce((a, b) => a + (poisha(b) ?? 0n), 0n)
+        : null);
+    const minutes = historical
+      ? c.totalHours != null
+        ? Math.round(c.totalHours * 60)
+        : null
+      : sum([...days.values()].map((d) => d.actualMinutes ?? null));
+    const allowance = (kind: "food" | "mobile" | "other") => {
+      if (historical) return money(poisha(c[kind]));
+      const entries = [...days.values()].flatMap((day) => day.allowances ?? []);
+      const matching = entries.filter(({ id }) =>
+        kind === "other"
+          ? !["food", "mobile"].includes(id.toLowerCase())
+          : id.toLowerCase() === kind,
+      );
+      const values = matching
+        .map(({ amount }) => poisha(amount))
+        .filter((value): value is bigint => value !== null);
+      return values.length ? money(values.reduce((a, b) => a + b, 0n)) : null;
+    };
+    const workingDays = historical
+      ? (c.workingDays ?? null)
+      : days.size
+        ? [...days.values()].filter(
+            ({ status, actualMinutes }) =>
+              (actualMinutes ?? 0) > 0 || ["present", "half_day"].includes(status),
+          ).length
+        : null;
+    const overtimeMinutes = historical
+      ? c.overtimeHours == null
+        ? null
+        : Math.round(c.overtimeHours * 60)
+      : sum([...days.values()].map((day) => day.payableOvertimeMinutes ?? null));
+    const state =
+      r.status === "draft"
+        ? c.issues?.length
+          ? "Incomplete draft"
+          : "Draft estimate"
+        : r.status === "historical"
+          ? "Historical import"
+          : r.status === "approved"
+            ? "Finalized · unpaid"
+            : r.status;
+    return [
+      index + 1,
+      r.employee_code,
+      r.full_name,
+      r.designation,
+      c.category ?? null,
+      money(poisha(c.monthlyBasic)),
+      money(poisha(c.dailyRate)),
+      money(poisha(c.hourlyRate)),
+      money(poisha(c.overtimeRate)),
+      state,
+      ...amounts,
+      workingDays,
+      overtimeMinutes,
+      minutes,
+      money(basic),
+      money(overtime),
+      allowance("food"),
+      allowance("mobile"),
+      allowance("other"),
+      money(allowances),
+      money(gross),
+      money(poisha(c.advance)),
+      money(poisha(c.deductions)),
+      money(net),
+      money(paid),
+      money(net === null || paid === null ? null : net - paid),
+      historical
+        ? daily === null
+          ? "Daily earnings unavailable"
+          : "Source daily earnings"
+        : c.issues?.length ||
+            daily === null ||
+            target === null ||
+            BigInt(daily.replace(".", "")) !== target
+          ? "Review daily earnings"
+          : "Matches basic and overtime",
+    ];
+  });
+  const firstDate = headers.indexOf(dates[0]!);
+  const firstSummary = firstDate + dates.length;
+  const firstAmount = firstSummary + 3;
+  const groups = new Map<string, typeof rows>();
+  records.forEach(({ status }, index) => {
+    const group =
+      status === "historical"
+        ? "Historical totals"
+        : status === "draft"
+          ? "Draft totals"
+          : "Finalized totals";
+    const current = groups.get(group) ?? [];
+    current.push(rows[index]!);
+    groups.set(group, current);
+  });
+  return {
+    sheet: "Monthly Salary",
+    title: "Monthly Salary",
+    context: scope(
+      site,
+      month,
+      generated,
+      "Daily BDT: basic and overtime for calculated rows. Historical rows show source daily earnings.",
+    ),
+    headers,
+    rows,
+    freezeColumns: 3,
+    filter: true,
+    types: headers.map((_, i) =>
+      i === 1
+        ? ("text" as const)
+        : i >= firstDate && i < firstDate + dates.length
+          ? ("money" as const)
+          : undefined,
+    ),
+    subtotalRows: [...groups].map(([label, group]) =>
+      headers.map((_, i) =>
+        i === 0
+          ? label
+          : (i >= firstDate && i < firstDate + dates.length) ||
+              (i >= firstAmount && i < headers.length - 1)
+            ? sumMoney(group.map((row) => (typeof row[i] === "string" ? (row[i] as string) : null)))
+            : i >= firstSummary && i < firstAmount
+              ? sum(group.map((row) => (typeof row[i] === "number" ? (row[i] as number) : null)))
+              : null,
+      ),
+    ),
+  };
+}

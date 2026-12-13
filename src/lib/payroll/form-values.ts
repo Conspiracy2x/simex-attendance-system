@@ -12,7 +12,12 @@ export function field(data: FormData, name: string) {
 
 export function quantity(data: FormData, name: string, multiplier = 1) {
   const amount = Number(field(data, name)) * multiplier;
-  if (!Number.isSafeInteger(amount) || amount <= 0)
+  const rounded = Math.round(amount);
+  if (
+    !Number.isSafeInteger(rounded) ||
+    rounded <= 0 ||
+    Math.abs(amount - rounded) > Number.EPSILON * Math.max(1, amount) * 4
+  )
     throw new Error("Enter valid working hours or days.");
-  return amount;
+  return rounded;
 }

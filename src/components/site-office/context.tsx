@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -21,6 +22,7 @@ interface SiteOfficeValue {
   department: "site_office" | "head_office";
   site: Site | null;
   setSiteId: (id: string) => void;
+  onSiteChange: (guard: () => boolean) => () => void;
   loading: boolean;
   failed: boolean;
   retry: () => void;
@@ -75,8 +77,16 @@ export function SiteOfficeProvider({
       window.removeEventListener("offline", off);
     };
   }, []);
+  const siteGuard = useRef<(() => boolean) | null>(null);
+  const onSiteChange = useCallback((guard: () => boolean) => {
+    siteGuard.current = guard;
+    return () => {
+      if (siteGuard.current === guard) siteGuard.current = null;
+    };
+  }, []);
   const setSiteId = useCallback(
     (id: string) => {
+      if (siteGuard.current && !siteGuard.current()) return;
       setSiteIdState(id);
       try {
         localStorage.setItem(selectionKey, id);
@@ -105,13 +115,14 @@ export function SiteOfficeProvider({
       department,
       site,
       setSiteId,
+      onSiteChange,
       loading: query.isPending,
       failed: query.isError,
       retry: () => void query.refetch(),
       now,
       online,
     };
-  }, [access, department, query, siteId, setSiteId, now, online]);
+  }, [access, department, query, siteId, setSiteId, onSiteChange, now, online]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

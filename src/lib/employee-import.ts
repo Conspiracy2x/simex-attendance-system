@@ -175,11 +175,20 @@ function isoDate(value: string): string | null | undefined {
 }
 
 export function readImportDrafts(table: readonly (readonly string[])[]): ImportDraft[] {
-  const header = (table[0] ?? []).map((h) => h.trim().toLowerCase());
+  const headings = (row: readonly string[]) => row.map((value) => tidy(value).toLowerCase());
+  const line = table.slice(0, 40).findIndex((row, index) => {
+    const cells = headings(row);
+    return cells.includes("name") && (index === 0 || cells.includes("employee id"));
+  });
+  if (line < 0) throw new Error('Find a heading row containing "Employee ID" and "Name".');
+  const header = headings(table[line] ?? []);
   const columns = IMPORT_HEADERS.map((name) => header.indexOf(name.toLowerCase()));
   if (columns[1] === -1) throw new Error('Line 1 must contain the column title "Name".');
   return table.flatMap((row, i) =>
-    i === 0 || row.every((cell) => cell.trim() === "")
+    i <= line ||
+    row.every((cell) => cell.trim() === "") ||
+    (!row[columns[0] ?? -1]?.trim() &&
+      /^(?:sub ?total|grand total|totals?)(?:\b|$)/i.test(row[columns[1] ?? -1]?.trim() ?? ""))
       ? []
       : [
           {

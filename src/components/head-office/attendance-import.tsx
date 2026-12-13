@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,9 @@ import { inputClass } from "@/components/site-office/ui";
 import { formatClock } from "@/lib/attendance-rules";
 import {
   OFFICE_STATUS,
+  getOfficeRoster,
+  officeSchedule,
+  officeWorkbookDate,
   officeWorkbookHeaders,
   reviewOfficeWorkbook,
   writeOfficeAttendance,
@@ -15,7 +18,7 @@ import {
 } from "@/lib/head-office";
 import { MAX_WORKBOOK_BYTES } from "@/lib/payroll/workbook";
 import { downloadReportWorkbook } from "@/lib/report-workbook";
-import { friendlyError, refreshAttendance } from "@/lib/site-office";
+import { fetchCalendar, friendlyError, monthRange, refreshAttendance } from "@/lib/site-office";
 
 const PAGE_SIZE = 15;
 const MAX_ENTRIES = 1000;
@@ -32,7 +35,7 @@ export function OfficeAttendanceImport({
   date: string;
   today: { date: string; minutes: number };
   roster: OfficePerson[];
-  schedule: OfficeSchedule;
+  schedule: OfficeSchedule | null;
   disabled: boolean;
 }) {
   const cache = useQueryClient();
@@ -52,14 +55,24 @@ export function OfficeAttendanceImport({
   const [search, setSearch] = useState("");
   const [validOnly, setValidOnly] = useState(false);
   const [edit, setEdit] = useState<{ line: number; values: string[] } | null>(null);
-  const rows = grid.length
-    ? reviewOfficeWorkbook(grid, date, roster, today, schedule.breakMinutes)
-    : [];
-  const ready = rows.flatMap(({ entry }) => (entry ? [entry] : []));
-  const invalid = rows.length - ready.length;
-  const filtered = rows.filter(
+  const [monthly, setMonthly] = useState(false);
+  const [contexts, setContexts] =
+    useState<Map<string, { roster: OfficePerson[]; schedule: OfficeSchedule | null }>>();
+  const [savedLines, setSavedLines] = useState<Set<number>>(new Set());
+  const [failures, setFailures] = useState<Record<string, string>>({});
+  const rows = useMemo(
+    () =>
+      grid.length
+        ? reviewOfficeWorkbook(grid, date, roster, today, schedule?.breakMinutes ?? 0, contexts)
+        : [],
+    [grid, date, roster, today, schedule, contexts],
+  );
+  const pending = rows.filter(({ line }) => !savedLines.has(line));
+  const ready = pending.filter(({ entry }) => entry !== null);
+  const invalid = pending.length - ready.length;
+  const filtered = pending.filter(
     (row) =>
-      (filter === "" || (filter === "errors" ? !!row.issue : !row.issue)) &&
+      (filter === "" || (filter === "errors" ? !!row.issue || !!failures[row.day] : !row.issue)) &&
       `${row.values[0]} ${row.person?.name ?? ""}`
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
@@ -75,11 +88,16 @@ export function OfficeAttendanceImport({
         ? "Use a workbook with up to 1,000 valid records per import."
         : invalid && !validOnly
           ? "Fix the flagged records or choose Import valid rows only."
-          : "";
+          : !monthly && !schedule
+            ? "Set an office schedule for the selected date."
+            : "";
 
   function clearFile() {
     setFile(null);
     setGrid([]);
+    setContexts(undefined);
+    setSavedLines(new Set());
+    setFailures({});
     setEdit(null);
     setFileError("");
     setMessage("");
@@ -88,6 +106,27 @@ export function OfficeAttendanceImport({
     setPage(0);
     setSearch("");
     setFilter("");
+  }
+
+  async function getContexts(days: string[], previous = contexts) {
+    const next = new Map(previous);
+    const candidates = [...new Set(days)].filter(
+      (day) => day.startsWith(date.slice(0, 7)) && day <= today.date && !next.has(day),
+    );
+    if (!candidates.length) return next;
+    const { from, to } = monthRange(date.slice(0, 7));
+    const calendar = await fetchCalendar(site, from, to);
+    for (let index = 0; index < candidates.length; index += 5) {
+      await Promise.all(
+        candidates.slice(index, index + 5).map(async (day) => {
+          next.set(day, {
+            roster: await getOfficeRoster(site, day),
+            schedule: officeSchedule(calendar.versions, day),
+          });
+        }),
+      );
+    }
+    return next;
   }
 
   async function load(next: File) {
@@ -103,8 +142,18 @@ export function OfficeAttendanceImport({
       const data = sheet.map((row) =>
         row.map((cell) => (cell?.error ? "Invalid cell" : cell?.value)),
       );
-      if (!reviewOfficeWorkbook(data, date, roster, today, schedule.breakMinutes).length)
+      const nextContexts = monthly
+        ? await getContexts(
+            data.slice(1).map((row) => officeWorkbookDate(row[1])),
+            new Map(),
+          )
+        : undefined;
+      if (
+        !reviewOfficeWorkbook(data, date, roster, today, schedule?.breakMinutes ?? 0, nextContexts)
+          .length
+      )
         throw new Error("The workbook has no attendance records.");
+      setContexts(nextContexts);
       setGrid(data);
     } catch (error) {
       setFileError(error instanceof Error ? error.message : "The workbook could not be read.");
@@ -131,18 +180,56 @@ export function OfficeAttendanceImport({
     lock.current = true;
     setPhase("saving");
     setMessage("");
+    const grouped = new Map<string, typeof ready>();
+    for (const row of ready) grouped.set(row.day, [...(grouped.get(row.day) ?? []), row]);
+    const saved = new Set(savedLines);
+    const errors: Record<string, string> = {};
+    let imported = 0;
     try {
-      await writeOfficeAttendance(site, date, ready);
-      setResult({ imported: ready.length, skipped: invalid, failed: 0 });
-      setGrid([]);
-      await Promise.all([
-        cache.invalidateQueries({ queryKey: ["head-office", site] }),
-        cache.invalidateQueries({ queryKey: ["payroll"] }),
-        cache.invalidateQueries({ queryKey: ["site-office", "employee-attendance", site] }),
-        refreshAttendance(cache),
-      ]);
+      for (const [day, group] of grouped) {
+        try {
+          await writeOfficeAttendance(
+            site,
+            day,
+            group.map(({ entry }) => entry!),
+          );
+          group.forEach(({ line }) => saved.add(line));
+          imported += group.length;
+        } catch (error) {
+          errors[day] = friendlyError(error);
+        }
+      }
+      setSavedLines(saved);
+      setFailures(errors);
+      setResult({ imported: saved.size, skipped: invalid, failed: ready.length - imported });
+      if (Object.keys(errors).length)
+        setMessage("Review the failed dates below and retry the remaining records.");
+      else setGrid([]);
+      if (imported)
+        await Promise.all([
+          cache.invalidateQueries({ queryKey: ["head-office", site] }),
+          cache.invalidateQueries({ queryKey: ["payroll"] }),
+          cache.invalidateQueries({ queryKey: ["site-office", "employee-attendance", site] }),
+          refreshAttendance(cache),
+        ]);
+    } finally {
+      setPhase(null);
+      lock.current = false;
+    }
+  }
+
+  async function updateRow() {
+    if (!edit || lock.current) return;
+    lock.current = true;
+    setPhase("reading");
+    try {
+      if (monthly) setContexts(await getContexts([officeWorkbookDate(edit.values[1])]));
+      setGrid((before) =>
+        before.map((row, index) => (index === edit.line - 1 ? edit.values : row)),
+      );
+      setEdit(null);
+      setMessage("");
     } catch (error) {
-      setResult({ imported: 0, skipped: validOnly ? invalid : 0, failed: ready.length });
       setMessage(friendlyError(error));
     } finally {
       setPhase(null);
@@ -163,9 +250,25 @@ export function OfficeAttendanceImport({
                 : "Confirm import"
         }
       />
+      <label className="grid gap-1 text-sm">
+        Attendance period
+        <select
+          className={inputClass}
+          value={monthly ? "month" : "day"}
+          disabled={busy || !!file}
+          onChange={(event) => setMonthly(event.target.value === "month")}
+        >
+          <option value="day">Single day · {date}</option>
+          <option value="month">Multiple dates · {date.slice(0, 7)}</option>
+        </select>
+      </label>
       <ImportTemplate
         name="Head Office attendance template"
-        description={`One row per employee for ${date}. Use AM/PM times.`}
+        description={
+          monthly
+            ? "Use one row per employee and date in the selected month."
+            : `One row per employee for ${date}. Use AM/PM times.`
+        }
         onDownload={() => void download()}
         disabled={busy}
       />
@@ -239,12 +342,7 @@ export function OfficeAttendanceImport({
               className="grid min-w-0 gap-2 rounded-md border p-3 sm:grid-cols-2"
               onSubmit={(event) => {
                 event.preventDefault();
-                setGrid((before) =>
-                  before.map((row, index) => (index === edit.line - 1 ? edit.values : row)),
-                );
-                setEdit(null);
-                setResult(null);
-                setMessage("");
+                void updateRow();
               }}
             >
               <p className="text-sm font-medium sm:col-span-2">Edit spreadsheet row {edit.line}</p>
@@ -276,7 +374,7 @@ export function OfficeAttendanceImport({
           <ul className="divide-y rounded-md border">
             {filtered
               .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map(({ line, person, values, issue, entry }) => (
+              .map(({ line, person, values, issue, entry, day }) => (
                 <li
                   key={line}
                   className="grid min-w-0 items-start gap-2 p-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto]"
@@ -286,12 +384,14 @@ export function OfficeAttendanceImport({
                       {person?.name ?? (values[0] || "Missing employee ID")}
                     </p>
                     <p className="text-muted-foreground">
-                      Row {line} ·{" "}
+                      Row {line} · {day && `${day} · `}
                       {entry
                         ? `${OFFICE_STATUS[entry.status]} · ${formatClock(entry.checkIn)} · ${formatClock(entry.checkout)}`
                         : values[1]}
                     </p>
-                    {issue && <p className="text-destructive">{issue}</p>}
+                    {(issue || failures[day]) && (
+                      <p className="text-destructive">{issue || failures[day]}</p>
+                    )}
                   </div>
                   <Button
                     type="button"
