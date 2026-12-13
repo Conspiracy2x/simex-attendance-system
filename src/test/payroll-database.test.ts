@@ -1459,3 +1459,223 @@ it("keeps partial salary rows independent, idempotent and protected by the exist
   await role("", "anon");
   await expect(summary()).rejects.toThrow(/permission denied/);
 });
+
+it("allows GPS-free manual recording only for verified staff with their own location grant", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261213163000_manual_attendance_permissions.sql", "utf8"),
+  );
+  const office = await query<string>(
+    "select id as value from public.sites where department='head_office'",
+  );
+  const manualSite = "00000000-0000-4000-8000-000000001630";
+  const { today, past, tomorrow, period } = await query<{
+    today: string;
+    past: string;
+    tomorrow: string;
+    period: string;
+  }>(`select jsonb_build_object('today',d,'past',d-1,'tomorrow',d+1,'period',date_trunc('month',d)::date) as value
+     from (select (now() at time zone 'Asia/Dhaka')::date d) x`);
+  await db.query(
+    "insert into public.sites(id,name,code) values($1,'Manual Attendance Test','MNL-T')",
+    [manualSite],
+  );
+  const siteWorkers = Array.from(
+    { length: 4 },
+    (_, index) => `00000000-0000-4000-8000-00000000164${index}`,
+  );
+  const officeWorkers = Array.from(
+    { length: 4 },
+    (_, index) => `00000000-0000-4000-8000-00000000165${index}`,
+  );
+  for (const [location, workers] of [
+    [manualSite, siteWorkers],
+    [office, officeWorkers],
+  ] as const) {
+    await db.query(
+      "insert into public.employees(id,employee_code,full_name,site_id,joining_date) select id,right(id::text,6),'Synthetic Manual Worker',$2,$3 from unnest($1::uuid[]) id",
+      [workers, location, past],
+    );
+  }
+  const permission = (
+    location: string,
+    user: string | null = null,
+    enabled: boolean | null = null,
+  ) =>
+    query("select public.manual_attendance_permission($1,$2,$3) as value", [
+      location,
+      user,
+      enabled,
+    ]);
+  const entry = (employeeId: string, date = today) => ({
+    employeeId,
+    date,
+    regularMinutes: 0,
+    additionalMinutes: 1,
+    overtimeMinutes: 0,
+    status: "present",
+    punches: { mi: 0, mo: 1 },
+    remarks: "Reviewed shift register",
+  });
+  const manual = (
+    location: string,
+    action: string,
+    rows: unknown[] = [],
+    month = period,
+    overtime = false,
+  ) =>
+    query("select public.historical_attendance_request($1,$2,$3,$4,$5) as value", [
+      location,
+      month,
+      action,
+      JSON.stringify(rows),
+      overtime,
+    ]);
+  const officeEntry = (employeeId: string) => ({
+    employeeId,
+    status: "absent",
+    remarks: "Reviewed office register",
+  });
+  const head = (day: string, action: string, rows: unknown[]) =>
+    query("select public.head_office_attendance($1,$2,$3,$4) as value", [
+      office,
+      day,
+      action,
+      JSON.stringify(rows),
+    ]);
+
+  await role("", "anon");
+  await expect(permission(manualSite)).rejects.toThrow(/permission denied/);
+  await role(developer);
+  for (const [user, position] of [
+    [admin, "admin"],
+    [manager, "manager"],
+  ] as const) {
+    await query(
+      "select public.manage_account($1,'active',$2,array['site_office','head_office'],array[$3]::uuid[]) as value",
+      [user, position, manualSite],
+    );
+  }
+  expect(await permission(manualSite)).toEqual({ allowed: true });
+  expect(await permission(office)).toEqual({ allowed: true });
+  await expect(permission(otherSite, manager, true)).rejects.toThrow(/work location access/);
+  expect(await manual(manualSite, "manual_save", [entry(siteWorkers[0]!)])).toEqual({ saved: 1 });
+  expect(await head(today, "save", [officeEntry(officeWorkers[0]!)])).toEqual({ changed: 1 });
+
+  for (const [index, user] of [admin, manager].entries()) {
+    await role(user);
+    expect(await permission(manualSite)).toEqual({ allowed: false });
+    expect(await permission(office)).toEqual({ allowed: false });
+    await expect(permission(manualSite, user, true)).rejects.toThrow(/Developer access/);
+    await expect(
+      manual(manualSite, "manual_check", [entry(siteWorkers[index + 1]!)]),
+    ).rejects.toThrow(/Manual Attendance permission/);
+    await expect(
+      manual(manualSite, "manual_save", [entry(siteWorkers[index + 1]!)]),
+    ).rejects.toThrow(/Manual Attendance permission/);
+    await expect(
+      head(today, "save", [{ ...officeEntry(officeWorkers[index + 1]!), source: "excel" }]),
+    ).rejects.toThrow(/Manual Attendance permission/);
+    await expect(
+      db.query("select * from payroll_private.manual_attendance_access"),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      db.query("insert into payroll_private.historical_attendance(site_id) values($1)", [
+        manualSite,
+      ]),
+    ).rejects.toThrow(/permission denied/);
+    await role(developer);
+    expect(await permission(manualSite, user, true)).toEqual({ enabled: true, eligible: true });
+    expect(await permission(office, user, true)).toEqual({ enabled: true, eligible: true });
+    await role(user);
+    expect(await permission(manualSite)).toEqual({ allowed: true });
+    expect(await manual(manualSite, "manual_check", [entry(siteWorkers[index + 1]!)])).toEqual([
+      null,
+    ]);
+    expect(await manual(manualSite, "manual_save", [entry(siteWorkers[index + 1]!)])).toEqual({
+      saved: 1,
+    });
+    await expect(
+      manual(manualSite, "manual_save", [entry(siteWorkers[index + 1]!)]),
+    ).rejects.toThrow(/already exists/);
+    expect(
+      await manual(
+        manualSite,
+        "manual_save",
+        [entry(siteWorkers[index + 1]!, past)],
+        past.slice(0, 7) + "-01",
+      ),
+    ).toEqual({ saved: 1 });
+    expect(await head(today, "save", [officeEntry(officeWorkers[index + 1]!)])).toEqual({
+      changed: 1,
+    });
+    expect(await head(past, "save", [officeEntry(officeWorkers[index + 1]!)])).toEqual({
+      changed: 1,
+    });
+    await expect(head(tomorrow, "save", [officeEntry(officeWorkers[index + 1]!)])).rejects.toThrow(
+      /earlier date/,
+    );
+  }
+  await role(manager);
+  await expect(manual(otherSite, "manual_roster")).rejects.toThrow(/Manual Attendance permission/);
+  await expect(
+    manual(manualSite, "manual_save", [entry(siteWorkers[3]!)], period, true),
+  ).rejects.toThrow(/overtime follows/);
+  await expect(
+    head(today, "save", [{ ...officeEntry(officeWorkers[3]!), status: "present", checkIn: 1440 }]),
+  ).rejects.toThrow(/times/);
+  await role(developer);
+  await permission(manualSite, manager, false);
+  await query(
+    "select public.manage_account($1,'active','manager',array['site_office'],array[$2]::uuid[]) as value",
+    [manager, manualSite],
+  );
+  await role(manager);
+  expect(await permission(manualSite)).toEqual({ allowed: false });
+  await expect(head(today, "save", [officeEntry(officeWorkers[3]!)])).rejects.toThrow(
+    /Head Office access required/,
+  );
+
+  await db.exec("reset role");
+  await db.query("update auth.users set email_confirmed_at=null where id=$1", [admin]);
+  await role(admin);
+  expect(await permission(manualSite)).toEqual({ allowed: false });
+  await expect(manual(manualSite, "manual_save", [entry(siteWorkers[3]!)])).rejects.toThrow(
+    /Manual Attendance permission/,
+  );
+
+  await db.exec("reset role");
+  await db.query(
+    "insert into payroll_private.periods(site_id,month,actor) values ($1,$3,$4),($2,$3,$4) on conflict do nothing",
+    [manualSite, office, period, developer],
+  );
+  await db.query(
+    `insert into payroll_private.liabilities(employee_id,site_id,month,status,input_hash,calculation,net,actor)
+    values ($1,$2,$3,'approved','manual-lock-test','{}',100,$4),($5,$6,$3,'approved','manual-lock-office','{}',100,$4)`,
+    [siteWorkers[3], manualSite, period, developer, officeWorkers[3], office],
+  );
+  await role(developer);
+  await expect(manual(manualSite, "manual_save", [entry(siteWorkers[3]!)])).rejects.toThrow(
+    /already approved/,
+  );
+  await expect(head(today, "save", [officeEntry(officeWorkers[3]!)])).rejects.toThrow(
+    /Finalized payroll/,
+  );
+  for (const mode of ["individual", "team", "qr", "custom"]) {
+    await expect(
+      query(
+        `select public.submit_attendance(gen_random_uuid(),$1,null,$2,'final_out',
+       array[$3]::uuid[],null,null,null,null,null) as value`,
+        [site, mode, worker],
+      ),
+    ).rejects.toThrow(/location reading is required/i);
+  }
+  const audit = await query<{ actor: string; source: string; recordedAt: string }[]>(
+    `select jsonb_agg(jsonb_build_object('actor',actor_id,'source',details->>'source','recordedAt',details->>'recordedAt')) as value
+      from public.audit_logs where action='site_office_manual_attendance_saved'
+        and subject_id=any($1) and details->>'site'=$2 and details->>'day'=$3 and not (details?'gps')`,
+    [siteWorkers.slice(0, 3), manualSite, today],
+  );
+  expect(audit.map(({ actor }) => actor).sort()).toEqual([developer, manager, admin].sort());
+  expect(audit.every(({ source, recordedAt }) => source === "manual" && !!recordedAt)).toBe(true);
+});
