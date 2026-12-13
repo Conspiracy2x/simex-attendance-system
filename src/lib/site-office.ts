@@ -255,6 +255,7 @@ export type AttendancePerson = Pick<
   Employee,
   "id" | "employee_code" | "full_name" | "designation" | "team_id" | "status"
 > & {
+  staff_type?: string | null;
   recordedOnly?: boolean;
 };
 
@@ -271,7 +272,8 @@ export function attendancePeople(
       id: employeeId,
       employee_code: identity.code,
       full_name: identity.name,
-      designation: "",
+      designation: identity.designation ?? "",
+      staff_type: identity.staffType ?? null,
       team_id: null,
       status: "inactive",
       recordedOnly: true,

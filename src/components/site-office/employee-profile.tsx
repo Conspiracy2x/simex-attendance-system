@@ -177,6 +177,7 @@ function EmployeeInfo({
             ],
             ["Work location", site.name],
             ["Team", team],
+            ["Staff Type", employee.staff_type ?? ""],
             ["Designation", employee.designation],
             ["Employment type", employment[employee.employment_type] ?? employee.employment_type],
             ["Joining date", employee.joining_date ? formatDate(employee.joining_date) : ""],

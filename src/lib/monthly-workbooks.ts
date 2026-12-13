@@ -4,14 +4,14 @@ import { monthRange } from "./site-office";
 
 type ExportSite = { name: string; department?: string };
 type Value = string | number | null | { minutes: number; status: "half_day" };
-type AttendanceDay = {
+export type AttendanceDay = {
   date: string;
   status: string;
   regular: number;
   additional: number;
   overtime: number;
 };
-type AttendanceWorker = {
+export type AttendanceWorker = {
   code: string;
   name: string;
   designation?: string;
@@ -88,6 +88,23 @@ const sumMoney = (values: (string | null)[]) => {
     ? money(known.reduce((total, value) => total + BigInt(value.replace(".", "")), 0n))
     : null;
 };
+
+/** Daily register and Excel use the same saved evidence and missing-value rules. */
+export function savedDayEarnings(
+  status: string | null,
+  calculation: SalaryRecord["calculation"] | null,
+  day: NonNullable<SalaryRecord["calculation"]["days"]>[number] | undefined,
+  dayIndex: number,
+) {
+  if (status === "historical") return poisha(calculation?.dailyEarnings?.[dayIndex]);
+  if (!day) return null;
+  const regular = poisha(day.regularEarnings);
+  const overtime = poisha(day.overtimeEarnings);
+  if (regular === null || overtime === null) return null;
+  return regular + overtime === 0n && !day.attendanceSource && !day.actualMinutes
+    ? null
+    : regular + overtime;
+}
 
 export function attendanceWorkbook(
   site: ExportSite,
@@ -216,16 +233,7 @@ export function salaryWorkbook(
     const c = r.calculation;
     const historical = r.status === "historical";
     const days = new Map((c.days ?? []).map((d) => [d.date, d]));
-    const amounts = dates.map((date, i) => {
-      if (historical) return money(poisha(c.dailyEarnings?.[i]));
-      const day = days.get(date);
-      if (!day) return null;
-      const regular = poisha(day.regularEarnings),
-        overtime = poisha(day.overtimeEarnings);
-      if (regular === null || overtime === null) return null;
-      if (regular + overtime === 0n && !day.attendanceSource && !day.actualMinutes) return null;
-      return money(regular + overtime);
-    });
+    const amounts = dates.map((date, i) => money(savedDayEarnings(r.status, c, days.get(date), i)));
     const daily = sumMoney(amounts);
     const basic = poisha(c.regular ?? c.basic);
     const overtime = poisha(c.overtime);

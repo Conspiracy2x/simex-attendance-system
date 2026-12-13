@@ -26,7 +26,12 @@ export function punchMinutes({ mi, mo, ai, fo }: DayEvents) {
 export type ReviewedDay = HistoricalHours & {
   employeeId: string;
   date: string;
-  attendanceEmployee?: { name: string; code: string };
+  attendanceEmployee?: {
+    name: string;
+    code: string;
+    staffType?: string | null;
+    designation?: string;
+  };
 };
 
 export async function fetchReviewedDays(

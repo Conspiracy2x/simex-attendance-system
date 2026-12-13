@@ -1,4 +1,5 @@
-import { salaryWorkbook, type SalaryRecord } from "@/lib/monthly-workbooks";
+import { loadMonthlyAttendance } from "@/lib/monthly-attendance";
+import { attendanceWorkbook, salaryWorkbook, type SalaryRecord } from "@/lib/monthly-workbooks";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { downloadReportWorkbook, reportDuration, reportTotals } from "@/lib/report-workbook";
@@ -573,6 +574,52 @@ export function PayrollWorkspace({
     }
   };
 
+  async function exportMonthlyAttendance() {
+    if (busy || !site) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const all: Employee[] = [];
+      if (rosterFilter === "all") {
+        for (let offset = 0; ; offset += 100) {
+          const response = await requestPayrollRegister<{ workers: Employee[] }>({
+            p_site: id,
+            p_month: period,
+            p_offset: offset,
+            p_search: search,
+            ...(team ? { p_team: team } : {}),
+            ...(category ? { p_category: category } : {}),
+          });
+          all.push(...response.workers);
+          if (response.workers.length < 100) break;
+        }
+      } else all.push(...matchingWorkers);
+      const people = new Map(
+        (await loadMonthlyAttendance(site, month, now)).map((person) => [person.id, person]),
+      );
+      const names = new Map(teams.data?.map(({ id, name }) => [id, name]));
+      await downloadReportWorkbook(
+        `SIMEX_Attendance_${site.code}_${month}.xlsx`,
+        attendanceWorkbook(
+          site,
+          month,
+          now.date,
+          all.map((worker) => ({
+            code: worker.employee_code,
+            name: worker.full_name,
+            designation: worker.designation,
+            team: (worker.team_id && names.get(worker.team_id)) || "",
+            days: people.get(worker.id)?.days ?? [],
+          })),
+        ),
+      );
+    } catch (error) {
+      setMessage(friendlyError(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function exportMonthlySalary() {
     if (busy || !permissions.includes("reports") || !permissions.includes("export") || !site)
       return;
@@ -1018,6 +1065,15 @@ export function PayrollWorkspace({
                   <option value="paid">Paid</option>
                 </select>
               </label>
+              {tab === "payroll" && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void exportMonthlyAttendance()}
+                >
+                  Download Attendance Excel
+                </Button>
+              )}
               {tab === "payroll" &&
                 permissions.includes("reports") &&
                 permissions.includes("export") && (
@@ -1056,6 +1112,7 @@ export function PayrollWorkspace({
                   teamNames={new Map(teams.data?.map(({ id, name }) => [id, name]))}
                   location={site?.name ?? ""}
                   structures={tab === "employees"}
+                  {...(tab === "payroll" && site ? { monthly: { site, month } } : {})}
                   onEmployee={(id) => {
                     setEmployee(id);
                     setConfirming(false);

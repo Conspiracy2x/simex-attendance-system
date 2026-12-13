@@ -9,6 +9,8 @@ import {
   salaryRates,
   type SalaryRevision,
 } from "@/lib/payroll/presentation";
+import type { Site } from "@/lib/site-office";
+import { MonthlyRegister } from "./monthly-register";
 import { PayrollStatus } from "./payroll-presentation";
 
 type AttendanceFigure =
@@ -235,12 +237,14 @@ export function SalaryRegister({
   teamNames,
   location,
   structures,
+  monthly,
   onEmployee,
 }: {
   workers: SalaryRegisterWorker[];
   teamNames: ReadonlyMap<string, string>;
   location: string;
   structures: boolean;
+  monthly?: { site: Site; month: string };
   onEmployee: (id: string) => void;
 }) {
   const [visible, setVisible] = useState<string[]>([]);
@@ -276,6 +280,15 @@ export function SalaryRegister({
     group.columns.filter(({ key }) => visible.includes(key)),
   );
   const columns = [...defaults, ...optional];
+  const monthlyColumns = [
+    ...new Map(
+      [
+        ...columns,
+        moneyColumn("allowances", "Allowances"),
+        moneyColumn("deductions", "All deductions"),
+      ].map((col) => [col.key, col]),
+    ).values(),
+  ];
 
   return (
     <div className="grid min-w-0 gap-2">
@@ -313,103 +326,116 @@ export function SalaryRegister({
           )}
         </div>
       </details>
-      <div
-        tabIndex={0}
-        role="region"
-        aria-label={structures ? "Salary structure table" : "Monthly salary table"}
-        className="hidden max-h-[65vh] min-w-0 overflow-auto rounded-lg border bg-card md:block"
-      >
-        <table className="w-full border-separate border-spacing-0 text-sm">
-          <thead className="sticky top-0 z-20 bg-muted">
-            <tr>
-              <th
-                scope="col"
-                className="sticky left-0 z-10 min-w-44 border-b border-r bg-muted p-2 text-left"
-              >
-                Employee
-              </th>
-              {columns.map(({ key, title, number }) => (
-                <th
-                  scope="col"
-                  key={key}
-                  className={`min-w-28 border-b p-2 ${number ? "text-right" : "text-left"}`}
-                >
-                  {title}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
+      {monthly ? (
+        <MonthlyRegister
+          key={monthly.month}
+          site={monthly.site}
+          month={monthly.month}
+          workers={workers}
+          columns={monthlyColumns}
+          onEmployee={onEmployee}
+        />
+      ) : (
+        <>
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label={structures ? "Salary structure table" : "Monthly salary table"}
+            className="hidden max-h-[65vh] min-w-0 overflow-auto rounded-lg border bg-card md:block"
+          >
+            <table className="w-full border-separate border-spacing-0 text-sm">
+              <thead className="sticky top-0 z-20 bg-muted">
+                <tr>
+                  <th
+                    scope="col"
+                    className="sticky left-0 z-10 min-w-44 border-b border-r bg-muted p-2 text-left"
+                  >
+                    Employee
+                  </th>
+                  {columns.map(({ key, title, number }) => (
+                    <th
+                      scope="col"
+                      key={key}
+                      className={`min-w-28 border-b p-2 ${number ? "text-right" : "text-left"}`}
+                    >
+                      {title}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {workers.map((worker) => (
+                  <tr key={worker.id} className="group hover:bg-muted/50">
+                    <th
+                      scope="row"
+                      className="sticky left-0 z-10 border-b border-r bg-card p-2 text-left group-hover:bg-muted"
+                    >
+                      <Button
+                        variant="link"
+                        className="h-auto min-h-9 justify-start whitespace-normal p-0 text-left"
+                        onClick={() => onEmployee(worker.id)}
+                      >
+                        {worker.full_name}
+                      </Button>
+                      <span className="block text-xs font-normal text-muted-foreground">
+                        {worker.employee_code}
+                        {worker.designation && ` · ${worker.designation}`}
+                      </span>
+                    </th>
+                    {columns.map(({ key, number, cell }) => (
+                      <td
+                        key={key}
+                        className={`border-b p-2 ${number ? "text-right tabular-nums whitespace-nowrap" : ""}`}
+                      >
+                        {cell(worker)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <ul className="divide-y rounded-lg border bg-card md:hidden">
             {workers.map((worker) => (
-              <tr key={worker.id} className="group hover:bg-muted/50">
-                <th
-                  scope="row"
-                  className="sticky left-0 z-10 border-b border-r bg-card p-2 text-left group-hover:bg-muted"
-                >
+              <li key={worker.id} className="grid min-w-0 gap-2 p-3">
+                <div>
                   <Button
                     variant="link"
-                    className="h-auto min-h-9 justify-start whitespace-normal p-0 text-left"
+                    className="h-auto min-h-10 justify-start whitespace-normal p-0 text-left"
                     onClick={() => onEmployee(worker.id)}
                   >
                     {worker.full_name}
                   </Button>
-                  <span className="block text-xs font-normal text-muted-foreground">
-                    {worker.employee_code}
-                    {worker.designation && ` · ${worker.designation}`}
-                  </span>
-                </th>
-                {columns.map(({ key, number, cell }) => (
-                  <td
-                    key={key}
-                    className={`border-b p-2 ${number ? "text-right tabular-nums whitespace-nowrap" : ""}`}
-                  >
-                    {cell(worker)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <ul className="divide-y rounded-lg border bg-card md:hidden">
-        {workers.map((worker) => (
-          <li key={worker.id} className="grid min-w-0 gap-2 p-3">
-            <div>
-              <Button
-                variant="link"
-                className="h-auto min-h-10 justify-start whitespace-normal p-0 text-left"
-                onClick={() => onEmployee(worker.id)}
-              >
-                {worker.full_name}
-              </Button>
-              <p className="break-words text-xs text-muted-foreground">
-                {worker.employee_code} · {worker.designation}
-              </p>
-            </div>
-            <dl className="grid grid-cols-2 gap-2 text-sm">
-              {defaults.map(({ key, title, cell }) => (
-                <div key={key}>
-                  <dt className="text-xs text-muted-foreground">{title}</dt>
-                  <dd className="tabular-nums">{cell(worker)}</dd>
+                  <p className="break-words text-xs text-muted-foreground">
+                    {worker.employee_code} · {worker.designation}
+                  </p>
                 </div>
-              ))}
-            </dl>
-            {!!optional.length && (
-              <details className="border-t pt-1">
-                <summary className="cursor-pointer py-2 text-sm">More details</summary>
                 <dl className="grid grid-cols-2 gap-2 text-sm">
-                  {optional.map(({ key, title, cell }) => (
+                  {defaults.map(({ key, title, cell }) => (
                     <div key={key}>
                       <dt className="text-xs text-muted-foreground">{title}</dt>
                       <dd className="tabular-nums">{cell(worker)}</dd>
                     </div>
                   ))}
                 </dl>
-              </details>
-            )}
-          </li>
-        ))}
-      </ul>
+                {!!optional.length && (
+                  <details className="border-t pt-1">
+                    <summary className="cursor-pointer py-2 text-sm">More details</summary>
+                    <dl className="grid grid-cols-2 gap-2 text-sm">
+                      {optional.map(({ key, title, cell }) => (
+                        <div key={key}>
+                          <dt className="text-xs text-muted-foreground">{title}</dt>
+                          <dd className="tabular-nums">{cell(worker)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }

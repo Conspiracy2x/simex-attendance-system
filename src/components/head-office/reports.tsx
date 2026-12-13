@@ -1,5 +1,5 @@
 import { attendanceWorkbook } from "@/lib/monthly-workbooks";
-import { downloadReportWorkbook } from "@/lib/report-workbook";
+import { downloadReportWorkbook, reportTotals } from "@/lib/report-workbook";
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -9,7 +9,9 @@ import { Empty, inputClass, PageTitle, Stat } from "@/components/site-office/ui"
 import { Button } from "@/components/ui/button";
 import { formatClock, formatDate, formatDuration } from "@/lib/attendance-rules";
 import { getOfficeReport, officeStatus } from "@/lib/head-office";
-import { monthRange, type Site } from "@/lib/site-office";
+import { loadMonthlyAttendance } from "@/lib/monthly-attendance";
+import { toCsv } from "@/lib/employee-import";
+import { downloadBlob, type Site } from "@/lib/site-office";
 
 export function OfficeReports({
   site,
@@ -49,110 +51,86 @@ export function OfficeReports({
     }),
     { worked: 0, overtime: 0 },
   );
+  const headers = [
+    "Employee ID",
+    "Employee",
+    "Staff Type",
+    "Designation",
+    "Date",
+    "Status",
+    "Check-in",
+    "Checkout",
+    "Break (min)",
+    "Regular (min)",
+    "Additional (min)",
+    "Eligible overtime (min)",
+    "Worked (min)",
+    "Late (min)",
+    "Early (min)",
+    "Source",
+    "Remarks",
+  ];
+  const exportRows = rows.map((row) => [
+    row.code,
+    row.name,
+    row.staffType ?? "",
+    row.designation ?? "",
+    row.date,
+    officeStatus(row),
+    formatClock(row.office.checkIn),
+    formatClock(row.office.checkout),
+    row.office.breakMinutes,
+    row.regular,
+    row.additional,
+    row.overtime,
+    row.regular + row.additional + row.overtime,
+    row.office.lateMinutes,
+    row.office.earlyMinutes,
+    row.source === "head_office_excel" ? "Excel" : "Office entry",
+    row.remarks,
+  ]);
+  const fileBase = `head-office-attendance-${from}-${to}`;
   async function exportWorkbook() {
-    const [headers, ...data] = [
-      [
-        "Employee ID",
-        "Employee",
-        "Date",
-        "Status",
-        "Check-in",
-        "Checkout",
-        "Break (min)",
-        "Regular (min)",
-        "Additional (min)",
-        "Eligible overtime (min)",
-        "Worked (min)",
-        "Late (min)",
-        "Early (min)",
-        "Source",
-        "Remarks",
-      ],
-      ...rows.map((row) => [
-        row.code,
-        row.name,
-        row.date,
-        officeStatus(row),
-        formatClock(row.office.checkIn),
-        formatClock(row.office.checkout),
-        row.office.breakMinutes,
-        row.regular,
-        row.additional,
-        row.overtime,
-        row.regular + row.additional + row.overtime,
-        row.office.lateMinutes,
-        row.office.earlyMinutes,
-        row.source === "head_office_excel" ? "Excel" : "Office entry",
-        row.remarks,
-      ]),
-    ];
-    if (!headers) return;
-    await downloadReportWorkbook(`head-office-attendance-${from}-${to}.xlsx`, {
+    const totalsRow = reportTotals(headers, exportRows).map((value, index) =>
+      index === 0 || ["Eligible overtime (min)", "Worked (min)"].includes(headers[index] ?? "")
+        ? value
+        : null,
+    );
+    await downloadReportWorkbook(`${fileBase}.xlsx`, {
       title: overtimeOnly ? "Overtime report" : "Attendance report",
       context: `${site.name} · ${from} to ${to}`,
-      headers: headers.map(String),
-      rows: data,
+      headers,
+      rows: exportRows,
       sheet: "Head Office",
-      totals: [
-        "Total",
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        totals.overtime,
-        totals.worked,
-      ],
+      totals: totalsRow,
     });
+  }
+  function exportCsv() {
+    const safeRows = exportRows.map((row) =>
+      row.map((value) =>
+        typeof value === "string" && /^\s*[=+@-]/.test(value) ? `'${value}` : value,
+      ),
+    );
+    downloadBlob(
+      new Blob([`\uFEFF${toCsv([headers, ...safeRows])}`], { type: "text/csv" }),
+      `${fileBase}.csv`,
+    );
   }
 
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   async function exportMonthlyAttendance() {
     const month = from.slice(0, 7);
-    const dates = monthRange(month);
     setExporting(true);
     setExportError("");
     try {
-      const scoped = await getOfficeReport(
-        site.id,
-        dates.from,
-        dates.to > now.date ? now.date : dates.to,
+      const people = await loadMonthlyAttendance(site, month, now);
+      const matching = people.filter(({ name, code }) =>
+        `${name} ${code}`.toLowerCase().includes(search.trim().toLowerCase()),
       );
-      const people = new Map<
-        string,
-        {
-          code: string;
-          name: string;
-          days: {
-            date: string;
-            status: string;
-            regular: number;
-            additional: number;
-            overtime: number;
-          }[];
-        }
-      >();
-      for (const row of scoped) {
-        if (!`${row.name} ${row.code}`.toLowerCase().includes(search.trim().toLowerCase()))
-          continue;
-        const person = people.get(row.id) ?? { code: row.code, name: row.name, days: [] };
-        person.days.push({
-          date: row.date,
-          status:
-            row.status === "present" && row.office.checkout === null ? "in_progress" : row.status,
-          regular: row.regular,
-          additional: row.additional,
-          overtime: row.overtime,
-        });
-        people.set(row.id, person);
-      }
       await downloadReportWorkbook(
         `SIMEX_Attendance_${site.code}_${month}.xlsx`,
-        attendanceWorkbook(site, month, now.date, [...people.values()]),
+        attendanceWorkbook(site, month, now.date, matching),
       );
     } catch (error) {
       setExportError(
@@ -183,7 +161,27 @@ export function OfficeReports({
             {exportError}
           </p>
         )}
-        <Button disabled={!rows.length || !valid} onClick={() => void exportWorkbook()}>
+        <Button
+          className="print:hidden"
+          variant="outline"
+          disabled={!rows.length || !valid}
+          onClick={exportCsv}
+        >
+          CSV
+        </Button>
+        <Button
+          className="print:hidden"
+          variant="outline"
+          disabled={!rows.length || !valid}
+          onClick={() => window.print()}
+        >
+          Print / PDF
+        </Button>
+        <Button
+          className="print:hidden"
+          disabled={!rows.length || !valid}
+          onClick={() => void exportWorkbook()}
+        >
           Download Excel
         </Button>
       </PageTitle>
@@ -243,7 +241,7 @@ export function OfficeReports({
             <Stat label="Worked" value={formatDuration(totals.worked)} />
             <Stat label="Eligible overtime" value={formatDuration(totals.overtime)} />
           </div>
-          <ul className="grid gap-2">
+          <ul className="grid gap-2 print:hidden">
             {rows.map((row) => (
               <li
                 key={`${row.id}-${row.date}`}
@@ -251,6 +249,12 @@ export function OfficeReports({
               >
                 <span className="min-w-0 break-words">
                   <strong>{row.name}</strong> · {row.code}
+                  <span className="block text-xs text-muted-foreground">
+                    Staff Type: {row.staffType}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    Designation: {row.designation}
+                  </span>
                 </span>
                 <span>
                   {formatDate(row.date)} · {officeStatus(row)}
@@ -262,6 +266,30 @@ export function OfficeReports({
               </li>
             ))}
           </ul>
+          <table className="hidden w-full border-collapse text-[9px] print:table">
+            <thead>
+              <tr>
+                {headers.map((header) => (
+                  <th key={header} className="border p-1 text-left">
+                    {header}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {exportRows.map((row, index) => (
+                <tr key={index}>
+                  {row.map((cell, col) => (
+                    <td key={col} className="border p-1">
+                      {typeof cell === "number" && headers[col]?.endsWith("(min)")
+                        ? formatDuration(cell)
+                        : cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </>
       ) : (
         <Empty title="No recorded attendance">

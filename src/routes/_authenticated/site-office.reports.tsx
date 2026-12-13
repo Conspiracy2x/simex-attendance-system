@@ -153,7 +153,10 @@ function ReportsView({ site }: { site: Site }) {
       case "detail":
         return {
           head: [
-            ...baseHead,
+            ...baseHead.slice(0, 3),
+            "Staff Type",
+            "Designation",
+            "Team",
             "Morning in",
             "Morning out",
             "Afternoon in",
@@ -181,7 +184,10 @@ function ReportsView({ site }: { site: Site }) {
                 l.d === clock.date ? clock.minutes : null,
               );
               return [
-                ...base(l),
+                ...base(l).slice(0, 3),
+                l.e.staff_type ?? "",
+                l.e.designation,
+                teamName(l.e.team_id),
                 formatClock(l.s.events.mi),
                 formatClock(l.s.events.mo),
                 formatClock(l.s.events.ai),
