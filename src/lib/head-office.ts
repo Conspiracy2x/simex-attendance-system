@@ -37,6 +37,8 @@ export type OfficePerson = {
   attendance: (OfficeAttendance & { updatedAt: string }) | null;
 };
 export type OfficeReportRow = OfficeAttendance & {
+  staffType?: string | null;
+  designation?: string;
   id: string;
   name: string;
   code: string;

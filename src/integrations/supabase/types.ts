@@ -393,6 +393,7 @@ export type Database = {
           profile_details: Json
           qr_token: string
           site_id: string
+          staff_type: string | null
           status: string
           team_id: string | null
           updated_at: string
@@ -412,6 +413,7 @@ export type Database = {
           profile_details?: Json
           qr_token?: string
           site_id: string
+          staff_type?: string | null
           status?: string
           team_id?: string | null
           updated_at?: string
@@ -430,6 +432,7 @@ export type Database = {
           profile_details?: Json
           qr_token?: string
           site_id?: string
+          staff_type?: string | null
           status?: string
           team_id?: string | null
           updated_at?: string

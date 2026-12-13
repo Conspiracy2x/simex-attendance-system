@@ -518,6 +518,7 @@ function EmployeeDialog({
     employee_code: employee?.employee_code ?? "",
     full_name: employee?.full_name ?? "",
     designation: employee?.designation ?? "",
+    staff_type: employee?.staff_type ?? "",
     department: employee?.department ?? "",
     employment_type: employee?.employment_type ?? "daily",
     mobile_number: employee?.mobile_number ?? "",
@@ -559,6 +560,7 @@ function EmployeeDialog({
       ...form,
       mobile_number: changedMobile ? cleanMobile(form.mobile_number) : form.mobile_number,
       profile_details: cleanedProfile,
+      staff_type: form.staff_type.trim() || null,
       employee_code: form.employee_code.trim(),
       full_name: form.full_name.trim(),
       joining_date: form.joining_date || null,
@@ -596,7 +598,8 @@ function EmployeeDialog({
     onClose();
   };
   const text = (
-    key: "employee_code" | "full_name" | "designation" | "department" | "mobile_number",
+    key:
+      "employee_code" | "full_name" | "designation" | "staff_type" | "department" | "mobile_number",
     label: string,
     max: number,
   ) => (
@@ -626,6 +629,7 @@ function EmployeeDialog({
             <>
               {text("employee_code", "Employee ID", 30)}
               {text("full_name", "Name", 120)}
+              {text("staff_type", "Staff Type", 80)}
               {text("designation", "Designation", 80)}
               {text("department", "Department", 80)}
               <Field label="Employment type" htmlFor="emp-type">

@@ -71,3 +71,7 @@ Before new production writes, restore previous frontend/domain routing or leave 
 ### Manual Attendance permissions
 
 Apply `20261213163000_manual_attendance_permissions.sql` after all earlier migrations, including `20261213113000` and `20261213130000`. The migration creates an empty location-scoped grant table and updates the existing manual RPCs. Grant Admin and Manager access from Developer → Accounts → Work location permissions → Manual Attendance. Deploy the paired frontend after verifying the migration. Live GPS and the Site Office Excel import permission continue to use their existing rules.
+
+### Monthly register and Staff Type
+
+Apply `20261213173000_monthly_register_staff_type.sql` after Manual Attendance migration `20261213163000` and before the paired frontend. Staff Type is nullable and independent of Designation. The monthly register reads saved earnings through view-scoped authorization. The existing Salary Excel RPC continues to enforce report and export permissions separately.

@@ -1,11 +1,14 @@
 """Responsive workspace checks using synthetic API responses."""
+import csv
 from datetime import datetime
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+from openpyxl import load_workbook
 from playwright.sync_api import expect, sync_playwright
 
 local = os.environ.get("SIMEX_UI_URL", "http://localhost:8080")
@@ -71,7 +74,8 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
         elif path == "sites":
             data = scope.get("sites", [site,office])
         elif path == "employees":
-            data = workers
+            data = ([{**workers[0], "staff_type": "Rigger"}, *workers[1:]]
+                    if scope.get("monthly_register") else workers)
             if "import_calls" in scope:
                 if req.method == "POST":
                     scope["import_calls"].append(("employees", payload))
@@ -85,6 +89,32 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
                          "profile_details": {"email": "employee@example.test", "notes": "Synthetic profile data"}}]
                 if req.method == "PATCH":
                     data = {"id": workers[0]["id"]}
+        elif scope.get("monthly_register") and path == "payroll_review_register":
+            if payload.get("p_summary"):
+                data = {"gross": "12500", "deductions": "100", "net": "12400"}
+            else:
+                data = {"workers": [{**w, "status": "historical", "category": "worker", "net": "12400",
+                                    "paid": None, "structure": structure,
+                                    "figures": {"allowances":"100", "deductions":"100"}}
+                                   for w in workers if str(payload.get("p_search","")).lower() in w["full_name"].lower()]}
+        elif scope.get("monthly_register") and path == "payroll_monthly_register_days":
+            data = [{"employeeId": worker, "staffType": "Rigger" if worker == workers[0]["id"] else None,
+                     "status": "historical", "calculation": {"dailyEarnings": ["12500", None, "0"]}
+                     if worker == workers[0]["id"] else None} for worker in payload["p_workers"]]
+        elif scope.get("monthly_register") and path == "monthly_salary_workbook":
+            data = [{"id": liabilities[0]["id"], **workers[0], "status":"historical", "net":"12400","paid":None,
+                     "calculation":{"dailyEarnings":["12500",None,"0"],"gross":"12500","deductions":"100"}}]
+        elif scope.get("monthly_register") and path == "head_office_report":
+            data = [{"id": workers[0]["id"], "code": workers[0]["employee_code"], "name": workers[0]["full_name"],
+                     "date": month if payload["p_from"] <= month <= payload["p_to"] else today,
+                     "staffType": "Rigger", "designation": workers[0]["designation"],
+                     "status": "present", "regular": 480, "additional": 30, "overtime": 20,
+                     "source": "head_office", "remarks": "", "office": {"checkIn": 540, "checkout": 1130,
+                     "breakMinutes": 60, "lateMinutes": 0, "earlyMinutes": 0}}]
+        elif scope.get("monthly_register") and path == "reviewed_attendance_days":
+            data = [{"employeeId":workers[0]["id"],"date":day,"source":"manual","status":"present","remarks":"",
+                     "regularMinutes":480,"additionalMinutes":30,"overtimeMinutes":20}
+                    for day in sorted(set([month, today])) if payload["p_from"] <= day <= payload["p_to"]]
         elif path == "reviewed_attendance_days" and "import_calls" in scope:
             data = [
                 {**row, "source": "excel", "attendanceEmployee": {"name": "Transferred Import Worker", "code": "OLD-EMPLOYEE"}}
@@ -578,9 +608,81 @@ def check_manual_permissions(browser):
         context.close()
 
 
+def check_monthly_register(browser):
+    output = Path(os.environ["SIMEX_UI_SCREENSHOTS"])
+    output.mkdir(parents=True, exist_ok=True)
+    for width, department, url, report in [
+        (1440, "site", "/site-office/salary", "/site-office/reports"),
+        (390, "head", "/head-office?view=payroll", "/head-office?view=daily"),
+    ]:
+        context = browser.new_context(viewport={"width": width, "height": 940}, accept_downloads=True)
+        setup(context, scope={"monthly_register": True})
+        page = context.new_page()
+        page.goto(local + url, wait_until="domcontentloaded", timeout=90000)
+        page.get_by_role("button", name="Monthly Salary", exact=True).click(timeout=30000)
+        expect(page.get_by_role("button", name="Combined", exact=True)).to_be_visible(timeout=25000)
+        for view in ["Attendance", "Salary", "Combined"]:
+            page.get_by_role("button", name=view, exact=True).click()
+            table = page.get_by_role("region", name=f"{view} monthly register")
+            expect(table.get_by_text("Rigger", exact=True)).to_be_visible()
+            row = table.get_by_role("row").filter(has_text="Synthetic Worker A")
+            expect(row.get_by_text("Foreman")).to_be_visible()
+            if view != "Salary":
+                expect(row.get_by_text("Present", exact=True).first).to_be_visible()
+                expect(row.get_by_text("8 hours 50 minutes").first).to_be_visible()
+            if view != "Attendance":
+                expect(row.get_by_text("BDT 125.00").first).to_be_visible()
+                expect(row.get_by_text("BDT 0.00", exact=True).first).to_be_visible()
+            if view == "Combined":
+                row.get_by_role("button", name="details").first.click()
+                dialog = page.get_by_role("dialog")
+                expect(dialog.get_by_text("Saved daily earnings")).to_be_visible()
+                expect(dialog.get_by_text("Overtime", exact=True)).to_be_visible()
+                page.screenshot(path=output / f"{department}-daily-details.png")
+                page.keyboard.press("Escape")
+            table.scroll_into_view_if_needed()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert table.evaluate("el => el.scrollWidth > el.clientWidth")
+            if width < 500:
+                table.evaluate("el => el.scrollLeft = 215")
+            page.screenshot(path=output / f"{department}-{view.lower()}.png")
+        for kind in ["Attendance", "Salary"]:
+            with page.expect_download() as download:
+                page.get_by_role("button", name=f"Download {kind} Excel", exact=True).click()
+            file = load_workbook(BytesIO(Path(download.value.path()).read_bytes()))
+            assert file.sheetnames == [f"Monthly {kind}"]
+        assert page.get_by_role("button",name="Download Combined Excel").count() == 0
+        page.goto(local + report, wait_until="domcontentloaded", timeout=90000)
+        staff = (page.get_by_role("cell", name="Rigger", exact=True) if department=="site"
+                 else page.get_by_text("Staff Type: Rigger", exact=True))
+        expect(staff.first).to_be_visible(timeout=25000)
+        staff.first.scroll_into_view_if_needed()
+        page.screenshot(path=output / f"{department}-attendance-report.png")
+        with page.expect_download() as download:
+            page.get_by_role("button", name="CSV", exact=False).first.click()
+        csv_rows = list(csv.reader(StringIO(Path(download.value.path()).read_text(encoding="utf-8-sig"))))
+        assert csv_rows[0].index("Designation") == csv_rows[0].index("Staff Type") + 1
+        assert csv_rows[1][csv_rows[0].index("Staff Type")] == "Rigger"
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Download Excel" if department=="head" else "Excel", exact=True).first.click()
+        ws = load_workbook(BytesIO(Path(download.value.path()).read_bytes())).active
+        grid = list(ws.values)
+        header = next(row for row in grid if "Staff Type" in row)
+        assert header.index("Designation") == header.index("Staff Type") + 1
+        page.emulate_media(media="print")
+        expect(page.get_by_role("columnheader", name="Staff Type")).to_be_visible()
+        expect(page.get_by_role("columnheader", name="Designation")).to_be_visible()
+        context.close()
+        print(f"{department} {width}px: all three views, daily details, separate workbooks and report CSV/Excel/print passed",flush=True)
+
+
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
                                     args=["--no-sandbox","--disable-dev-shm-usage","--no-proxy-server"])
+    if os.environ.get("SIMEX_MONTHLY_REGISTER_ONLY") == "1":
+        check_monthly_register(browser)
+        browser.close()
+        raise SystemExit(0)
     if os.environ.get("SIMEX_MANUAL_PERMISSIONS_ONLY") == "1":
         check_manual_permissions(browser)
         browser.close()

@@ -1679,3 +1679,139 @@ it("allows GPS-free manual recording only for verified staff with their own loca
   expect(audit.map(({ actor }) => actor).sort()).toEqual([developer, manager, admin].sort());
   expect(audit.every(({ source, recordedAt }) => source === "manual" && !!recordedAt)).toBe(true);
 });
+
+it("projects saved daily earnings only to payroll viewers with access to the complete scope", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261213173000_monthly_register_staff_type.sql", "utf8"),
+  );
+  const good = "00000000-0000-4000-8000-000000001731";
+  const scoped = "00000000-0000-4000-8000-000000001732";
+  const office = await query<string>(
+    "select id as value from public.sites where department='head_office'",
+  );
+  const officeWorker = "00000000-0000-4000-8000-000000001733";
+  const selectedMonth = "2021-12-01";
+  await db.query(
+    `insert into public.employees(id,employee_code,full_name,site_id,staff_type,designation)
+    values ($1,'MATRIX-1','Stored Salary',$4,'Rigger','Supervisor'),($2,'MATRIX-2','Restricted Salary',$4,null,'CM'),
+      ($3,'MATRIX-3','Office Classification',$5,'Site Engineer','Project Manager')`,
+    [good, scoped, officeWorker, site, office],
+  );
+  await db.query(
+    "insert into payroll_private.periods(site_id,month,actor) values($1,$2,$3) on conflict do nothing",
+    [site, selectedMonth, developer],
+  );
+  await db.query(
+    `insert into payroll_private.liabilities(employee_id,site_id,month,status,input_hash,calculation,net,actor,scope_sites) values
+    ($1,$3,$4,'historical','register-explicit-zero','{"dailyEarnings":["0",null,"250"]}',250,$5,array[$3]::uuid[]),
+    ($2,$3,$4,'approved','register-scoped','{"days":[{"date":"2021-12-01","actualMinutes":60,"regularEarnings":"1500","overtimeEarnings":"0"}]}',1500,$5,array[$3,$6]::uuid[])`,
+    [good, scoped, site, selectedMonth, developer, otherSite],
+  );
+  const read = (location = site, employees = [good, scoped]) =>
+    query<{ employeeId: string; staffType: string | null; calculation: unknown }[]>(
+      "select public.payroll_monthly_register_days($1,$2,$3) as value",
+      [location, selectedMonth, employees],
+    );
+  await role("", "anon");
+  await expect(read()).rejects.toThrow(/permission denied/);
+  await role(developer);
+  await query("select public.head_office_attendance($1,$2,'save',$3) as value", [
+    office,
+    selectedMonth,
+    JSON.stringify([
+      { employeeId: officeWorker, status: "absent", remarks: "Verified historical report fixture" },
+    ]),
+  ]);
+  expect(
+    await query("select public.head_office_report($1,$2,$2) as value", [office, selectedMonth]),
+  ).toEqual([
+    expect.objectContaining({
+      id: officeWorker,
+      staffType: "Site Engineer",
+      designation: "Project Manager",
+    }),
+  ]);
+  await query("select public.historical_attendance_request($1,$2,'manual_save',$3) as value", [
+    site,
+    selectedMonth,
+    JSON.stringify([
+      {
+        employeeId: good,
+        date: selectedMonth,
+        regularMinutes: 0,
+        additionalMinutes: 0,
+        overtimeMinutes: 0,
+        status: "absent",
+        remarks: "Verified historical attendance fixture",
+      },
+    ]),
+  ]);
+  expect(
+    await query("select public.reviewed_attendance_days($1,$2,$2,$3) as value", [
+      site,
+      selectedMonth,
+      good,
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      attendanceEmployee: expect.objectContaining({
+        staffType: "Rigger",
+        designation: "Supervisor",
+      }),
+    }),
+  ]);
+
+  expect(await read()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        employeeId: good,
+        staffType: "Rigger",
+        calculation: expect.objectContaining({ dailyEarnings: ["0", null, "250"] }),
+      }),
+      expect.objectContaining({
+        employeeId: scoped,
+        staffType: null,
+        calculation: expect.objectContaining({
+          days: [expect.objectContaining({ regularEarnings: "1500" })],
+        }),
+      }),
+    ]),
+  );
+  expect(await read(office, [officeWorker])).toEqual([
+    expect.objectContaining({
+      employeeId: officeWorker,
+      staffType: "Site Engineer",
+      calculation: null,
+    }),
+  ]);
+  await query(
+    "select public.manage_account($1,'active','manager',array['site_office'],array[$2]::uuid[]) as value",
+    [manager, site],
+  );
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array[]::text[],null) as value",
+    [site, manager],
+  );
+  await role(manager);
+  await expect(read()).rejects.toThrow(/Payroll access denied/);
+  await role(developer);
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view']::text[],null) as value",
+    [site, manager],
+  );
+  await role(manager);
+  expect(await read()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        employeeId: good,
+        calculation: expect.objectContaining({ dailyEarnings: ["0", null, "250"] }),
+      }),
+      expect.objectContaining({ employeeId: scoped, calculation: null }),
+    ]),
+  );
+  await expect(read(office, [officeWorker])).rejects.toThrow(/Payroll access denied/);
+  await expect(
+    query("select public.monthly_salary_workbook($1,$2) as value", [site, selectedMonth]),
+  ).rejects.toThrow(/Payroll access denied/);
+});
