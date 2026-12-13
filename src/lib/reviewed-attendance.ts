@@ -1,6 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
-import type { GpsReading } from "@/components/site-office/use-gps";
 import type { DayEvents } from "./attendance-rules";
 import type { HistoricalAttendanceRow, HistoricalHours } from "./payroll/historical-types";
 
@@ -69,14 +68,11 @@ export async function submitManualAttendance(
   date: string,
   rows: HistoricalAttendanceRow[],
   check: boolean,
-  location?: GpsReading,
 ) {
   const { data, error } = await withPayroll(supabase).rpc("historical_attendance_request", {
     p_site: site,
     p_month: `${date.slice(0, 7)}-01`,
-    p_rows: rows.map((row, index) =>
-      index === 0 && location ? { ...row, location: { ...location } } : row,
-    ),
+    p_rows: rows,
     p_action: check ? "manual_check" : "manual_save",
   });
   if (error) throw new Error(error.message);

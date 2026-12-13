@@ -114,13 +114,17 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
             selected = query.get("site_id", [""])[0]
             data = [{"id":"office-policy","effective_from":"2025-01-01","policy":{"office":office_schedule},
                      "working_days":site["working_days"]}] if office_id in selected else []
+        elif path == "manual_attendance_permission":
+            data = {"allowed": role == "developer" or payload["p_site"] in scope.get("manual_locations", [])}
         elif path == "historical_attendance_request":
             action = (payload or {}).get("p_action")
             data = [{"id": w["id"],"code":w["employee_code"],"name":w["full_name"],"teamId":w["team_id"]} for w in workers] if action in ("manual_roster","roster") else []
             if action in ("manual_check", "check"):
                 data = [None for row in payload["p_rows"]]
             if action == "manual_save":
-                data = {"changed": len(payload["p_rows"])}
+                data = {"saved": len(payload["p_rows"])}
+            if action in ("manual_check", "manual_save") and "manual_calls" in scope:
+                scope["manual_calls"].append(payload)
             if action == "save" and "import_calls" in scope:
                 scope["import_calls"].append(("historical", payload))
                 data = {"saved": len(payload["p_rows"])}
@@ -505,9 +509,82 @@ def check_import_screens(browser):
 
 
 
+def check_manual_permissions(browser):
+    cases = [("developer", [], True, 390), ("admin", [site_id, office_id], True, 768),
+             ("manager", [site_id, office_id], True, 1440), ("manager", [], False, 390)]
+    for role, locations, allowed, width in cases:
+        context = browser.new_context(viewport={"width": width, "height": 940})
+        scope = {"manual_locations": locations, "manual_calls": [], "import_calls": []}
+        setup(context, role=role, scope=scope)
+        context.add_init_script("""
+            window.simexGeoReads = 0;
+            for (const method of ['getCurrentPosition','watchPosition']) {
+              Object.defineProperty(navigator.geolocation, method, {
+                value: (_ok, reject) => { window.simexGeoReads++; reject?.({code:1,message:'Permission denied'}); return 1; }
+              });
+            }
+        """)
+        page = context.new_page()
+        page.goto(local + "/site-office/attendance?manual=true", wait_until="domcontentloaded")
+        expect(page.get_by_role("heading", name="Manual attendance", exact=True)).to_be_visible(timeout=25000)
+        if allowed:
+            for is_today in (True, False):
+                if is_today:
+                    page.get_by_role("button", name="Today", exact=True).click()
+                else:
+                    page.get_by_role("button", name="Previous day", exact=True).click()
+                page.get_by_role("button", name="Select this page").click()
+                details = page.locator("details").filter(has_text="Shared hours and remarks").first
+                if details.locator("summary").is_visible() and details.get_attribute("open") is None:
+                    details.locator("summary").click()
+                details.get_by_label("Attendance type").select_option("leave" if is_today else "absent")
+                details.get_by_label("Reason for the entry").fill("Reviewed attendance register")
+                page.get_by_role("button", name="Review entries").click()
+                page.get_by_role("button", name="Save manual attendance").click()
+                expect(page.get_by_text("Saved 3 manual attendance entries.")).to_be_visible()
+            assert len(scope["manual_calls"]) == 4
+            for request in scope["manual_calls"]:
+                assert all("location" not in row for row in request["p_rows"])
+        else:
+            expect(page.get_by_text("You need Manual Attendance permission", exact=False)).to_be_visible()
+            expect(page.get_by_role("button", name="Review entries")).to_have_count(0)
+            assert not scope["manual_calls"]
+        assert page.evaluate("window.simexGeoReads") == 0
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        page.goto(local + "/head-office?view=attendance", wait_until="domcontentloaded")
+        expect(page.get_by_role("heading", name="Office attendance")).to_be_visible()
+        if allowed:
+            for is_today in (True, False):
+                if not is_today:
+                    page.get_by_role("button", name="Previous date").click()
+                page.get_by_role("button", name="Select this page").click()
+                page.get_by_role("button", name="Mark absent").click()
+                if not is_today:
+                    page.get_by_role("textbox", name="Bulk entry remarks").fill("Reviewed office history")
+                page.get_by_role("button", name="Review bulk changes").click()
+                page.get_by_role("button", name="Review entries").click()
+                page.get_by_role("button", name="Save attendance", exact=True).click()
+                expect(page.get_by_text("Saved 3 attendance entries.")).to_be_visible()
+            assert len([call for call in scope["import_calls"] if call[0] == "office"]) == 2
+        else:
+            expect(page.get_by_text("You need Manual Attendance permission", exact=False)).to_be_visible()
+            expect(page.get_by_role("button", name="Select this page")).to_have_count(0)
+        assert page.evaluate("window.simexGeoReads") == 0
+        page.goto(local + "/site-office/attendance", wait_until="domcontentloaded")
+        expect(page.get_by_text("Attendance blocked", exact=True)).to_be_visible()
+        page.get_by_role("button", name="QR scan", exact=True).click()
+        expect(page.get_by_role("button", name="Location must be verified first")).to_be_disabled()
+        print(f"{role} at {width}px: manual {'allowed' if allowed else 'denied'} in both departments and live QR blocked.", flush=True)
+        context.close()
+
+
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
-                                    args=["--no-sandbox","--disable-dev-shm-usage"])
+                                    args=["--no-sandbox","--disable-dev-shm-usage","--no-proxy-server"])
+    if os.environ.get("SIMEX_MANUAL_PERMISSIONS_ONLY") == "1":
+        check_manual_permissions(browser)
+        browser.close()
+        raise SystemExit(0)
     if os.environ.get("SIMEX_IMPORT_ROUTES_ONLY") == "1":
         check_import_screens(browser)
         browser.close()

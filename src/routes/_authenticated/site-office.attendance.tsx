@@ -37,6 +37,7 @@ import {
   Pill,
   inputClass,
 } from "@/components/site-office/ui";
+import { useManualAttendanceAccess } from "@/components/site-office/manual-attendance-access";
 import { ManualAttendance } from "@/components/site-office/manual-attendance";
 import { WithSite } from "@/components/site-office/ui";
 import { useDayBoard } from "@/components/site-office/use-day-board";
@@ -123,9 +124,9 @@ function AttendanceRoute() {
   );
 }
 
-function ManualAttendanceLink() {
-  const { isAdmin } = useSiteOffice();
-  return isAdmin ? (
+function ManualAttendanceLink({ site }: { site: Site }) {
+  const permission = useManualAttendanceAccess(site.id);
+  return permission.isSuccess && permission.data ? (
     <Button asChild variant="outline">
       <Link to="/site-office/attendance" search={{ manual: true }} aria-label="Manual attendance">
         Manual entry
@@ -377,7 +378,7 @@ function AttendanceView({ site }: { site: Site }) {
         title="Take attendance"
         description={`${site.name} · ${formatDate(now.date)} · ${formatClock(now.minutes)} Bangladesh time`}
       >
-        <ManualAttendanceLink />
+        <ManualAttendanceLink site={site} />
         <HistoricalAttendanceLink label="Import Excel" />
         <Button asChild variant="outline">
           <Link to="/site-office/reports">Download Excel</Link>

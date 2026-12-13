@@ -67,3 +67,7 @@ The site location search is a protected server function for active Developers an
 ## Rollback
 
 Before new production writes, restore previous frontend/domain routing or leave the new app unpublished. Preserve managed project and migration ledger. After new writes, suspend affected operations and preserve all newly created records/files. Fix forward on the standalone project or obtain approval for a safe reconciliation plan before switching routing again. Keep the previous demo backend intact and do not attempt a blind merge. Avoid resets, table drops, or a rollback that discards new attendance or payroll entries.
+
+### Manual Attendance permissions
+
+Apply `20261213163000_manual_attendance_permissions.sql` after all earlier migrations, including `20261213113000` and `20261213130000`. The migration creates an empty location-scoped grant table and updates the existing manual RPCs. Grant Admin and Manager access from Developer → Accounts → Work location permissions → Manual Attendance. Deploy the paired frontend after verifying the migration. Live GPS and the Site Office Excel import permission continue to use their existing rules.

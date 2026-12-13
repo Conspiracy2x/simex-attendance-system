@@ -12,7 +12,6 @@ import {
   toMinutes,
   type Policy,
 } from "@/lib/attendance-rules";
-import { locationVerdict } from "@/lib/geo";
 import { manualWorkMinutes, type ManualPunches } from "@/lib/manual-work-minutes";
 import { usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
 import { previewManualDaySalary } from "@/lib/payroll/payroll.functions";
@@ -33,7 +32,10 @@ import {
 } from "@/lib/site-office";
 import { useSiteOffice } from "./context";
 import { TimeField } from "./time-field";
-import { useGps } from "./use-gps";
+import {
+  MANUAL_ATTENDANCE_RESTRICTION,
+  useManualAttendanceAccess,
+} from "./manual-attendance-access";
 import { inputClass, Notice, PageTitle, Pill } from "./ui";
 
 const FIELDS = {
@@ -265,9 +267,10 @@ function AttendanceFields({
 }
 
 export function ManualAttendance({ site }: { site: Site }) {
-  const { isAdmin, now, onSiteChange } = useSiteOffice();
+  const { now, onSiteChange } = useSiteOffice();
+  const permission = useManualAttendanceAccess(site.id);
+  const canRecord = permission.isSuccess && permission.data;
   const cache = useQueryClient();
-  const gps = useGps();
   const payroll = usePayrollAccess();
   const payrollScope = usePayrollScope();
   const canPreview = payroll.isSuccess && payroll.data.capabilities.includes("view");
@@ -289,8 +292,6 @@ export function ManualAttendance({ site }: { site: Site }) {
   const [checked, setChecked] = useState<HistoricalAttendanceRow[]>([]);
   const [previewEmployee, setPreviewEmployee] = useState("");
   const current = date === now.date;
-  const reading = gps.state.status === "ready" ? gps.state.reading : null;
-  const gpsVerdict = current ? locationVerdict(site, reading, Date.now()) : null;
   const validDate = !!date && date <= now.date;
   const previewRow = checked.find((row) => row.employeeId === previewEmployee);
   const salaryPreview = useQuery({
@@ -299,13 +300,13 @@ export function ManualAttendance({ site }: { site: Site }) {
       previewManualDaySalary({
         data: { site: site.id, employeeId: previewRow!.employeeId, row: previewRow! },
       }),
-    enabled: isAdmin && canPreview && !!previewRow,
+    enabled: canRecord && canPreview && !!previewRow,
     retry: false,
     gcTime: 0,
   });
   const query = useQuery({
     queryKey: ["site-office", "manual", site.id, date],
-    enabled: isAdmin && validDate,
+    enabled: canRecord && validDate,
     queryFn: async () => {
       const [employees, teams, days, calendar] = await Promise.all([
         fetchManualRoster(site.id, date),
@@ -413,14 +414,7 @@ export function ManualAttendance({ site }: { site: Site }) {
   const policy = query.data ? rulesForDate(query.data.calendar.versions, date).policy : null;
 
   async function review(save: boolean) {
-    if (inProgress.current || busy || !selected.length || !policy) return;
-    if (current && !locationVerdict(site, reading, Date.now()).ok) {
-      setOutcome("warn");
-      setMessage(
-        "Check your location inside the site before reviewing or saving today's attendance.",
-      );
-      return;
-    }
+    if (!canRecord || inProgress.current || busy || !selected.length || !policy) return;
     inProgress.current = true;
     setBusy(true);
     setIssueCount(0);
@@ -441,13 +435,7 @@ export function ManualAttendance({ site }: { site: Site }) {
             }
           });
       if (!rows.length) return;
-      const result = await submitManualAttendance(
-        site.id,
-        date,
-        rows,
-        !save,
-        current ? (reading ?? undefined) : undefined,
-      );
+      const result = await submitManualAttendance(site.id, date, rows, !save);
       if (!save && Array.isArray(result)) {
         const issues = result.flatMap((reason, index) =>
           reason
@@ -484,7 +472,24 @@ export function ManualAttendance({ site }: { site: Site }) {
     }
   }
 
-  if (!isAdmin) return <p>Manual attendance requires site administrator access.</p>;
+  if (!canRecord)
+    return (
+      <div className="page-flow">
+        <PageTitle title="Manual attendance" description={site.name} />
+        {permission.isPending ? (
+          <p role="status">Checking Manual Attendance permission…</p>
+        ) : permission.isError ? (
+          <Notice tone="bad">
+            Could not check Manual Attendance permission.
+            <Button variant="ghost" onClick={() => void permission.refetch()}>
+              Retry
+            </Button>
+          </Notice>
+        ) : (
+          <Notice tone="neutral">{MANUAL_ATTENDANCE_RESTRICTION}</Notice>
+        )}
+      </div>
+    );
   const standard = policy
     ? {
         mi: policy.morningStart,
@@ -500,7 +505,7 @@ export function ManualAttendance({ site }: { site: Site }) {
     <div className="page-flow mx-auto max-w-7xl">
       <PageTitle
         title="Manual attendance"
-        description={`${site.name} · Record completed shifts or enter attendance from a past date.`}
+        description={`${site.name} · Enter attendance, review it, then save. Entries are recorded as manual.`}
       >
         <Button asChild variant="outline">
           <Link to="/site-office/attendance">Live attendance</Link>
@@ -595,25 +600,9 @@ export function ManualAttendance({ site }: { site: Site }) {
       </fieldset>
       {!validDate && <p className="text-sm">Choose today or an earlier date.</p>}
       {current && (
-        <section className="grid gap-2 rounded-lg border bg-card p-3">
-          <h2 className="font-semibold">Location for today’s attendance</h2>
-          <p className="text-sm text-muted-foreground">
-            Check your location from inside the site. Use only shift times that have already passed.
-            Use Live attendance for a shift still in progress.
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            className="w-fit"
-            disabled={gps.state.status === "locating"}
-            onClick={gps.locate}
-          >
-            {gps.state.status === "locating" ? "Checking location…" : "Check location"}
-          </Button>
-          <p className="text-sm" role="status">
-            {gps.state.status === "error" ? gps.state.message : gpsVerdict?.message}
-          </p>
-        </section>
+        <p className="text-sm text-muted-foreground">
+          Enter completed shift times or approved leave for today.
+        </p>
       )}
       {query.isError && <p role="alert">{query.error.message}</p>}
       {query.isFetching && <p role="status">Loading attendance…</p>}
@@ -949,16 +938,13 @@ export function ManualAttendance({ site }: { site: Site }) {
               </Button>
             )}
             <Button
-              disabled={busy || selected.length === 0 || (current && !gpsVerdict?.ok)}
+              disabled={busy || selected.length === 0}
               variant="outline"
               onClick={() => void review(false)}
             >
               Review entries
             </Button>
-            <Button
-              disabled={busy || checked.length === 0 || (current && !gpsVerdict?.ok)}
-              onClick={() => void review(true)}
-            >
+            <Button disabled={busy || checked.length === 0} onClick={() => void review(true)}>
               Save manual attendance
             </Button>
           </div>

@@ -1,3 +1,7 @@
+import {
+  MANUAL_ATTENDANCE_RESTRICTION,
+  useManualAttendanceAccess,
+} from "@/components/site-office/manual-attendance-access";
 import { OfficeAttendanceImport } from "./attendance-import";
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -108,6 +112,8 @@ export function OfficeAttendanceView({
   open: (view: "attendance" | "settings" | "reports" | "daily", date?: string) => void;
 }) {
   const { now, isAdmin } = useSiteOffice();
+  const permission = useManualAttendanceAccess(site.id);
+  const canRecord = permission.isSuccess && permission.data;
   const importPanel = useRef<HTMLDetailsElement>(null);
   const [chosenDate, setChosenDate] = useState("");
   const [search, setSearch] = useState("");
@@ -172,6 +178,7 @@ export function OfficeAttendanceView({
     },
   });
   function save(entries: OfficeEntry[], remove = false) {
+    if (!canRecord) return;
     if (saveLock.current) return;
     saveLock.current = true;
     setNotice("");
@@ -264,6 +271,7 @@ export function OfficeAttendanceView({
   );
 
   function stage(entries: OfficeEntry[]) {
+    if (!canRecord) return;
     setDrafts((current) => ({
       ...current,
       ...Object.fromEntries(entries.map((entry) => [entry.employeeId, entry])),
@@ -287,7 +295,9 @@ export function OfficeAttendanceView({
         }
       >
         {dashboard ? (
-          <Button onClick={() => open("attendance")}>Record or correct attendance</Button>
+          <Button onClick={() => open("attendance")}>
+            {canRecord ? "Record or correct attendance" : "View office attendance"}
+          </Button>
         ) : (
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid gap-1 text-sm">
@@ -363,8 +373,20 @@ export function OfficeAttendanceView({
         </>
       ) : (
         <>
+          {permission.isPending && <p role="status">Checking Manual Attendance permission…</p>}
+          {permission.isError && (
+            <Notice tone="bad">
+              Could not check Manual Attendance permission.
+              <Button variant="ghost" onClick={() => void permission.refetch()}>
+                Retry
+              </Button>
+            </Notice>
+          )}
+          {permission.isSuccess && !canRecord && (
+            <Notice tone="neutral">{MANUAL_ATTENDANCE_RESTRICTION}</Notice>
+          )}
           <div className="flex flex-wrap gap-2">
-            {
+            {canRecord && (
               <Button
                 variant="outline"
                 disabled={hasChanges || mutation.isPending}
@@ -378,12 +400,12 @@ export function OfficeAttendanceView({
               >
                 Import Excel
               </Button>
-            }
+            )}
             <Button variant="outline" onClick={() => open("daily", date)}>
               Download Excel
             </Button>
           </div>
-          {
+          {canRecord && (
             <details ref={importPanel} className="scroll-mt-24 rounded-lg border bg-card p-3">
               <summary className="cursor-pointer py-1 font-medium">
                 Import attendance from Excel
@@ -398,7 +420,7 @@ export function OfficeAttendanceView({
                 disabled={mutation.isPending || hasChanges}
               />
             </details>
-          }
+          )}
           <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_12rem]">
             <input
               className={`${inputClass} min-w-0 flex-1`}
@@ -430,7 +452,7 @@ export function OfficeAttendanceView({
               ))}
             </select>
           </div>
-          {schedule && (
+          {canRecord && schedule && (
             <div className="workspace-card grid gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -563,7 +585,7 @@ export function OfficeAttendanceView({
               const draft = drafts[person.id];
               const entry = draft ?? entryFor(person);
               const showTimes = entry.status === "present" || entry.status === "half_day";
-              const canEdit = !!schedule && !mutation.isPending;
+              const canEdit = canRecord && !!schedule && !mutation.isPending;
               return (
                 <article
                   key={person.id}
@@ -714,7 +736,7 @@ export function OfficeAttendanceView({
             </div>
           )}
           <Sheet
-            open={review}
+            open={canRecord && review}
             onOpenChange={(open) => {
               if (!mutation.isPending) setReview(open);
             }}
@@ -740,7 +762,13 @@ export function OfficeAttendanceView({
               </ul>
               {notice && mutation.isError && <Notice tone="bad">{notice}</Notice>}
               <Button
-                disabled={!!issues.size || !draftCount || draftCount > 1000 || mutation.isPending}
+                disabled={
+                  !canRecord ||
+                  !!issues.size ||
+                  !draftCount ||
+                  draftCount > 1000 ||
+                  mutation.isPending
+                }
                 onClick={() => save(Object.values(drafts))}
               >
                 {mutation.isPending ? "Saving…" : "Save attendance"}
@@ -748,7 +776,7 @@ export function OfficeAttendanceView({
               {draftCount > 1000 && <p className="text-sm">Save up to 1,000 entries per review.</p>}
             </SheetContent>
           </Sheet>
-          {editing && schedule && personBeingEdited && (
+          {canRecord && editing && schedule && personBeingEdited && (
             <Sheet
               open
               onOpenChange={(open) => {
