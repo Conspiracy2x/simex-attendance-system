@@ -1,7 +1,7 @@
 import { downloadBlob } from "./site-office";
 import { formatMoney } from "./payroll/money";
 
-type Value = string | number | null;
+type Value = string | number | null | { minutes: number; status: "half_day" };
 type ColumnType = "duration" | "money" | "date" | "text";
 type WorkbookRow = readonly Value[];
 
@@ -33,16 +33,22 @@ export function reportSheet({
   headers,
   rows,
   totals,
+  subtotalRows = [],
   types,
   sheet = "Report",
+  freezeColumns = 0,
+  filter = false,
 }: {
   title?: string;
   context?: string;
   headers: readonly string[];
   rows: readonly WorkbookRow[];
   totals?: WorkbookRow;
+  subtotalRows?: readonly WorkbookRow[];
   types?: readonly (ColumnType | undefined)[];
   sheet?: string;
+  freezeColumns?: number;
+  filter?: boolean;
 }) {
   const kinds = headers.map(
     (key, index) =>
@@ -69,6 +75,14 @@ export function reportSheet({
   }));
   const cell = (value: Value, index: number) => {
     const kind = kinds[index];
+    if (kind === "duration" && typeof value === "object" && value !== null) {
+      return {
+        ...tableCell,
+        value: value.minutes / 1440,
+        format: `${excelDurationFormat(value.minutes)}" · Half day"`,
+        align: "right" as const,
+      };
+    }
     if (
       value !== null &&
       value !== "" &&
@@ -100,9 +114,9 @@ export function reportSheet({
         : 1;
     return {
       ...tableCell,
-      value: value ?? "",
+      ...(value === null && filter ? {} : { value: typeof value === "object" ? "" : value }),
       ...(lines > 1 ? { wrap: true, height: Math.min(408, lines * 15 + 3) } : {}),
-      ...(kind === "text" ? { format: "@" } : {}),
+      ...(kind === "text" && value !== null ? { format: "@" } : {}),
     };
   };
   // Styles belong on the blank cells too, including the trailing cells of totals rows.
@@ -136,11 +150,15 @@ export function reportSheet({
     ...(headers.length > 8 ? { orientation: "landscape" as const } : {}),
     showGridLines: false,
     stickyRowsCount: metadata.length + 1,
+    ...(freezeColumns ? { stickyColumnsCount: freezeColumns } : {}),
     columns,
     data: [
       ...metadata,
       headings,
       ...rows.map(tableRow),
+      ...subtotalRows.map((row) =>
+        tableRow(row).map((value) => ({ ...value, fontWeight: "bold" as const })),
+      ),
       ...(totals
         ? [tableRow(totals).map((value) => ({ ...value, fontWeight: "bold" as const }))]
         : []),
@@ -155,11 +173,34 @@ export async function createReportWorkbook(options: Parameters<typeof reportShee
   const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
   const parts = unzipSync(new Uint8Array(await workbook.arrayBuffer()));
   const path = "xl/workbook.xml";
+  const columnName = (index: number) => {
+    let result = "";
+    for (let n = index; n > 0; n = Math.floor((n - 1) / 26))
+      result = String.fromCharCode(65 + ((n - 1) % 26)) + result;
+    return result;
+  };
+  const lastCol = columnName(options.headers.length);
+  const lastRow =
+    3 + options.rows.length + (options.subtotalRows?.length ?? 0) + Number(!!options.totals);
+  if (options.filter) {
+    const sheetPath = "xl/worksheets/sheet1.xml";
+    const sheetXml = strFromU8(parts[sheetPath]!);
+    parts[sheetPath] = strToU8(
+      sheetXml.replace(
+        "</sheetData>",
+        `</sheetData><autoFilter ref="A3:${lastCol}${3 + options.rows.length}"/>`,
+      ),
+    );
+  }
   const name = (options.sheet ?? "Report")
     .replaceAll("'", "''")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;");
-  const printTitles = `<definedName name="_xlnm.Print_Titles" localSheetId="0">'${name}'!$3:$3</definedName>`;
+  const printTitles =
+    `<definedName name="_xlnm.Print_Titles" localSheetId="0">'${name}'!$3:$3</definedName>` +
+    (options.filter
+      ? `<definedName name="_xlnm.Print_Area" localSheetId="0">'${name}'!$A$1:$${lastCol}$${lastRow}</definedName>`
+      : "");
   const xml = strFromU8(parts[path]!);
   parts[path] = strToU8(
     xml.includes("</definedNames>")

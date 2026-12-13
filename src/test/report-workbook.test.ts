@@ -1,3 +1,4 @@
+import { attendanceWorkbook, salaryWorkbook } from "@/lib/monthly-workbooks";
 import { describe, expect, it } from "vitest";
 import { formatDuration } from "@/lib/attendance-rules";
 import { reportSheet, reportTotals } from "@/lib/report-workbook";
@@ -88,5 +89,64 @@ describe("employee information and report values", () => {
     expect(allowed.newEmployees[0]?.payment?.bank_number).toBe("001234");
     expect(allowed.newEmployees[0]?.employee?.mobile_number).toBe("01700000000");
     expect(allowed.newEmployees[0]?.employee?.profile_details?.email).toBe("worker@example.test");
+  });
+});
+
+describe("separate monthly workbooks", () => {
+  const site = { name: "Head Office Test", department: "site_office" };
+  it.each([
+    ["2025-02", 28],
+    ["2024-02", 29],
+    ["2026-11", 30],
+    ["2026-12", 31],
+  ])("uses every date for %s", (month, days) => {
+    const workbook = attendanceWorkbook(site, month, "2026-12-13", []);
+    expect(workbook.headers.filter((value) => value.startsWith(month + "-"))).toHaveLength(days);
+  });
+
+  it("keeps an explicit half day numeric and genuinely unrecorded dates blank", () => {
+    const options = attendanceWorkbook(site, "2026-12", "2026-12-13", [
+      {
+        name: "Demo employee",
+        code: "001",
+        days: [
+          { date: "2026-12-01", status: "half_day", regular: 239, additional: 0, overtime: 0 },
+          { date: "2026-12-03", status: "absent", regular: 0, additional: 0, overtime: 0 },
+        ],
+      },
+    ]);
+    const sheet = reportSheet(options);
+    expect(sheet.data[3]?.[1]).toMatchObject({ value: "001", format: "@" });
+    expect(sheet.data[3]?.[5]).toMatchObject({
+      value: 239 / 1440,
+      format: expect.stringContaining("Half day"),
+    });
+    expect(sheet.data[3]?.[6]?.value).toBeUndefined();
+    expect(sheet.data[3]?.[7]).toMatchObject({ value: "A" });
+    expect(sheet.data[4]?.[5]).toMatchObject({ value: 239 / 1440 });
+    expect(options.headers.join(" ")).not.toMatch(/salary|BDT/i);
+  });
+
+  it("keeps historical blanks and explicit zeros separate from approved payable balances", () => {
+    const options = salaryWorkbook(site, "2026-12", "2026-12-13", [
+      {
+        full_name: "Demo employee",
+        employee_code: "001",
+        designation: "Tester",
+        status: "historical",
+        net: "4500",
+        paid: "0",
+        calculation: { basic: "4500", gross: "4500", dailyEarnings: ["3000", "0", null, "1500"] },
+      },
+    ]);
+    const sheet = reportSheet(options);
+    const first = options.headers.indexOf("2026-12-01");
+    expect(sheet.data[3]?.[first]).toMatchObject({ value: 30 });
+    expect(sheet.data[3]?.[first + 1]).toMatchObject({ value: 0 });
+    expect(sheet.data[3]?.[first + 2]?.value).toBeUndefined();
+    expect(sheet.data[3]?.[options.headers.indexOf("Paid (BDT)")]?.value).toBeUndefined();
+    expect(sheet.data[3]?.[options.headers.indexOf("Net payable (BDT)")]).toMatchObject({
+      value: 45,
+    });
   });
 });

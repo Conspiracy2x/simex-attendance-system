@@ -1,3 +1,4 @@
+import { attendanceWorkbook } from "@/lib/monthly-workbooks";
 import { downloadReportWorkbook } from "@/lib/report-workbook";
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useQuery } from "@tanstack/react-query";
@@ -8,7 +9,7 @@ import { Empty, inputClass, PageTitle, Stat } from "@/components/site-office/ui"
 import { Button } from "@/components/ui/button";
 import { formatClock, formatDate, formatDuration } from "@/lib/attendance-rules";
 import { getOfficeReport, officeStatus } from "@/lib/head-office";
-import { type Site } from "@/lib/site-office";
+import { monthRange, type Site } from "@/lib/site-office";
 
 export function OfficeReports({
   site,
@@ -108,12 +109,80 @@ export function OfficeReports({
     });
   }
 
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  async function exportMonthlyAttendance() {
+    const month = from.slice(0, 7);
+    const dates = monthRange(month);
+    setExporting(true);
+    setExportError("");
+    try {
+      const scoped = await getOfficeReport(
+        site.id,
+        dates.from,
+        dates.to > now.date ? now.date : dates.to,
+      );
+      const people = new Map<
+        string,
+        {
+          code: string;
+          name: string;
+          days: {
+            date: string;
+            status: string;
+            regular: number;
+            additional: number;
+            overtime: number;
+          }[];
+        }
+      >();
+      for (const row of scoped) {
+        if (!`${row.name} ${row.code}`.toLowerCase().includes(search.trim().toLowerCase()))
+          continue;
+        const person = people.get(row.id) ?? { code: row.code, name: row.name, days: [] };
+        person.days.push({
+          date: row.date,
+          status:
+            row.status === "present" && row.office.checkout === null ? "in_progress" : row.status,
+          regular: row.regular,
+          additional: row.additional,
+          overtime: row.overtime,
+        });
+        people.set(row.id, person);
+      }
+      await downloadReportWorkbook(
+        `SIMEX_Attendance_${site.code}_${month}.xlsx`,
+        attendanceWorkbook(site, month, now.date, [...people.values()]),
+      );
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? error.message : "Could not prepare Attendance Excel.",
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="grid gap-4">
       <PageTitle
         title={daily ? "Daily attendance" : "Office reports"}
         description="Review recorded hours, late arrivals and eligible overtime."
       >
+        {!daily && (
+          <Button
+            variant="outline"
+            disabled={exporting || !valid || from.slice(0, 7) !== to.slice(0, 7)}
+            onClick={() => void exportMonthlyAttendance()}
+          >
+            Download Attendance Excel
+          </Button>
+        )}
+        {exportError && (
+          <p role="alert" className="text-sm text-destructive">
+            {exportError}
+          </p>
+        )}
         <Button disabled={!rows.length || !valid} onClick={() => void exportWorkbook()}>
           Download Excel
         </Button>

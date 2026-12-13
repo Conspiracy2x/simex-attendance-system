@@ -313,7 +313,7 @@ function HistoryReview({
 
   async function load(file: File) {
     const { readPayrollWorkbook } = await import("@/lib/payroll/workbook");
-    const next = readPayrollWorkbook(new Uint8Array(await file.arrayBuffer()));
+    const next = readPayrollWorkbook(new Uint8Array(await file.arrayBuffer()), "attendance");
     const candidates = [...next]
       .map(([name, grid]) => ({
         name,
@@ -525,6 +525,7 @@ function HistoryReview({
               <label className="grid min-w-0 gap-1 text-sm">
                 Worksheet
                 <select
+                  aria-label="Worksheet"
                   className={inputClass}
                   value={sheet}
                   onChange={(event) =>
@@ -599,7 +600,10 @@ function HistoryReview({
                       <option value="">Not mapped</option>
                       {Array.from(columns, (cell, index) => (
                         <option key={index} value={index}>
-                          Column {index + 1} · {String(cell?.value ?? "").slice(0, 55)}
+                          Column {index + 1} ·{" "}
+                          {(
+                            historyDate(String(cell?.value ?? "")) || String(cell?.value ?? "")
+                          ).slice(0, 55)}
                         </option>
                       ))}
                     </select>
@@ -608,9 +612,9 @@ function HistoryReview({
             </fieldset>
             {layout === "matrix" && (
               <p className="text-sm text-muted-foreground">
-                Blank date cells are skipped. Daily totals are treated as regular hours unless you
-                enter a daily limit, which moves the excess into additional hours. Review any daily
-                overtime yourself. Monthly overtime totals are not spread across days.
+                Blank dates stay empty. Set a regular-hours limit to classify the excess as
+                additional time, or enter the breakdown in each row. Overtime stays subject to
+                review.
               </p>
             )}
             {!!drafts.length && (
@@ -772,8 +776,15 @@ function HistoryReview({
                       {draft.date || "Missing date"}
                     </p>
                     <p className="text-muted-foreground">
-                      Row {draft.line} · Regular {draft.regular || "0"} h · Additional{" "}
-                      {draft.additional || "0"} h · Overtime {draft.overtime || "0"} h
+                      Row {draft.line}
+                      {draft.regular && ` · Regular ${draft.regular} h`}
+                      {draft.additional && ` · Additional ${draft.additional} h`}
+                      {draft.overtime && ` · Overtime ${draft.overtime} h`}
+                      {draft.unclassifiedHours &&
+                        !draft.regular &&
+                        !draft.additional &&
+                        !draft.overtime &&
+                        ` · ${draft.unclassifiedHours} recorded hours`}
                     </p>
                     {(draft.mi || draft.mo || draft.ai || draft.fo) && (
                       <p className="text-muted-foreground">

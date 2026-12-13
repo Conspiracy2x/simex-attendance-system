@@ -23,7 +23,10 @@ export const HISTORY_FIELDS = {
 type Column = keyof typeof HISTORY_FIELDS;
 type Layout = "daily" | "matrix";
 export type HistoryMapping = Partial<Record<Column, number>>;
-export type HistoryDraft = { key: string; line: number } & Record<Column, string>;
+export type HistoryDraft = { key: string; line: number; unclassifiedHours?: string } & Record<
+  Column,
+  string
+>;
 type Grid = readonly (readonly WorkbookCell[])[];
 const aliases: Record<Column, string[]> = {
   code: ["employee id", "employee code", "worker id", "staff id", "code"],
@@ -149,7 +152,8 @@ export function readAttendanceDrafts(
         cellText(row[mapping[key] ?? -1]),
       ]),
     ) as Record<Column, string>;
-    if (!columns.code && (!columns.name || /^(total|subtotal|grand total)\b/i.test(columns.name))) {
+    if (/^(total|subtotal|grand total)\b/i.test(columns.name)) return;
+    if (!columns.code && !columns.name) {
       if (layout === "matrix" || !columns.date) return;
     }
     if (layout === "daily") {
@@ -162,7 +166,9 @@ export function readAttendanceDrafts(
       return;
     }
     for (const { index: column, date } of days) {
-      const value = cellText(row[column]);
+      const cell = row[column];
+      const value =
+        cell?.duration && typeof cell.value === "number" ? String(cell.value * 24) : cellText(cell);
       if (!value) continue;
       const minutes = historyHours(value);
       const split = cap !== null && minutes >= 0 && minutes <= 1440 && minutes > cap;
@@ -171,10 +177,11 @@ export function readAttendanceDrafts(
         line,
         key: `${line}:${column}`,
         date,
-        regular: split ? String(cap / 60) : value,
+        regular: split ? String(cap / 60) : cap === null && minutes > 0 ? "" : value,
+        ...(cap === null && minutes > 0 ? { unclassifiedHours: value } : {}),
         additional: split ? String((minutes - cap) / 60) : "",
         overtime: "",
-        status: Number.isFinite(minutes) ? "" : statusValue(value),
+        status: cell?.attendanceStatus ?? (Number.isFinite(minutes) ? "" : statusValue(value)),
       });
       if (
         !Number.isFinite(minutes) &&
@@ -236,11 +243,15 @@ export function reviewAttendanceDrafts(
     const minutes = punches ? punchMinutes(punches) : null;
     const regularMinutes = minutes ?? workbookRegular;
     const total = regularMinutes + additionalMinutes + overtimeMinutes;
-    const status = statusValue(draft.status) || (total > 0 ? "present" : "absent");
+    const status = statusValue(draft.status) || (total > 0 ? "present" : "");
     const issues: string[] = [];
     if (today && date && date >= today)
       issues.push("Import only completed dates before today in Bangladesh.");
     else if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
+    if (draft.unclassifiedHours && !draft.regular && !draft.additional && !draft.overtime)
+      issues.push(`Classify the recorded ${draft.unclassifiedHours} hours before importing.`);
+    if (total === 0 && !draft.status && (draft.regular || draft.additional || draft.overtime))
+      issues.push("Zero hours was recorded. Choose an explicit attendance status.");
     if (!Number.isFinite(total) || total > 1440)
       issues.push("Enter nonnegative hours totaling at most 24 per day.");
     if (punches && (minutes === null || draft.regular || draft.additional || draft.overtime))

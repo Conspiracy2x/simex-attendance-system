@@ -4,6 +4,8 @@ export interface WorkbookCell {
   value: string | number | null;
   formula?: boolean;
   error?: boolean;
+  duration?: boolean;
+  attendanceStatus?: "half_day";
 }
 
 export interface HistoricalColumns {
@@ -11,7 +13,7 @@ export interface HistoricalColumns {
   name: number;
   code?: number;
   designation?: number;
-  totalHours: number;
+  totalHours?: number;
   basic: number;
   gross: number;
   net: number;
@@ -23,6 +25,16 @@ export interface HistoricalColumns {
   deductions?: number;
   firstDay?: number;
   dayCount?: number;
+  dailyBasis?: "earnings";
+  sourceMonth?: string;
+  category?: number;
+  overtime?: number;
+  monthlyBasic?: number;
+  dailyRate?: number;
+  hourlyRate?: number;
+  overtimeRate?: number;
+  workingDays?: number;
+  overtimeHours?: number;
   /** The reference sheets use columns with headers on two rows. */
   serial?: number;
 }
@@ -139,7 +151,11 @@ export function readHistoricalSheet(
     const name = String(row[columns.name]?.value ?? "").trim();
     const code = columns.code === undefined ? "" : String(row[columns.code]?.value ?? "").trim();
     const serial = columns.serial === undefined ? undefined : row[columns.serial]?.value;
-    if ((!name && !code) || (columns.serial !== undefined && !/^\d+$/.test(String(serial ?? ""))))
+    if (
+      (!name && !code) ||
+      (!code && /^(?:sub ?total|grand total|totals?)(?:\b|$)/i.test(name)) ||
+      (columns.serial !== undefined && !/^\d+$/.test(String(serial ?? "")))
+    )
       return [];
     const issues: string[] = [];
     const read = (column: number | undefined, label: string, required: boolean) => {
@@ -168,7 +184,9 @@ export function readHistoricalSheet(
     const hours = (column: number | undefined, label: string, required = false) => {
       const value = read(column, label, required);
       if (value === null) return null;
-      const parsed = /^\d+(?:\.\d+)?$/.test(String(value).trim()) ? Number(value) : NaN;
+      const parsed = /^\d+(?:\.\d+)?$/.test(String(value).trim())
+        ? Number(value) * (column !== undefined && row[column]?.duration ? 24 : 1)
+        : NaN;
       if (Number.isFinite(parsed) && parsed <= 744) return parsed;
       issues.push(`${label}: invalid hours.`);
       return null;
@@ -182,9 +200,16 @@ export function readHistoricalSheet(
     const gross = amount(columns.gross, "Gross", true);
     const deductions = amount(columns.deductions, "Other deductions");
     const net = amount(columns.net, "Net payable", true);
-    const totalHours = hours(columns.totalHours, "Total hours", true);
+    const totalHours = hours(columns.totalHours, "Total hours");
+    const overtime = amount(columns.overtime, "Overtime earnings");
+    const dailyEarnings =
+      columns.dailyBasis === "earnings" && columns.firstDay !== undefined
+        ? Array.from({ length: columns.dayCount ?? 0 }, (_, i) =>
+            amount(columns.firstDay! + i, `Day ${i + 1} earnings`),
+          )
+        : null;
     const dailyHours =
-      columns.firstDay === undefined
+      columns.firstDay === undefined || columns.dailyBasis === "earnings"
         ? []
         : Array.from({ length: columns.dayCount ?? 0 }, (_, i) =>
             hours(columns.firstDay! + i, `Day ${i + 1}`),
@@ -193,7 +218,7 @@ export function readHistoricalSheet(
     const grossDifference =
       gross === null || basic === null
         ? null
-        : gross - (basic + (food ?? 0n) + (mobile ?? 0n) + (other ?? 0n));
+        : gross - (basic + (overtime ?? 0n) + (food ?? 0n) + (mobile ?? 0n) + (other ?? 0n));
     const netDifference =
       gross === null || net === null ? null : net - (gross - (advance ?? 0n) - (deductions ?? 0n));
     if (grossDifference !== null && (grossDifference > 1n || grossDifference < -1n))
@@ -213,6 +238,10 @@ export function readHistoricalSheet(
         code,
         designation:
           columns.designation === undefined ? "" : String(row[columns.designation]?.value ?? ""),
+        category:
+          columns.category === undefined
+            ? null
+            : normalize(String(row[columns.category]?.value ?? "")) || null,
         basic,
         food,
         mobile,
@@ -224,6 +253,14 @@ export function readHistoricalSheet(
         net,
         totalHours,
         dailyHours,
+        dailyEarnings,
+        overtime,
+        monthlyBasic: amount(columns.monthlyBasic, "Monthly basic"),
+        dailyRate: amount(columns.dailyRate, "Daily rate"),
+        hourlyRate: amount(columns.hourlyRate, "Hourly rate"),
+        overtimeRate: amount(columns.overtimeRate, "Overtime rate"),
+        workingDays: hours(columns.workingDays, "Working days"),
+        overtimeHours: hours(columns.overtimeHours, "Overtime hours"),
         grossDifference,
         netDifference,
         issues,
