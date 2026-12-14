@@ -1917,3 +1917,119 @@ it("preserves independent classification through the restricted employee payment
     ),
   ).toEqual({ type: "Rigger", designation: "Supervisor" });
 });
+
+it("validates workbook punches, breaks and supplied hours without weakening duplicate or payroll locks", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261214103000_historical_workbook_shift_hours.sql", "utf8"),
+  );
+  const worker = "00000000-0000-4000-8000-000000002001";
+  const month = "2020-05-01";
+  await db.query(
+    "insert into public.employees(id,employee_code,full_name,site_id) values($1,'SHIFT-WORKBOOK','Synthetic shift workbook worker',$2)",
+    [worker, site],
+  );
+  const row = (date: string) => ({ employeeId: worker, date, status: "present" });
+  const night = { mi: 1260, mo: 300, ai: null, fo: null };
+  const mixed = {
+    ...row("2020-05-01"),
+    punches: night,
+    breakMinutes: 60,
+    totalMinutes: 420,
+    regularMinutes: 300,
+    overtimeMinutes: 120,
+  };
+  const onlyTimes = {
+    ...row("2020-05-02"),
+    punches: { mi: 420, mo: 720, ai: 840, fo: 1020 },
+    breakMinutes: 120,
+  };
+  const onlyHours = {
+    ...row("2020-05-03"),
+    regularMinutes: 420,
+    additionalMinutes: 0,
+    overtimeMinutes: 0,
+  };
+  const wrong = { ...mixed, date: "2020-05-04", breakMinutes: 45 };
+  const tooLong = { ...row("2020-05-05"), punches: { mi: 420, mo: 1380 }, totalMinutes: 960 };
+  const ineligibleOvertime = {
+    ...onlyTimes,
+    date: "2020-05-06",
+    regularMinutes: 420,
+    overtimeMinutes: 60,
+  };
+  const call = (act: string, rows: object[], location = site, period = month) =>
+    query("select public.historical_attendance_request($1,$2,$3,$4) as value", [
+      location,
+      period,
+      act,
+      JSON.stringify(rows),
+    ]);
+  await role(developer);
+  expect(
+    await call("check_excel", [mixed, onlyTimes, onlyHours, wrong, tooLong, ineligibleOvertime]),
+  ).toEqual([
+    {
+      issue: null,
+      hours: {
+        regularMinutes: 300,
+        additionalMinutes: 0,
+        overtimeMinutes: 120,
+        punches: { ...night, workbookValidated: true, breakMinutes: 60 },
+      },
+    },
+    {
+      issue: null,
+      hours: expect.objectContaining({
+        regularMinutes: 480,
+        additionalMinutes: 0,
+        overtimeMinutes: 0,
+      }),
+    },
+    {
+      issue: null,
+      hours: { regularMinutes: 420, additionalMinutes: 0, overtimeMinutes: 0, punches: null },
+    },
+    { issue: expect.stringMatching(/do not match/), hours: null },
+    { issue: expect.stringMatching(/maximum allowed/), hours: null },
+    { issue: expect.stringMatching(/overtime exceeds/), hours: null },
+  ]);
+  await expect(call("save", [mixed, wrong])).rejects.toThrow(/Nothing in this batch was saved/);
+  expect(await call("save", [mixed, onlyTimes, onlyHours])).toEqual({ saved: 3 });
+  expect(await call("check", [mixed])).toEqual([expect.stringMatching(/already exists/)]);
+  expect(await call("check", [wrong, wrong])).toEqual([
+    expect.stringMatching(/more than once/),
+    expect.stringMatching(/more than once/),
+  ]);
+  expect(
+    await query("select public.reviewed_attendance_days($1,$2,$2,$3) as value", [
+      site,
+      month,
+      worker,
+    ]),
+  ).toEqual([
+    expect.objectContaining({
+      date: month,
+      regularMinutes: 300,
+      additionalMinutes: 0,
+      overtimeMinutes: 120,
+      punches: expect.objectContaining({ workbookValidated: true, mo: 300 }),
+    }),
+  ]);
+  await db.exec("reset role");
+  await db.query(
+    "insert into payroll_private.periods(site_id,month,actor) values($1,$2,$3) on conflict do nothing",
+    [site, month, developer],
+  );
+  await db.query(
+    `insert into payroll_private.liabilities(employee_id,site_id,month,status,input_hash,calculation,net,actor,scope_sites)
+    values ($1,$2,$3,'approved','historical-shift-test','{}',0,$4,array[$2]::uuid[])`,
+    [worker, site, month, developer],
+  );
+  await role(developer);
+  const finalized = { ...onlyTimes, date: "2020-05-08" };
+  expect(await call("check", [finalized])).toEqual([
+    expect.stringMatching(/already approved or paid/),
+  ]);
+  await expect(call("save", [finalized])).rejects.toThrow(/already approved or paid/);
+});

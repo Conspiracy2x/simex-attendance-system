@@ -1,5 +1,11 @@
 import type { HistoricalHours } from "./historical-types";
-import { summarizeDay, type DayContext, type DayEvents, type Policy } from "@/lib/attendance-rules";
+import {
+  NO_EVENTS,
+  summarizeDay,
+  type DayContext,
+  type DayEvents,
+  type Policy,
+} from "@/lib/attendance-rules";
 
 import { roundRatio, type Money } from "./money";
 
@@ -140,9 +146,16 @@ export function calculatePayroll(input: {
         return [];
       }
       previousSalary = salary;
+      const workbookValidated = day.historical?.punches?.workbookValidated === true;
       const historical =
-        day.historical?.punches && !("oi" in day.historical.punches) ? undefined : day.historical;
-      const attendance = summarizeDay(events, day.attendancePolicy, context);
+        day.historical?.punches && !("oi" in day.historical.punches) && !workbookValidated
+          ? undefined
+          : day.historical;
+      const attendance = summarizeDay(
+        workbookValidated ? NO_EVENTS : events,
+        day.attendancePolicy,
+        context,
+      );
       const actualMinutes = historical
         ? historical.regularMinutes + historical.additionalMinutes + historical.overtimeMinutes
         : attendance.worked;
@@ -150,9 +163,9 @@ export function calculatePayroll(input: {
         day.historical?.status === "half_day"
           ? "half_day"
           : (historical?.status ?? attendance.status);
-      const validTimes = [events.mi, events.mo, events.ai, events.fo].filter(
-        (value): value is number => value !== null,
-      );
+      const validTimes = (
+        workbookValidated ? [] : [events.mi, events.mo, events.ai, events.fo]
+      ).filter((value): value is number => value !== null);
       if (
         validTimes.some((value) => !quantity(value, 0, 1_440)) ||
         validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||

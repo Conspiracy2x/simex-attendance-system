@@ -29,6 +29,7 @@ const payrollRequest = payrollTarget.extend({
             mo: z.number().int().min(0).max(1439).nullable(),
             ai: z.number().int().min(0).max(1439).nullable(),
             fo: z.number().int().min(0).max(1439).nullable(),
+            workbookValidated: z.literal(true).optional(),
           })
           .nullable()
           .optional(),
@@ -77,7 +78,7 @@ async function calculateForRequest(
         total > 0 !== (historical.status === "present" || historical.status === "half_day")
       )
         continue;
-      day.historical = historical;
+      day.historical = { ...historical, source: "excel" };
       applied++;
     }
     if (applied !== data.historicalPreview.length)

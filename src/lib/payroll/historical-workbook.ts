@@ -1,7 +1,7 @@
 import { reportSheet } from "../report-workbook";
-import { punchMinutes } from "@/lib/reviewed-attendance";
+import { workbookShiftSpan } from "@/lib/reviewed-attendance";
 import type { EmployeeMatch, WorkbookCell } from "./import-preview";
-import { HISTORICAL_STATUSES, type HistoricalAttendanceRow } from "./historical-types";
+import { HISTORICAL_STATUSES, type HistoricalWorkbookRow } from "./historical-types";
 import { parseMoney } from "./money";
 
 export const HISTORY_FIELDS = {
@@ -16,6 +16,8 @@ export const HISTORY_FIELDS = {
   regular: "Regular Hours",
   additional: "Additional Hours",
   overtime: "Overtime Hours",
+  total: "Total Working Hours",
+  breaks: "Break (minutes)",
   status: "Attendance Status",
   reference: "Monthly Payable (BDT)",
 } as const;
@@ -32,13 +34,30 @@ const aliases: Record<Column, string[]> = {
   code: ["employee id", "employee code", "worker id", "staff id", "code"],
   name: ["employee name", "name", "worker name", "full name"],
   date: ["date", "work date", "attendance date"],
-  mi: ["first shift in", "morning in", "first shift check in"],
-  mo: ["first shift out", "morning out", "first shift checkout", "first shift check out"],
+  mi: ["first shift in", "morning in", "first shift check in", "check in", "shift start"],
+  mo: [
+    "first shift out",
+    "morning out",
+    "first shift checkout",
+    "first shift check out",
+    "checkout",
+    "check out",
+    "shift end",
+  ],
   ai: ["second shift in", "afternoon in", "second shift check in"],
   fo: ["second shift out", "final out", "second shift checkout", "second shift check out"],
   remarks: ["remarks", "notes", "reason"],
-  regular: ["regular hours", "working hours", "worked hours", "hours"],
-  additional: ["additional hours", "extra hours"],
+  regular: ["regular hours", "regular working hours"],
+  total: [
+    "total working hours",
+    "total worked hours",
+    "working hours",
+    "worked hours",
+    "total hours",
+    "hours",
+  ],
+  breaks: ["break minutes", "break duration minutes", "break duration", "break"],
+  additional: ["additional hours", "additional working hours", "extra hours"],
   overtime: ["overtime hours", "overtime", "ot hours", "ot hour"],
   status: ["attendance status", "status"],
   reference: ["monthly payable bdt", "monthly payable", "net payable salary", "net payable"],
@@ -137,6 +156,7 @@ export function readAttendanceDrafts(
       (mapping.regular === undefined &&
         mapping.additional === undefined &&
         mapping.overtime === undefined &&
+        mapping.total === undefined &&
         mapping.status === undefined &&
         mapping.mi === undefined &&
         mapping.ai === undefined))
@@ -147,10 +167,20 @@ export function readAttendanceDrafts(
     if (!row.some((cell) => cellText(cell))) return;
     const line = header + index + 1;
     const columns = Object.fromEntries(
-      (Object.keys(HISTORY_FIELDS) as Column[]).map((key) => [
-        key,
-        cellText(row[mapping[key] ?? -1]),
-      ]),
+      (Object.keys(HISTORY_FIELDS) as Column[]).map((key) => {
+        const cell = row[mapping[key] ?? -1];
+        // Excel elapsed-time cells are stored as fractions of a day.
+        const scale = key === "breaks" ? 1440 : 24;
+        return [
+          key,
+          ["regular", "additional", "overtime", "total", "breaks"].includes(key) &&
+          cell?.duration &&
+          !cell.error &&
+          typeof cell.value === "number"
+            ? String((Math.round(cell.value * 1440) * scale) / 1440)
+            : cellText(cell),
+        ];
+      }),
     ) as Record<Column, string>;
     if (/^(total|subtotal|grand total)\b/i.test(columns.name)) return;
     if (!columns.code && !columns.name) {
@@ -181,11 +211,13 @@ export function readAttendanceDrafts(
         ...(cap === null && minutes > 0 ? { unclassifiedHours: value } : {}),
         additional: split ? String((minutes - cap) / 60) : "",
         overtime: "",
+        total: "",
+        breaks: "",
         status: cell?.attendanceStatus ?? (Number.isFinite(minutes) ? "" : statusValue(value)),
       });
       if (
         !Number.isFinite(minutes) &&
-        HISTORICAL_STATUSES.includes(rows.at(-1)!.status as HistoricalAttendanceRow["status"])
+        HISTORICAL_STATUSES.includes(rows.at(-1)!.status as HistoricalWorkbookRow["status"])
       )
         rows.at(-1)!.regular = "";
     }
@@ -226,11 +258,20 @@ export function reviewAttendanceDrafts(
       : names.get(historyKey(draft.name));
     const person = matches?.length === 1 ? matches[0] : undefined;
     const date = historyDate(draft.date);
-    const [workbookRegular = 0, additionalMinutes = 0, overtimeMinutes = 0] = [
-      draft.regular,
-      draft.additional,
-      draft.overtime,
-    ].map((value) => (value ? historyHours(value) : 0));
+    const duration = (value: string) => (value ? historyHours(value) : null);
+    const regular = duration(draft.regular);
+    const additional = duration(draft.additional);
+    const overtime = duration(draft.overtime);
+    const suppliedTotal = duration(draft.total);
+    const suppliedBreak = draft.breaks
+      ? /^\d+$/.test(draft.breaks)
+        ? Number(draft.breaks)
+        : draft.breaks.includes(":")
+          ? historyHours(draft.breaks)
+          : NaN
+      : null;
+    const hasSplit = regular !== null || additional !== null || overtime !== null;
+    const splitTotal = (regular ?? 0) + (additional ?? 0) + (overtime ?? 0);
     const punches =
       draft.mi || draft.mo || draft.ai || draft.fo
         ? {
@@ -240,27 +281,47 @@ export function reviewAttendanceDrafts(
             fo: workbookPunch(draft.fo),
           }
         : null;
-    const minutes = punches ? punchMinutes(punches) : null;
-    const regularMinutes = minutes ?? workbookRegular;
-    const total = regularMinutes + additionalMinutes + overtimeMinutes;
+    const span = punches ? workbookShiftSpan(punches) : null;
+    const worked = span ? span.elapsed - Math.max(span.gap, suppliedBreak ?? 0) : null;
+    const total = hasSplit ? splitTotal : (suppliedTotal ?? worked ?? 0);
     const status = statusValue(draft.status) || (total > 0 ? "present" : "");
     const issues: string[] = [];
     if (today && date && date >= today)
       issues.push("Import only completed dates before today in Bangladesh.");
     else if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
-    if (draft.unclassifiedHours && !draft.regular && !draft.additional && !draft.overtime)
+    if (draft.unclassifiedHours && !hasSplit)
       issues.push(`Classify the recorded ${draft.unclassifiedHours} hours before importing.`);
-    if (total === 0 && !draft.status && (draft.regular || draft.additional || draft.overtime))
+    if (total === 0 && !draft.status && (hasSplit || suppliedTotal !== null))
       issues.push("Zero hours was recorded. Choose an explicit attendance status.");
-    if (!Number.isFinite(total) || total > 1440)
-      issues.push("Enter nonnegative hours totaling at most 24 per day.");
-    if (punches && (minutes === null || draft.regular || draft.additional || draft.overtime))
-      issues.push("Enter complete shift times or working hours, without combining the two.");
-    if (draft.remarks.length > 500) issues.push("Remarks must be 500 characters or fewer.");
-    if (!punches && !draft.regular && !draft.additional && !draft.overtime && !draft.status)
-      issues.push("Enter hours or an attendance status.");
     if (
-      !HISTORICAL_STATUSES.includes(status as HistoricalAttendanceRow["status"]) ||
+      [regular, additional, overtime, suppliedTotal, total].some(
+        (value) => value !== null && (!Number.isFinite(value) || value < 0 || value > 1440),
+      )
+    )
+      issues.push("Enter nonnegative hours totaling at most 24 per day.");
+    if (
+      suppliedBreak !== null &&
+      (!Number.isInteger(suppliedBreak) || suppliedBreak < 0 || suppliedBreak >= 1440)
+    )
+      issues.push("Enter the break as whole minutes or hours and minutes.");
+    if (punches && !span)
+      issues.push(
+        "Enter complete shift pairs with different start and end times within a 24-hour span.",
+      );
+    else if (worked !== null && worked <= 0)
+      issues.push("The break must leave some working time between the shift punches.");
+    else if (
+      (worked !== null && (hasSplit || suppliedTotal !== null) && worked !== total) ||
+      (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal)
+    )
+      issues.push(
+        "The working hours do not match the shift times and break, or the supplied totals disagree. Review the row.",
+      );
+    if (draft.remarks.length > 500) issues.push("Remarks must be 500 characters or fewer.");
+    if (!punches && !hasSplit && suppliedTotal === null && !draft.status)
+      issues.push("Enter shift times, hours or an attendance status.");
+    if (
+      !HISTORICAL_STATUSES.includes(status as HistoricalWorkbookRow["status"]) ||
       total > 0 !== (status === "present" || status === "half_day")
     )
       issues.push("Check the attendance status against the hours entered.");
@@ -279,18 +340,21 @@ export function reviewAttendanceDrafts(
     return {
       draft,
       person,
+      overnight: span?.overnight ?? false,
       issues,
       row:
         person && !issues.length
           ? {
               employeeId: person.id,
               date,
-              regularMinutes,
-              additionalMinutes,
-              overtimeMinutes,
-              status: status as HistoricalAttendanceRow["status"],
+              regularMinutes: punches ? regular : (regular ?? (hasSplit ? 0 : total)),
+              additionalMinutes: punches ? additional : (additional ?? 0),
+              overtimeMinutes: punches ? overtime : (overtime ?? 0),
+              status: status as HistoricalWorkbookRow["status"],
               reference,
               ...(punches ? { punches } : {}),
+              ...(suppliedBreak !== null && punches ? { breakMinutes: suppliedBreak } : {}),
+              ...(suppliedTotal !== null ? { totalMinutes: suppliedTotal } : {}),
               ...(draft.remarks ? { remarks: draft.remarks } : {}),
             }
           : null,
@@ -309,7 +373,10 @@ export async function downloadAttendanceTemplate() {
       data: [
         ["Use one row per employee and day. Enter the employee ID where available."],
         [
-          "Enter dates as YYYY-MM-DD. Use shift times such as 7:00 AM or enter separate regular, additional, and overtime hours.",
+          "Enter dates as YYYY-MM-DD. Use shift times, work hours, or both. An earlier checkout is on the following day.",
+        ],
+        [
+          "If entering both, the hours must match the shift span less unpaid breaks. Enter total break in minutes. A gap between shifts counts towards the break.",
         ],
         ["Optional statuses: Present, Half day, Absent, Leave, Holiday, Rest day."],
         [

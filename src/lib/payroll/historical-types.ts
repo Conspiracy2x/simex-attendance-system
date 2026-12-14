@@ -27,7 +27,11 @@ export type HistoricalHours = {
   source?: "manual" | "excel" | "head_office" | "head_office_excel";
   office?: OfficeWork | null;
   punches?:
-    | (Record<keyof DayEvents, number | null> & Partial<Record<"oi" | "oo", number | null>>)
+    | (Record<keyof DayEvents, number | null> &
+        Partial<Record<"oi" | "oo", number | null>> & {
+          workbookValidated?: true | undefined;
+          breakMinutes?: number;
+        })
     | null
     | undefined;
   remarks?: string;
@@ -37,4 +41,23 @@ export type HistoricalAttendanceRow = HistoricalHours & {
   employeeId: string;
   date: string;
   reference: string | null;
+};
+
+export type HistoricalWorkbookRow = Omit<
+  HistoricalAttendanceRow,
+  "regularMinutes" | "additionalMinutes" | "overtimeMinutes"
+> & {
+  regularMinutes: number | null;
+  additionalMinutes: number | null;
+  overtimeMinutes: number | null;
+  breakMinutes?: number;
+  totalMinutes?: number;
+};
+
+export type HistoricalWorkbookCheck = {
+  issue: string | null;
+  hours: Pick<
+    HistoricalHours,
+    "regularMinutes" | "additionalMinutes" | "overtimeMinutes" | "punches"
+  > | null;
 };

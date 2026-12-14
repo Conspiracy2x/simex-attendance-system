@@ -2,7 +2,7 @@
 // person's own access, so the database decides which sites and workers come back.
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
-import { fetchReviewedDays, type ReviewedDay } from "./reviewed-attendance";
+import { fetchReviewedDays, workbookShiftSpan, type ReviewedDay } from "./reviewed-attendance";
 import type { QueryClient } from "@tanstack/react-query";
 
 import {
@@ -413,8 +413,10 @@ export function summarize(
   const result = summarizeDay(events, rules.policy, ctx);
   const reviewed = row?.reviewed;
   if (reviewed) {
+    const workbookPunches = reviewed.punches?.workbookValidated ? reviewed.punches : null;
+    const workbookSpan = workbookPunches ? workbookShiftSpan(workbookPunches) : null;
     const amounts =
-      !reviewed.punches || "oi" in reviewed.punches
+      !reviewed.punches || "oi" in reviewed.punches || reviewed.punches.workbookValidated
         ? {
             worked: reviewed.regularMinutes + reviewed.additionalMinutes + reviewed.overtimeMinutes,
             regular: reviewed.regularMinutes,
@@ -434,6 +436,9 @@ export function summarize(
     return {
       ...result,
       ...amounts,
+      ...(workbookSpan
+        ? { breakMinutes: Math.max(workbookSpan.gap, workbookPunches?.breakMinutes ?? 0) }
+        : {}),
       ...(reviewed.office
         ? {
             lateMorning: reviewed.office.lateMinutes,

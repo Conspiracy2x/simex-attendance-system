@@ -10,7 +10,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import { formatClock, STATUS_TEXT } from "@/lib/attendance-rules";
 import { usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
-import { HISTORICAL_STATUSES, type HistoricalAttendanceRow } from "@/lib/payroll/historical-types";
+import {
+  HISTORICAL_STATUSES,
+  type HistoricalWorkbookRow,
+  type HistoricalWorkbookCheck,
+} from "@/lib/payroll/historical-types";
 import {
   HISTORY_FIELDS,
   detectHistoryLayout,
@@ -44,7 +48,7 @@ async function historyRequest<T>(
   site: string,
   month: string,
   action: string,
-  rows: HistoricalAttendanceRow[] = [],
+  rows: HistoricalWorkbookRow[] = [],
   reviewed = false,
 ): Promise<T> {
   const { data, error } = await withPayroll(supabase).rpc("historical_attendance_request", {
@@ -163,7 +167,7 @@ function HistoryReview({
   const [drafts, setDrafts] = useState<HistoryDraft[]>([]);
   const [bulkDate, setBulkDate] = useState("");
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
-  const [backend, setBackend] = useState<Map<string, string>>(new Map());
+  const [backend, setBackend] = useState<Map<string, HistoricalWorkbookCheck>>(new Map());
   const [checked, setChecked] = useState(false);
   const [skip, setSkip] = useState(false);
   const [reviewed, setReviewed] = useState(false);
@@ -222,8 +226,8 @@ function HistoryReview({
       localProblem,
       duplicate:
         (!!row && (counts.get(`${row.employeeId}:${row.date}`) ?? 0) > 1) ||
-        backend.get(draft.key)?.includes("already exists") === true,
-      problem: localProblem || backend.get(draft.key) || "",
+        backend.get(draft.key)?.issue?.includes("already exists") === true,
+      problem: localProblem || backend.get(draft.key)?.issue || "",
     };
   });
   const ready = entries.flatMap(({ draft, row, problem }) =>
@@ -344,27 +348,30 @@ function HistoryReview({
   }
 
   async function check() {
-    const results = new Map<string, string>();
+    const results = new Map<string, HistoricalWorkbookCheck>();
     for (let index = 0; index < checkable.length; index += BATCH) {
       const batch = checkable.slice(index, index + BATCH);
       setProgress(`Checking records ${index + 1}–${index + batch.length} of ${checkable.length}…`);
-      const reasons = await historyRequest<(string | null)[]>(
+      const checks = await historyRequest<HistoricalWorkbookCheck[]>(
         site,
         month,
-        "check",
+        "check_excel",
         batch.map(({ row }) => row),
       );
-      reasons.forEach((reason, i) => {
-        const key = batch[i]?.key;
-        if (reason && key) results.set(key, reason);
-      });
+      if (
+        checks.length !== batch.length ||
+        checks.some((check) => !check || typeof check !== "object")
+      )
+        throw new Error("Historical attendance is awaiting its database migration.");
+      for (const [i, record] of batch.entries()) results.set(record.key, checks[i]!);
     }
     setBackend(results);
     setChecked(true);
     setReviewed(false);
+    const failed = [...results.values()].filter(({ issue }) => issue).length;
     setMessage(
-      results.size
-        ? `${results.size} rows conflict with saved records or site assignments. Review the issues before saving.`
+      failed
+        ? `${failed} rows need review before saving.`
         : "The selected rows passed the database checks.",
     );
   }
@@ -413,7 +420,10 @@ function HistoryReview({
   async function calculate(write: boolean, testUpload = false) {
     setEstimate(undefined);
     const upload = testUpload
-      ? ready.filter(({ row }) => row.employeeId === picked).map(({ row }) => row)
+      ? ready.flatMap(({ key, row }) => {
+          const hours = backend.get(key)?.hours;
+          return row.employeeId === picked && hours ? [{ ...row, ...hours }] : [];
+        })
       : [];
     const result = await runPayroll({
       data: {
@@ -485,7 +495,7 @@ function HistoryReview({
         </p>
         <ImportTemplate
           name="Historical attendance template"
-          description="Employee IDs, dates, shift times or working hours."
+          description="Employee IDs, dates, and either shift times, working hours, or both."
           onDownload={() => void perform(downloadAttendanceTemplate)}
           disabled={busy}
         />
@@ -768,7 +778,7 @@ function HistoryReview({
           <ul className="divide-y rounded-md border">
             {displayed
               .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map(({ draft, person, problem }) => (
+              .map(({ draft, person, problem, overnight }) => (
                 <li key={draft.key} className="grid gap-2 p-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                   <div className="min-w-0 break-words text-sm">
                     <p className="font-medium">
@@ -780,6 +790,8 @@ function HistoryReview({
                       {draft.regular && ` · Regular ${draft.regular} h`}
                       {draft.additional && ` · Additional ${draft.additional} h`}
                       {draft.overtime && ` · Overtime ${draft.overtime} h`}
+                      {draft.total && ` · Total ${draft.total} h`}
+                      {draft.breaks && ` · Break ${draft.breaks}`}
                       {draft.unclassifiedHours &&
                         !draft.regular &&
                         !draft.additional &&
@@ -794,7 +806,9 @@ function HistoryReview({
                             const time = workbookPunch(value);
                             return Number.isNaN(time) ? value : formatClock(time);
                           })
+                          .filter(Boolean)
                           .join(" / ")}
+                        {overnight && " · Ends next day"}
                       </p>
                     )}
                     {person && draft.name && historyKey(person.name) !== historyKey(draft.name) && (
