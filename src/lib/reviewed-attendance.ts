@@ -3,24 +3,25 @@ import { withPayroll } from "@/integrations/supabase/payroll-database";
 import type { DayEvents } from "./attendance-rules";
 import type { HistoricalAttendanceRow, HistoricalHours } from "./payroll/historical-types";
 
-export function punchMinutes({ mi, mo, ai, fo }: DayEvents) {
+export function workbookShiftSpan({ mi, mo, ai, fo }: DayEvents) {
   const values = [mi, mo, ai, fo].filter((time): time is number => time !== null);
   if (
     !values.length ||
     (mi === null) !== (mo === null) ||
     (ai === null) !== (fo === null) ||
-    values.some(
-      (value, index) =>
-        !Number.isInteger(value) ||
-        value < 0 ||
-        value >= 1440 ||
-        (index > 0 && value < values[index - 1]!),
-    ) ||
+    values.some((value) => !Number.isInteger(value) || value < 0 || value >= 1440) ||
     (mi !== null && mo === mi) ||
     (ai !== null && fo === ai)
   )
     return null;
-  return (mi !== null && mo !== null ? mo - mi : 0) + (ai !== null && fo !== null ? fo - ai : 0);
+  let offset = 0;
+  const timeline = values.map((time, index) => {
+    if (index > 0 && time < values[index - 1]!) offset += 1440;
+    return time + offset;
+  });
+  if (timeline.at(-1)! - timeline[0]! > 1440) return null;
+  const gap = timeline.length === 4 ? timeline[2]! - timeline[1]! : 0;
+  return { elapsed: timeline.at(-1)! - timeline[0]!, gap, overnight: offset > 0 };
 }
 
 export type ReviewedDay = HistoricalHours & {

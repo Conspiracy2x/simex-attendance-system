@@ -159,6 +159,9 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
             data = [{"id": w["id"],"code":w["employee_code"],"name":w["full_name"],"teamId":w["team_id"]} for w in workers] if action in ("manual_roster","roster") else []
             if action in ("manual_check", "check"):
                 data = [None for row in payload["p_rows"]]
+            if action == "check_excel":
+                data = [{"issue": None, "hours": {key: row[key] for key in
+                    ("regularMinutes", "additionalMinutes", "overtimeMinutes")}} for row in payload["p_rows"]]
             if action == "manual_save":
                 data = {"saved": len(payload["p_rows"])}
             if action in ("manual_check", "manual_save") and "manual_calls" in scope:

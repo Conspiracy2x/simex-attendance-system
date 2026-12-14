@@ -84,7 +84,7 @@ describe("historical attendance preview", () => {
     }
   });
 
-  it("imports paired shift times, rejects mixed hours and preserves remarks", () => {
+  it("accepts times alone, matching mixed rows and overnight hours, and flags conflicts", () => {
     const grid = cells([
       [
         "Employee ID",
@@ -95,18 +95,35 @@ describe("historical attendance preview", () => {
         "Second Shift Out",
         "Regular Hours",
         "Remarks",
+        "Break (minutes)",
+        "Overtime Hours",
+        "Total Working Hours",
       ],
       ["E-01", "2026-06-01", 7 / 24, "12:00 PM", "2:00 PM", "5:00 PM", null, "Paper register"],
       ["E-01", "2026-06-02", "7:00 AM", "12:00 PM", null, null, 5, null],
+      ["E-01", "2026-06-03", "9:00 PM", "5:00 AM", null, null, 5, null, 60, 2, 7],
+      ["E-01", "2026-06-04", "9:00 PM", "5:00 AM", null, null, 5, null, 60, 3, 8],
+      ["E-01", "2026-06-05", "7:00 AM", "12:00 PM", "2:00 PM", "5:00 PM", 8, null, 120],
+      ["E-01", "2026-06-06", "10:00 PM", "2:00 AM", "1:00 AM", "3:00 AM", null],
     ]);
     const drafts = readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-06", "daily", "");
     const rows = reviewAttendanceDrafts(drafts, roster, "2026-06");
     expect(rows[0]?.row).toMatchObject({
-      regularMinutes: 480,
+      regularMinutes: null,
+      additionalMinutes: null,
+      overtimeMinutes: null,
       punches: { mi: 420, mo: 720, ai: 840, fo: 1020 },
       remarks: "Paper register",
     });
-    expect(rows[1]?.row).toBeNull();
+    expect(rows[1]?.row).toMatchObject({ regularMinutes: 300, overtimeMinutes: null });
+    expect(rows[2]).toMatchObject({
+      overnight: true,
+      draft: { additional: "" },
+      row: { regularMinutes: 300, additionalMinutes: null, overtimeMinutes: 120, breakMinutes: 60 },
+    });
+    expect(rows[3]?.issues[0]).toMatch(/do not match/);
+    expect(rows[4]?.row).toMatchObject({ regularMinutes: 480, breakMinutes: 120 });
+    expect(rows[5]?.issues[0]).toMatch(/complete shift pairs/);
   });
 });
 
@@ -123,7 +140,7 @@ describe("payroll with historical duration evidence", () => {
     payApprovedLeave: false,
     payHolidays: false,
   };
-  function calculate(reviewed: boolean) {
+  function calculate(reviewed: boolean, workbook = false) {
     return calculatePayroll({
       policy,
       calendarDays: 30,
@@ -144,7 +161,7 @@ describe("payroll with historical duration evidence", () => {
       days: [
         {
           date: "2026-06-01",
-          events: NO_EVENTS,
+          events: workbook ? { mi: 1260, mo: 480, ai: null, fo: null } : NO_EVENTS,
           attendancePolicy: DEFAULT_POLICY,
           context: { holiday: false, workingDay: true, leave: null, closed: "past" },
           historical: {
@@ -153,6 +170,9 @@ describe("payroll with historical duration evidence", () => {
             overtimeMinutes: 60,
             status: "present",
             overtimeReviewed: reviewed,
+            ...(workbook
+              ? { punches: { mi: 1260, mo: 480, ai: null, fo: null, workbookValidated: true } }
+              : {}),
           },
         },
       ],
@@ -170,6 +190,17 @@ describe("payroll with historical duration evidence", () => {
     expect(result.regular).toBe(90_000n);
     expect(result.overtime).toBe(20_000n);
     expect(result.issues).toEqual([]);
+  });
+
+  it("uses validated overnight work durations for payroll and keeps the overtime approval rule", () => {
+    const result = calculate(true, true);
+    expect(result.days[0]).toMatchObject({
+      actualMinutes: 600,
+      regularMinutes: 480,
+      payableOvertimeMinutes: 60,
+    });
+    expect(result.issues).toEqual([]);
+    expect(calculate(false, true).overtime).toBe(0n);
   });
 
   it("keeps unapproved overtime subject to the regular payroll policy", () => {
