@@ -41,6 +41,16 @@ export async function requestPayrollRegister<T>(args: {
 }) {
   const { data, error } = await withPayroll(supabase).rpc("payroll_review_register", args);
   if (error) throw new Error(error.message);
+  if (
+    !data ||
+    typeof data !== "object" ||
+    Array.isArray(data) ||
+    (args.p_summary ? !("net" in data) : !Array.isArray(data["workers"]))
+  ) {
+    throw new Error(
+      "Could not load the salary register. Try again or ask your administrator to check the database version.",
+    );
+  }
   return data as unknown as T;
 }
 

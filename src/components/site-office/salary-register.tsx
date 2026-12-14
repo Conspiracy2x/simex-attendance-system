@@ -244,7 +244,7 @@ export function SalaryRegister({
   teamNames: ReadonlyMap<string, string>;
   location: string;
   structures: boolean;
-  monthly?: { site: Site; month: string };
+  monthly?: { site: Site; month: string; allWorkers: SalaryRegisterWorker[] };
   onEmployee: (id: string) => void;
 }) {
   const [visible, setVisible] = useState<string[]>([]);
@@ -332,6 +332,7 @@ export function SalaryRegister({
           site={monthly.site}
           month={monthly.month}
           workers={workers}
+          allWorkers={monthly.allWorkers}
           columns={monthlyColumns}
           onEmployee={onEmployee}
         />

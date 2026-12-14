@@ -92,6 +92,7 @@ async function calculateForRequest(
     return {
       ok: true as const,
       estimate: {
+        inputFingerprint: fingerprint,
         net: calculation.net.toString(),
         regular: calculation.regular.toString(),
         overtime: calculation.overtime.toString(),

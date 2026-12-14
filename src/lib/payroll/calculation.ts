@@ -295,7 +295,11 @@ export function calculatePayroll(input: {
           siteId: day.siteId,
           payrollPolicyId: policy.versionId,
           status,
-          ...(day.historical ? { attendanceSource: day.historical.source ?? "historical" } : {}),
+          ...(day.historical
+            ? { attendanceSource: day.historical.source ?? "historical" }
+            : validTimes.length
+              ? { attendanceSource: "live" }
+              : {}),
           actualMinutes,
           regularMinutes,
           additionalMinutes,
