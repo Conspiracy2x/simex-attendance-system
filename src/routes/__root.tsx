@@ -138,11 +138,15 @@ function RootComponent() {
 
   // Keep every screen in step with sign-in and sign-out, and note each sign-in once.
   useEffect(() => {
+    let currentUser: string | null | undefined;
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      const nextUser = session?.user.id ?? null;
+      const switched = currentUser !== undefined && currentUser !== nextUser;
+      currentUser = nextUser;
       if (event === "SIGNED_IN" && session) setTimeout(() => recordLoginOnce(session.user.id), 0);
-      if (event === "SIGNED_OUT") {
+      if (event === "SIGNED_OUT" || switched) {
         queryClient.clear();
-        void router.invalidate();
+        setTimeout(() => void router.invalidate(), 0);
       }
     });
     return () => data.subscription.unsubscribe();

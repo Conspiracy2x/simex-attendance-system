@@ -1,3 +1,4 @@
+import { loadMonthlyAttendance } from "@/lib/monthly-attendance";
 import { attendanceWorkbook } from "@/lib/monthly-workbooks";
 import { downloadReportWorkbook, reportDuration, reportTotals } from "@/lib/report-workbook";
 import { useQuery } from "@tanstack/react-query";
@@ -24,12 +25,7 @@ import {
 import { dayFacts } from "@/lib/day-breakdown";
 import { toCsv } from "@/lib/employee-import";
 import {
-  attendancePeople,
   dayKey,
-  indexDays,
-  fetchCalendar,
-  fetchDays,
-  fetchEmployees,
   downloadBlob,
   fetchBatches,
   fetchCorrections,
@@ -507,23 +503,14 @@ function ReportsView({ site }: { site: Site }) {
   async function downloadMonthlyAttendance() {
     if (exporting || !valid) return;
     const month = from.slice(0, 7);
-    const range = monthRange(month);
-    const last = range.to > now.date ? now.date : range.to;
     setExporting(true);
     setExportError("");
     try {
-      const [staff, real, rules] = await Promise.all([
-        fetchEmployees(site.id),
-        fetchDays(range.from, last, site.id),
-        fetchCalendar(site.id, range.from, last),
-      ]);
-      const days = indexDays(real);
-      const dates = datesBetween(range.from, last);
-      const people = attendancePeople(staff, real).filter(
+      const people = await loadMonthlyAttendance(site, month, clock);
+      const matching = people.filter(
         (worker) =>
-          (!team || worker.team_id === (team === "none" ? null : team)) &&
-          (!q || `${worker.full_name} ${worker.employee_code}`.toLowerCase().includes(q)) &&
-          (worker.status === "active" || dates.some((date) => days.has(dayKey(worker.id, date)))),
+          (!team || worker.teamId === (team === "none" ? null : team)) &&
+          (!q || `${worker.name} ${worker.code}`.toLowerCase().includes(q)),
       );
       await downloadReportWorkbook(
         `SIMEX_Attendance_${site.code}_${month}.xlsx`,
@@ -531,26 +518,9 @@ function ReportsView({ site }: { site: Site }) {
           site,
           month,
           now.date,
-          people.map((worker) => ({
-            code: worker.employee_code,
-            name: worker.full_name,
-            designation: worker.designation,
-            team: extra.data?.teams.find((item) => item.id === worker.team_id)?.name ?? "",
-            days: dates.flatMap((date) => {
-              if (!days.has(dayKey(worker.id, date))) return [];
-              const summary = summarize(worker.id, site.id, date, days, rules, clock);
-              return [
-                {
-                  date,
-                  status: summary.status,
-                  regular: summary.regular,
-                  additional:
-                    summary.additional ??
-                    Math.max(summary.worked - summary.overtime - summary.regular, 0),
-                  overtime: summary.overtime,
-                },
-              ];
-            }),
+          matching.map((worker) => ({
+            ...worker,
+            team: extra.data?.teams.find((item) => item.id === worker.teamId)?.name ?? "",
           })),
         ),
       );

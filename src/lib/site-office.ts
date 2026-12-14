@@ -250,6 +250,7 @@ export interface DayRow extends DayEvents {
   date: string;
   corrected: boolean;
   reviewed?: ReviewedDay;
+  attendanceEmployee?: ReviewedDay["attendanceEmployee"];
 }
 export type AttendancePerson = Pick<
   Employee,
@@ -265,8 +266,8 @@ export function attendancePeople(
   days: Iterable<DayRow>,
 ): AttendancePerson[] {
   const people = new Map(roster.map((employee) => [employee.id, employee]));
-  for (const { employeeId, reviewed } of days) {
-    const identity = reviewed?.attendanceEmployee;
+  for (const { employeeId, reviewed, attendanceEmployee } of days) {
+    const identity = reviewed?.attendanceEmployee ?? attendanceEmployee;
     if (!identity || people.has(employeeId)) continue;
     people.set(employeeId, {
       id: employeeId,
@@ -304,6 +305,7 @@ export async function fetchDays(
     if (!Array.isArray(r) || typeof r[0] !== "string" || typeof r[1] !== "string") continue;
     const date = r[1];
     const m = (v: unknown) => (typeof v === "number" ? minutesOnDate(v, date) : null);
+    const identity = r[7];
     out.push({
       employeeId: r[0],
       date,
@@ -312,6 +314,21 @@ export async function fetchDays(
       ai: m(r[4]),
       fo: m(r[5]),
       corrected: r[6] === true,
+      ...(identity &&
+      typeof identity === "object" &&
+      !Array.isArray(identity) &&
+      typeof identity["code"] === "string" &&
+      typeof identity["name"] === "string"
+        ? {
+            attendanceEmployee: {
+              code: identity["code"],
+              name: identity["name"],
+              staffType: typeof identity["staffType"] === "string" ? identity["staffType"] : null,
+              designation:
+                typeof identity["designation"] === "string" ? identity["designation"] : "",
+            },
+          }
+        : {}),
     });
   }
   const liveKeys = new Set(out.map((row) => dayKey(row.employeeId, row.date)));

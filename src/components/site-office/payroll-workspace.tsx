@@ -6,7 +6,7 @@ import { downloadReportWorkbook, reportDuration, reportTotals } from "@/lib/repo
 import { formatDuration } from "@/lib/attendance-rules";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ArrowRight, CalendarDays, Settings2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -55,6 +55,7 @@ type Liability = {
   month: string;
   status: string;
   revision: number;
+  input_hash?: string;
   net: string;
   paid: string;
   calculation: {
@@ -246,7 +247,9 @@ export function PayrollWorkspace({
         if (response.workers.length < 100) return all;
       }
     },
-    enabled: canView && (tab === "overview" || (showsRoster && rosterFilter !== "all")),
+    enabled:
+      canView &&
+      (tab === "overview" || tab === "payroll" || (showsRoster && rosterFilter !== "all")),
     staleTime: 30_000,
     gcTime: 0,
   });
@@ -283,7 +286,7 @@ export function PayrollWorkspace({
         ...(team ? { p_team: team } : {}),
         ...(category ? { p_category: category } : {}),
       }),
-    enabled: canView && showsRoster && rosterFilter === "all",
+    enabled: canView && showsRoster && tab !== "payroll" && rosterFilter === "all",
     gcTime: 0,
   });
   const teams = useQuery({
@@ -379,33 +382,56 @@ export function PayrollWorkspace({
     retry: false,
     gcTime: 0,
   });
+  const draftOutdated =
+    current?.status === "draft" &&
+    !!liveEstimate.data?.inputFingerprint &&
+    !!current.input_hash &&
+    liveEstimate.data.inputFingerprint !== current.input_hash;
+  function changeMonth(value: string) {
+    if (!value) return;
+    setMonth(value);
+    setPage(0);
+    setReportOffset(0);
+    setConfirming(false);
+  }
+  function stepMonth(delta: number) {
+    const date = new Date(`${period}T00:00:00Z`);
+    date.setUTCMonth(date.getUTCMonth() + delta);
+    changeMonth(date.toISOString().slice(0, 7));
+  }
   const draft = current?.status === "draft";
   const payable = current && ["approved", "partially_paid", "paid"].includes(current.status);
   const directoryWorkers = directory.data ?? [];
-  const matchingWorkers = directoryWorkers.filter((item) => {
+  const matchingWorkers = useMemo(() => {
     const query = search.toLowerCase().trim();
-    if (
-      query &&
-      !item.full_name.toLowerCase().includes(query) &&
-      !item.employee_code.toLowerCase().includes(query)
-    )
-      return false;
-    if (team && item.team_id !== team) return false;
-    if (category && item.category !== category) return false;
-    if (rosterFilter === "missing") return item.category === null;
-    if (rosterFilter === "configured") return item.category !== null;
-    if (rosterFilter === "uncalculated") return item.category !== null && item.status === null;
-    if (rosterFilter === "unpaid")
-      return ["approved", "partially_paid"].includes(item.status ?? "");
-    if (rosterFilter === "approved")
-      return ["approved", "partially_paid", "paid"].includes(item.status ?? "");
-    return item.status === rosterFilter;
-  });
-  const visibleWorkers =
-    rosterFilter === "all"
-      ? workers.data?.workers
-      : matchingWorkers.slice(page * 100, (page + 1) * 100);
-  const rosterQuery = rosterFilter === "all" ? workers : directory;
+    return (directory.data ?? []).filter((item) => {
+      if (
+        query &&
+        !item.full_name.toLowerCase().includes(query) &&
+        !item.employee_code.toLowerCase().includes(query)
+      )
+        return false;
+      if (team && item.team_id !== team) return false;
+      if (category && item.category !== category) return false;
+      if (rosterFilter === "all") return true;
+      if (rosterFilter === "missing") return item.category === null;
+      if (rosterFilter === "configured") return item.category !== null;
+      if (rosterFilter === "uncalculated") return item.category !== null && item.status === null;
+      if (rosterFilter === "unpaid")
+        return ["approved", "partially_paid"].includes(item.status ?? "");
+      if (rosterFilter === "approved")
+        return ["approved", "partially_paid", "paid"].includes(item.status ?? "");
+      return item.status === rosterFilter;
+    });
+  }, [directory.data, search, team, category, rosterFilter]);
+  const visibleWorkers = useMemo(
+    () =>
+      tab !== "payroll" && rosterFilter === "all"
+        ? workers.data?.workers
+        : matchingWorkers.slice(page * 100, (page + 1) * 100),
+    [tab, rosterFilter, workers.data?.workers, matchingWorkers, page],
+  );
+  const rosterQuery = tab !== "payroll" && rosterFilter === "all" ? workers : directory;
   const worker =
     workers.data?.workers.find((item) => item.id === employee) ??
     directoryWorkers.find((item) => item.id === employee);
@@ -579,21 +605,7 @@ export function PayrollWorkspace({
     setBusy(true);
     setMessage("");
     try {
-      const all: Employee[] = [];
-      if (rosterFilter === "all") {
-        for (let offset = 0; ; offset += 100) {
-          const response = await requestPayrollRegister<{ workers: Employee[] }>({
-            p_site: id,
-            p_month: period,
-            p_offset: offset,
-            p_search: search,
-            ...(team ? { p_team: team } : {}),
-            ...(category ? { p_category: category } : {}),
-          });
-          all.push(...response.workers);
-          if (response.workers.length < 100) break;
-        }
-      } else all.push(...matchingWorkers);
+      const all = matchingWorkers;
       const people = new Map(
         (await loadMonthlyAttendance(site, month, now)).map((person) => [person.id, person]),
       );
@@ -609,6 +621,7 @@ export function PayrollWorkspace({
             name: worker.full_name,
             designation: worker.designation,
             team: (worker.team_id && names.get(worker.team_id)) || "",
+            staffType: people.get(worker.id)?.staffType ?? null,
             days: people.get(worker.id)?.days ?? [],
           })),
         ),
@@ -639,6 +652,12 @@ export function PayrollWorkspace({
         rows.push(...page);
         if (page.length < 100) break;
         after = page.at(-1)!.id;
+      }
+      if (tab === "payroll") {
+        const included = new Set(matchingWorkers.map((worker) => worker.id));
+        // The new export projection carries a stable employee ID, including after transfer.
+        const filtered = rows.filter((row) => row.employee_id && included.has(row.employee_id));
+        rows.splice(0, rows.length, ...filtered);
       }
       if (!rows.length) {
         setMessage("No salary records to export for this location and month.");
@@ -784,20 +803,23 @@ export function PayrollWorkspace({
       </div>
       {message && <Notice>{message}</Notice>}
       {!showImport && tab !== "settings" && (
-        <label className="grid max-w-xs gap-1 text-sm font-medium">
-          Payroll month
-          <input
-            className={inputClass}
-            type="month"
-            value={month}
-            onChange={(event) => {
-              if (event.target.value) setMonth(event.target.value);
-              setPage(0);
-              setReportOffset(0);
-              setConfirming(false);
-            }}
-          />
-        </label>
+        <div className="flex flex-wrap items-end gap-2">
+          <Button variant="outline" onClick={() => stepMonth(-1)}>
+            Previous month
+          </Button>
+          <label className="grid max-w-xs gap-1 text-sm font-medium">
+            Payroll month
+            <input
+              className={inputClass}
+              type="month"
+              value={month}
+              onChange={(event) => changeMonth(event.target.value)}
+            />
+          </label>
+          <Button variant="outline" onClick={() => stepMonth(1)}>
+            Next month
+          </Button>
+        </div>
       )}
       {tab === "overview" && (
         <div className="space-y-5">
@@ -1068,7 +1090,7 @@ export function PayrollWorkspace({
               {tab === "payroll" && (
                 <Button
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || !directory.isSuccess || !matchingWorkers.length}
                   onClick={() => void exportMonthlyAttendance()}
                 >
                   Download Attendance Excel
@@ -1079,7 +1101,7 @@ export function PayrollWorkspace({
                 permissions.includes("export") && (
                   <Button
                     variant="outline"
-                    disabled={busy}
+                    disabled={busy || !directory.isSuccess || !matchingWorkers.length}
                     onClick={() => void exportMonthlySalary()}
                   >
                     Download Salary Excel
@@ -1112,7 +1134,9 @@ export function PayrollWorkspace({
                   teamNames={new Map(teams.data?.map(({ id, name }) => [id, name]))}
                   location={site?.name ?? ""}
                   structures={tab === "employees"}
-                  {...(tab === "payroll" && site ? { monthly: { site, month } } : {})}
+                  {...(tab === "payroll" && site
+                    ? { monthly: { site, month, allWorkers: matchingWorkers } }
+                    : {})}
                   onEmployee={(id) => {
                     setEmployee(id);
                     setConfirming(false);
@@ -1127,7 +1151,7 @@ export function PayrollWorkspace({
                   <Button
                     variant="outline"
                     disabled={
-                      rosterFilter === "all"
+                      tab !== "payroll" && rosterFilter === "all"
                         ? (visibleWorkers?.length ?? 0) < 100
                         : (page + 1) * 100 >= matchingWorkers.length
                     }
@@ -1251,6 +1275,12 @@ export function PayrollWorkspace({
                                   ])}
                                 />
                               </details>
+                              {draftOutdated && (
+                                <Notice tone="warn">
+                                  Attendance or salary inputs changed since this draft was saved.
+                                  Recalculate the draft before finalizing.
+                                </Notice>
+                              )}
                               {current.calculation.issues?.length ? (
                                 <aside
                                   className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
@@ -1333,7 +1363,10 @@ export function PayrollWorkspace({
                                   before confirming.
                                 </p>
                                 <div className="flex flex-wrap gap-2">
-                                  <Button disabled={busy} onClick={() => void calculate(true)}>
+                                  <Button
+                                    disabled={busy || draftOutdated}
+                                    onClick={() => void calculate(true)}
+                                  >
                                     Confirm approval and lock
                                   </Button>
                                   <Button

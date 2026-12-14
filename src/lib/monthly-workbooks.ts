@@ -15,10 +15,13 @@ export type AttendanceWorker = {
   code: string;
   name: string;
   designation?: string;
+  staffType?: string | null;
   team?: string;
   days: AttendanceDay[];
 };
 export type SalaryRecord = {
+  employee_id?: string;
+  staff_type?: string | null;
   employee_code: string;
   full_name: string;
   designation: string;
@@ -49,7 +52,12 @@ export type SalaryRecord = {
     dailyEarnings?: (string | null)[];
     days?: {
       date: string;
-      actualMinutes?: number;
+      actualMinutes?: number | null;
+      siteId?: string | null;
+      regularMinutes?: number | null;
+      additionalMinutes?: number | null;
+      approvedLeaveUnits?: number | null;
+      holiday?: boolean | null;
       payableOvertimeMinutes?: number;
       allowances?: { id: string; amount: string }[];
       regularEarnings: string;
@@ -67,6 +75,7 @@ const statuses: Record<string, string> = {
   rest_day: "R",
   incomplete: "Incomplete",
   in_progress: "Incomplete",
+  pending: "Pending",
 };
 function daysOf(month: string) {
   const { from, to } = monthRange(month);
@@ -101,9 +110,19 @@ export function savedDayEarnings(
   const regular = poisha(day.regularEarnings);
   const overtime = poisha(day.overtimeEarnings);
   if (regular === null || overtime === null) return null;
-  return regular + overtime === 0n && !day.attendanceSource && !day.actualMinutes
+  return regular + overtime === 0n &&
+    !day.attendanceSource &&
+    !day.actualMinutes &&
+    !day.approvedLeaveUnits &&
+    !day.holiday
     ? null
     : regular + overtime;
+}
+
+export function recordedWorkMinutes(day: AttendanceDay | undefined) {
+  return !day || ["incomplete", "in_progress", "pending"].includes(day.status)
+    ? null
+    : day.regular + day.additional + day.overtime;
 }
 
 export function attendanceWorkbook(
@@ -116,9 +135,10 @@ export function attendanceWorkbook(
   const matrix = people.map((person) => {
     const byDay = new Map(person.days.map((day) => [day.date, day]));
     const days = dates.flatMap((date) => (byDay.has(date) ? [byDay.get(date)!] : []));
-    const usable = days.filter((day) => !["incomplete", "in_progress"].includes(day.status));
+    const usable = days.filter((day) => recordedWorkMinutes(day) !== null);
     return {
       person,
+      minutes: dates.map((date) => recordedWorkMinutes(byDay.get(date))),
       cells: dates.map<Value>((date) => {
         const d = byDay.get(date);
         if (!d) return null;
@@ -159,9 +179,9 @@ export function attendanceWorkbook(
       site,
       month,
       generated,
-      "Totals cover recorded values. A = absent, L = leave, HD = holiday, R = rest day.",
+      "Staff type and designation are current employee details. A = absent, L = leave, HD = holiday, R = rest day.",
     ),
-    headers: [...common, "Team", ...dates, ...summary],
+    headers: [...common, "Team", ...dates, ...summary, "Current Staff Type"],
     types: [undefined, "text" as const, undefined, undefined, undefined, ...durations],
     freezeColumns: 3,
     filter: true,
@@ -173,6 +193,7 @@ export function attendanceWorkbook(
       person.team ?? null,
       ...cells,
       ...totals,
+      person.staffType ?? null,
     ]),
     totals: [
       "Known totals",
@@ -180,18 +201,9 @@ export function attendanceWorkbook(
       null,
       null,
       null,
-      ...dates.map((_, i) =>
-        sum(
-          matrix.map(({ cells }) =>
-            typeof cells[i] === "number"
-              ? (cells[i] as number)
-              : typeof cells[i] === "object" && cells[i] !== null
-                ? (cells[i]?.minutes ?? null)
-                : null,
-          ),
-        ),
-      ),
+      ...dates.map((_, i) => sum(matrix.map(({ minutes }) => minutes[i] ?? null))),
       ...summary.map((_, i) => sum(matrix.map(({ totals }) => totals[i] ?? null))),
+      null,
     ],
   };
 }
@@ -228,6 +240,7 @@ export function salaryWorkbook(
     "Paid (BDT)",
     "Outstanding (BDT)",
     "Daily reconciliation",
+    "Current Staff Type",
   ];
   const rows = records.map((r, index) => {
     const c = r.calculation;
@@ -324,6 +337,7 @@ export function salaryWorkbook(
             BigInt(daily.replace(".", "")) !== target
           ? "Review daily earnings"
           : "Matches basic and overtime",
+      r.staff_type ?? null,
     ];
   });
   const firstDate = headers.indexOf(dates[0]!);
@@ -348,7 +362,7 @@ export function salaryWorkbook(
       site,
       month,
       generated,
-      "Daily BDT: basic and overtime for calculated rows. Historical rows show source daily earnings.",
+      "Daily BDT: basic and overtime. Historical rows show source earnings. Employee details are current.",
     ),
     headers,
     rows,
@@ -366,7 +380,7 @@ export function salaryWorkbook(
         i === 0
           ? label
           : (i >= firstDate && i < firstDate + dates.length) ||
-              (i >= firstAmount && i < headers.length - 1)
+              (i >= firstAmount && i < headers.length - 2)
             ? sumMoney(group.map((row) => (typeof row[i] === "string" ? (row[i] as string) : null)))
             : i >= firstSummary && i < firstAmount
               ? sum(group.map((row) => (typeof row[i] === "number" ? (row[i] as number) : null)))

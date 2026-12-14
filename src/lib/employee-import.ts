@@ -15,6 +15,7 @@ export const IMPORT_HEADERS = [
   "Employee ID",
   "Name",
   "Designation",
+  "Staff Type",
   "Department",
   "Employment Type",
   "Mobile",
@@ -30,6 +31,7 @@ export interface ImportRow {
   employee_code: string;
   full_name: string;
   designation: string;
+  staff_type?: string;
   department: string;
   employment_type: EmploymentType;
   mobile_number: string;
@@ -269,6 +271,8 @@ export function validateImport(
         ? paymentIssue(payment)
         : "Payment details need explicit access. Remove the payment columns or ask an authorized user to import this row."
       : null;
+    const staffType = values["Staff Type"].trim();
+    if (staffType.length > 80) problems.push("Staff Type must be 80 characters or fewer.");
     const mobile = cleanMobile(values.Mobile);
     if (mobile && !validMobile(mobile)) problems.push("Enter a valid Bangladesh mobile number.");
     if (personalError) problems.push(personalError);
@@ -289,6 +293,7 @@ export function validateImport(
       employee_code: code,
       full_name: name,
       designation: values.Designation.trim().slice(0, 80),
+      ...(staffType ? { staff_type: staffType } : {}),
       department: values.Department.trim().slice(0, 80),
       employment_type: type,
       mobile_number: mobile || "",

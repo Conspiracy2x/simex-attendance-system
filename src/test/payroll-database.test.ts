@@ -1815,3 +1815,105 @@ it("projects saved daily earnings only to payroll viewers with access to the com
     query("select public.monthly_salary_workbook($1,$2) as value", [site, selectedMonth]),
   ).rejects.toThrow(/Payroll access denied/);
 });
+
+it("keeps a transferred salary at its owning location and preserves the saved input basis", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261213181500_monthly_register_reconciliation.sql", "utf8"),
+  );
+  const worker = "00000000-0000-4000-8000-000000001732";
+  const month = "2021-12-01";
+  await db.query("update public.employees set site_id=$1 where id=$2", [otherSite, worker]);
+  await db.query(
+    `with batch as (
+      insert into public.attendance_batches(client_ref,site_id,mode,event,work_date,submitted_by,latitude,longitude,gps_verified)
+      values (gen_random_uuid(),$2,'individual','morning_in',$3,$4,24,91,true)
+      returning id
+    )
+    insert into public.attendance_records(batch_id,employee_id,site_id,work_date,event,recorded_at,recorded_by,status)
+    select id,$1,$2,$3,'morning_in','2021-12-01T01:00:00Z',$4,'confirmed' from batch`,
+    [worker, site, month, developer],
+  );
+  await role(developer);
+  const read = (location: string) =>
+    query("select public.payroll_monthly_register_days($1,$2,$3) as value", [
+      location,
+      month,
+      [worker],
+    ]);
+  expect(await read(otherSite)).toEqual([
+    expect.objectContaining({
+      employeeId: worker,
+      payrollHere: false,
+      net: null,
+      calculation: null,
+    }),
+  ]);
+  expect(await read(site)).toEqual([
+    expect.objectContaining({
+      employeeId: worker,
+      payrollHere: true,
+      net: "1500",
+      calculation: expect.objectContaining({
+        days: [expect.objectContaining({ actualMinutes: 60, regularEarnings: "1500" })],
+      }),
+    }),
+  ]);
+  const workbook = (location: string) =>
+    query("select public.monthly_salary_workbook($1,$2) as value", [location, month]);
+  expect(await workbook(otherSite)).toEqual([]);
+  expect(await workbook(site)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ employee_id: worker, net: "1500" })]),
+  );
+  const liveDays = (location: string) =>
+    query<unknown[][]>("select public.attendance_days($1,$1,$2,$3) as value", [
+      month,
+      location,
+      worker,
+    ]);
+  const [original] = await liveDays(site);
+  expect(original?.slice(0, 7)).toEqual([worker, month, 1638320400, null, null, null, false]);
+  expect(original?.[7]).toEqual({
+    code: "MATRIX-2",
+    name: "Restricted Salary",
+    designation: "CM",
+    staffType: null,
+  });
+  expect(await liveDays(otherSite)).toEqual([]);
+  await role(manager);
+  await expect(read(otherSite)).rejects.toThrow(/Payroll access denied/);
+  expect(await read(site)).toEqual([
+    expect.objectContaining({
+      employeeId: worker,
+      payrollHere: null,
+      net: null,
+      calculation: null,
+    }),
+  ]);
+});
+
+it("preserves independent classification through the restricted employee payment importer", async () => {
+  const values = JSON.stringify([
+    {
+      employee_code: "000017",
+      full_name: "Synthetic Worker",
+      designation: "Supervisor",
+      staff_type: " Rigger ",
+      department: "Operations",
+      employment_type: "daily",
+      mobile_number: "",
+    },
+  ]);
+  const importWorkers = () =>
+    query("select public.import_employees_with_payment($1,$2) as value", [site, values]);
+  await role(manager);
+  await expect(importWorkers()).rejects.toThrow(/Employee payment access required/);
+  await role(developer);
+  expect(await importWorkers()).toEqual([{ employee_code: "000017" }]);
+  expect(await importWorkers()).toEqual([]);
+  expect(
+    await query(
+      "select jsonb_build_object('type',staff_type,'designation',designation) as value from public.employees where employee_code='000017'",
+    ),
+  ).toEqual({ type: "Rigger", designation: "Supervisor" });
+});

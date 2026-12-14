@@ -89,6 +89,24 @@ describe("employee spreadsheet import", () => {
     expect(validateImport([edited], new Set(["new-1"]), []).newEmployees).toHaveLength(0);
   });
 
+  it("keeps the employee ID, staff type and designation independent", () => {
+    const drafts = readImportDrafts([
+      ["Employee ID", "Name", "Designation", "Staff Type", "Employment Type"],
+      ["00017", "Synthetic Worker", "Supervisor", "Rigger", "Temporary"],
+      ["00018", "Synthetic Worker B", "CM", "", "Permanent"],
+      ["00019", "Synthetic Worker C", "Helper", "x".repeat(81), "Daily"],
+    ]);
+    const result = validateImport(drafts, new Set(), []);
+    expect(result.newEmployees[0]?.employee).toMatchObject({
+      employee_code: "00017",
+      designation: "Supervisor",
+      staff_type: "Rigger",
+      employment_type: "temporary",
+    });
+    expect(result.newEmployees[1]?.employee?.staff_type).toBeUndefined();
+    expect(result.entries[2]?.problems).toContain("Staff Type must be 80 characters or fewer.");
+  });
+
   it("previews thousands of rows without duplicating team candidates", () => {
     const drafts = readImportDrafts([
       ["Employee ID", "Name", "Team"],
