@@ -34,6 +34,7 @@ import { runPayroll } from "@/lib/payroll/payroll.functions";
 import { hoursAndMinutes, payrollMoney } from "@/lib/payroll/presentation";
 import { useSiteOffice } from "./context";
 import { DailyPayroll, PayrollFigures } from "./payroll-presentation";
+import { SavedShiftReview } from "./saved-shift-review";
 import { PageTitle, inputClass } from "./ui";
 
 type SavedHistory = EmployeeMatch & {
@@ -496,6 +497,7 @@ function HistoryReview({
 
   return (
     <div className="grid min-w-0 gap-4">
+      {canApprove && <SavedShiftReview site={site} month={month} today={today} />}
       <ImportStage
         step={
           outcome && !outcome.failed

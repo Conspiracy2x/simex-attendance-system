@@ -70,6 +70,20 @@ type PayrollFunctions = {
     Args: { p_site: string; p_month: string };
     Returns: Json;
   };
+  save_site_shift_policy: {
+    Args: { p_site: string; p_effective: string; p_policy: Json };
+    Returns: undefined;
+  };
+  review_saved_attendance_shifts: {
+    Args: {
+      p_site: string;
+      p_day: string;
+      p_ids?: string[];
+      p_shift?: "day" | "night";
+      p_reason?: string;
+    };
+    Returns: Json;
+  };
   historical_attendance_request: {
     Args: {
       p_site: string;
