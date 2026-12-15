@@ -72,3 +72,11 @@ Manual and Excel entry check the actual shift and payable totals. Under **Use su
 Use the **Overtime** screen to enter approved minutes and a reason for a manual overtime decision. The system verifies the minutes against saved attendance, records the actor and reason, and blocks changes that would affect finalized payroll. The existing live GPS and photo verification still applies. Live and QR keep the site's shared capture session controls and check each worker's effective time window at submission.
 
 This migration creates policy storage and approval validation only. It assigns no employee policies and changes no salary structures, saved attendance hours or finalized payroll. Review affected drafts after setting policies.
+
+## Extended Day Shift imports
+
+Day Shift stays on its original work date when the final checkout falls after midnight. Use **Use supplied working hours** and check the rows. An approved reviewer must confirm the policy exception with an audit reason before importing an overnight Day Shift or a day exceeding the site's usual hours limit. Payroll overtime approval remains a separate decision. Payable hours cannot exceed the recorded work, and a record can span at most 24 hours.
+
+When an unpaid-break row has complete punches and decisive supplied totals, the import suggests the difference between the punch span and payable hours. Confirm the suggested durations in bulk or edit an individual row. Zero is a valid confirmation. Paid Night Shift breaks are excluded from this suggestion. After confirmation, validation reruns against the database and keeps any genuine remaining issues visible.
+
+For the December 12 example, enter **7:00 AM–12:00 PM** and **2:00 PM–12:00 AM**, with **8 regular**, **0 additional** and **7 overtime** hours. The record remains **Day Shift, December 12**, with checkout at **12:00 AM on December 13**.

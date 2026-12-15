@@ -2731,3 +2731,78 @@ it("uses dated employee work policies, preserves recorded splits, and audits app
   await expect(approveEngineer(61)).rejects.toThrow(/eligible minutes/);
   await approveEngineer(60);
 });
+
+it("audits an extended Day Shift ending at midnight without shifting its Dec 12 work date", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261215140000_review_overnight_day_attendance.sql", "utf8"),
+  );
+  const subject = "00000000-0000-4000-8000-000000002099";
+  await db.query(
+    "insert into public.employees(id,employee_code,full_name,site_id) values ($1,'DAY-EXTENDED','Synthetic Overnight Day',$2)",
+    [subject, site],
+  );
+  const row = {
+    employeeId: subject,
+    date: "2026-12-12",
+    shiftType: "day",
+    status: "present",
+    importMode: "use_hours",
+    regularMinutes: 480,
+    additionalMinutes: 0,
+    overtimeMinutes: 420,
+    totalMinutes: 900,
+    punches: { mi: 420, mo: 720, ai: 840, fo: 0 },
+  };
+  const workDate = "2026-12-12";
+  const review = (action: string, payload: object) =>
+    query("select public.historical_attendance_request($1,'2026-12-01',$2,$3) as value", [
+      site,
+      action,
+      JSON.stringify([{ ...payload, date: workDate }]),
+    ]);
+  await role(developer);
+  expect(await review("check_excel", row)).toEqual([
+    { issue: expect.stringContaining("following day"), hours: null },
+  ]);
+  const approved = {
+    ...row,
+    exceptionConfirmed: true,
+    exceptionReason: "Approved extended work from the original record",
+  };
+  expect(await review("check_excel", { ...approved, exceptionConfirmed: false })).toEqual([
+    { issue: expect.stringContaining("require payroll approval"), hours: null },
+  ]);
+  expect(
+    await review("check_excel", { ...approved, overtimeMinutes: 421, totalMinutes: 901 }),
+  ).toEqual([{ issue: expect.stringContaining("exceed the attendance span"), hours: null }]);
+  expect(await review("check_excel", approved)).toEqual([
+    {
+      issue: null,
+      hours: expect.objectContaining({
+        shiftType: "day",
+        regularMinutes: 480,
+        overtimeMinutes: 420,
+      }),
+    },
+  ]);
+  expect(await review("save", approved)).toEqual({ saved: 1 });
+  expect(await review("check_excel", approved)).toEqual([
+    { issue: expect.stringContaining("already exists"), hours: null },
+  ]);
+  await db.exec("reset role");
+  expect(
+    await query(
+      `select jsonb_build_array(shift_type,work_date,(shift_ended_at at time zone 'Asia/Dhaka')::text,
+      regular_minutes,overtime_minutes,actual_break_minutes,overtime_reviewed) as value
+      from payroll_private.historical_attendance where employee_id=$1`,
+      [subject],
+    ),
+  ).toEqual(["day", workDate, "2026-12-13 00:00:00", 480, 420, 120, false]);
+  expect(
+    await query(
+      "select count(*)::int as value from payroll_private.audit where action='historical_shift_exception' and subject=$1",
+      [subject],
+    ),
+  ).toBe(1);
+});

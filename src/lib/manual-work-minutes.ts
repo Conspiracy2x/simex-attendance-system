@@ -6,6 +6,7 @@ export function manualWorkMinutes(
   punches: ManualPunches,
   policy: Policy,
   breakMinutes?: number | null,
+  allowOvernightDay = false,
 ) {
   const { mi, mo, ai, fo, oi, oo } = punches;
   const intervals = [
@@ -39,7 +40,7 @@ export function manualWorkMinutes(
       !Number.isInteger(end) ||
       start < previousEnd ||
       start >= end ||
-      end >= (regularEnd >= 1440 ? 2880 : 1440)
+      end >= (regularEnd >= 1440 || allowOvernightDay ? 2880 : 1440)
     )
       return null;
     if (firstStart === null) firstStart = start;

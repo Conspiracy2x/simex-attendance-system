@@ -3,7 +3,7 @@ import { workPolicyOn } from "@/lib/employee-work-policy";
 import { ImportIssues } from "./import-review-controls";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
 import { MAX_WORKBOOK_BYTES } from "@/lib/payroll/workbook";
@@ -177,6 +177,7 @@ function HistoryReview({
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [backend, setBackend] = useState<Map<string, HistoricalWorkbookCheck>>(new Map());
   const [checked, setChecked] = useState(false);
+  const [refreshRequested, setRefreshRequested] = useState(false);
   const [skip, setSkip] = useState(false);
   const [reviewed, setReviewed] = useState(false);
   const [exceptionsConfirmed, setExceptionsConfirmed] = useState(false);
@@ -290,8 +291,10 @@ function HistoryReview({
   const picked = choices.has(employee) ? employee : choices.keys().next().value || "";
   const savedWorker = savedWorkers.get(picked);
 
-  function invalidateReview() {
-    setBackend(new Map());
+  function invalidateReview(changed?: ReadonlySet<string>) {
+    setBackend((previous) =>
+      changed ? new Map([...previous].filter(([key]) => !changed.has(key))) : new Map(),
+    );
     setChecked(false);
     setReviewed(false);
     setEstimate(undefined);
@@ -386,7 +389,7 @@ function HistoryReview({
   }
 
   async function check() {
-    const results = new Map<string, HistoricalWorkbookCheck>();
+    const results = new Map(backend);
     for (let index = 0; index < checkable.length; index += BATCH) {
       const batch = checkable.slice(index, index + BATCH);
       setProgress(`Checking records ${index + 1}–${index + batch.length} of ${checkable.length}…`);
@@ -406,13 +409,27 @@ function HistoryReview({
     setBackend(results);
     setChecked(true);
     setReviewed(false);
-    const failed = [...results.values()].filter(({ issue }) => issue).length;
+    const failed = entries.filter(
+      ({ draft, localProblem }) =>
+        !excluded.has(draft.key) && (localProblem || results.get(draft.key)?.issue),
+    ).length;
     setMessage(
       failed
         ? `${failed} rows need review before saving.`
         : "The selected rows passed the database checks.",
     );
   }
+
+  const refreshValidation = useEffectEvent(() => {
+    if (checkable.length) void perform(check);
+  });
+  useEffect(() => {
+    if (!refreshRequested || busy) return;
+    setRefreshRequested(false);
+    refreshValidation();
+    // Effect Events see the latest rows without becoming dependencies in React 19.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshRequested, busy]);
 
   async function save() {
     let savedCount = 0;
@@ -719,15 +736,64 @@ function HistoryReview({
             Rows with only one source use that source. If both are present, differences are flagged
             for review.
           </p>
+          {importMode === "use_hours" &&
+            (() => {
+              const suggestions = entries.filter(
+                ({ draft, person, breakSuggestion }) =>
+                  person && !excluded.has(draft.key) && breakSuggestion !== null,
+              );
+              return (
+                suggestions.length > 0 && (
+                  <div className="grid gap-2 rounded-md border p-2 text-sm">
+                    <p>
+                      Suggested unpaid breaks use the punch span minus the supplied payable hours.
+                    </p>
+                    <ul className="max-h-32 overflow-auto">
+                      {suggestions.map(({ draft, person, breakSuggestion }) => (
+                        <li key={draft.key}>
+                          {person?.name} · row {draft.line} · {breakSuggestion} minutes
+                        </li>
+                      ))}
+                    </ul>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-fit"
+                      disabled={busy || !!editing}
+                      onClick={() => {
+                        const values = new Map(
+                          suggestions.map(({ draft, breakSuggestion }) => [
+                            draft.key,
+                            String(breakSuggestion),
+                          ]),
+                        );
+                        setDrafts((before) =>
+                          before.map((row) =>
+                            values.has(row.key) ? { ...row, breaks: values.get(row.key)! } : row,
+                          ),
+                        );
+                        invalidateReview(new Set(values.keys()));
+                        setRefreshRequested(true);
+                      }}
+                    >
+                      Confirm {suggestions.length} suggested breaks
+                    </Button>
+                  </div>
+                )
+              );
+            })()}
           {canApprove &&
             importMode === "use_hours" &&
             (() => {
               const eligible = entries.filter(
-                ({ draft, person, problem }) =>
+                ({ row, draft, person, problem }) =>
                   person &&
                   !excluded.has(draft.key) &&
                   !draft.exception &&
-                  /do not match|exceed(s)? (this|the)|differ from|disagree/i.test(problem),
+                  row &&
+                  /checkout is on the following day|working time exceeds the maximum|supplied hours exceed this shift policy|breakdown differs|overtime exceeds the time eligible/i.test(
+                    problem,
+                  ),
               );
               return (
                 eligible.length > 0 && (
@@ -753,8 +819,9 @@ function HistoryReview({
                             keys.has(row.key) ? { ...row, exception: bulkException.trim() } : row,
                           ),
                         );
-                        invalidateReview();
+                        invalidateReview(keys);
                         setExceptionsConfirmed(true);
+                        setRefreshRequested(true);
                       }}
                     >
                       Confirm {eligible.length} reviewed exceptions
@@ -1010,7 +1077,10 @@ function HistoryReview({
                   checked={exceptionsConfirmed}
                   onChange={(event) => {
                     setExceptionsConfirmed(event.target.checked);
-                    invalidateReview();
+                    invalidateReview(
+                      new Set(drafts.filter((row) => row.exception).map((row) => row.key)),
+                    );
+                    if (event.target.checked) setRefreshRequested(true);
                   }}
                 />
                 Confirm the listed historical policy exceptions and their audit reasons
