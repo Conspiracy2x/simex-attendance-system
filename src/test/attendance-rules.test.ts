@@ -424,9 +424,9 @@ describe("daily breakdown", () => {
     expect(early.s.earlyDeparture).toBe(40);
     expect(matchesFilter("early", early.s, early.f)).toBe(true);
   });
-  it("lists workers still waiting for the current session", () => {
+  it("does not infer an expected session without a recorded shift", () => {
     const none = facts(NO_EVENTS, "07:30");
-    expect(matchesFilter("waiting", none.s, none.f)).toBe(true);
+    expect(matchesFilter("waiting", none.s, none.f)).toBe(false);
     const done = facts(day("07:00", null, null, null), "07:30");
     expect(matchesFilter("waiting", done.s, done.f)).toBe(false);
   });

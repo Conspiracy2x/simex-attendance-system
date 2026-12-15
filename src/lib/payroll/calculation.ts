@@ -57,6 +57,7 @@ export interface PayrollDayInput {
   attendancePolicy: Policy;
   context: DayContext;
   unpaidLeave?: boolean;
+  absenceConfirmed?: boolean;
   historical?: HistoricalHours;
   overtimeApproval?: { status: "approved" | "rejected"; minutes: number };
 }
@@ -123,6 +124,7 @@ export function calculatePayroll(input: {
   const round = cumulativeRound();
   const seenDates = new Set<string>();
   let previousSalary: SalaryVersion | undefined;
+  let lastRecordedEnd = Number.NEGATIVE_INFINITY;
   const days = [...input.days]
     .sort((a, b) => a.date.localeCompare(b.date))
     .flatMap((day) => {
@@ -165,10 +167,12 @@ export function calculatePayroll(input: {
       const actualMinutes = historical
         ? historical.regularMinutes + historical.additionalMinutes + historical.overtimeMinutes
         : attendance.worked;
-      const status =
+      const derivedStatus =
         day.historical?.status === "half_day"
           ? "half_day"
           : (historical?.status ?? attendance.status);
+      const status =
+        derivedStatus === "absent" && day.absenceConfirmed === false ? "pending" : derivedStatus;
       const validTimes = (
         workbookValidated ? [] : [events.mi, events.mo, events.ai, events.fo]
       ).filter((value): value is number => value !== null);
@@ -188,6 +192,24 @@ export function calculatePayroll(input: {
       if (context.closed !== "past") {
         issues.push(`${date}: attendance day is still open.`);
         return [];
+      }
+
+      if (day.absenceConfirmed !== undefined) {
+        const punches = [events.mi, events.mo, events.ai, events.fo].filter(
+          (value): value is number => value !== null && quantity(value, 0, 2_879),
+        );
+        if (punches.length >= 2) {
+          const dayStart = Date.parse(date) / 60_000;
+          const start = dayStart + Math.min(...punches);
+          const end = dayStart + Math.max(...punches);
+          if (start < lastRecordedEnd) {
+            issues.push(
+              `${date}: recorded hours overlap the previous work date. Review both shifts.`,
+            );
+            return [];
+          }
+          lastRecordedEnd = Math.max(lastRecordedEnd, end);
+        }
       }
 
       const eligibleOvertimeMinutes = historical
@@ -250,7 +272,8 @@ export function calculatePayroll(input: {
         2n,
       );
       const payableMinutes = BigInt(regularPayableMinutes) + creditMinutes;
-      const absentUnits = context.workingDay ? 2 - workedUnits - leaveCredit : 0;
+      const absentUnits =
+        context.workingDay && day.absenceConfirmed !== false ? 2 - workedUnits - leaveCredit : 0;
       const basis = salary.method === "custom" ? salary.customBasis : salary.method;
       const hourlyNumerator = salary.hourlyRate ?? salary.monthlyBasic * 60n;
       const hourlyDenominator =

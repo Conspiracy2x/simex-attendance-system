@@ -1,4 +1,4 @@
-import { resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
+import { detectRecordedShift, resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
@@ -52,7 +52,7 @@ const SHIFT_FIELDS = ["mi", "mo", "ai", "fo"] as const;
 
 type FormState = {
   mode: "times" | "hours" | "absent" | "leave";
-  shift: "day" | "night";
+  shift: "auto" | "day" | "night";
   breakMinutes: string;
   times: Record<keyof ManualPunches, string>;
   regular: string;
@@ -63,7 +63,7 @@ type FormState = {
 };
 const empty: FormState = {
   mode: "hours",
-  shift: "day",
+  shift: "auto",
   breakMinutes: "",
   times: { mi: "", mo: "", ai: "", fo: "", oi: "", oo: "" },
   regular: "",
@@ -95,10 +95,19 @@ function draftRow(
           oo: minute(times.oo),
         }
       : null;
-  const schedule = shiftPolicy(policy, value.shift);
+  const chosen = detectRecordedShift(
+    policy,
+    punches,
+    value.shift === "auto" ? undefined : value.shift,
+    /\bnight[ -]?shift\b/i.test(remarks),
+  );
+  const needsShift = mode === "times" || mode === "hours";
+  if (needsShift && (chosen.issue || !chosen.shift))
+    throw new Error(chosen.issue ?? "Choose a shift before saving.");
+  const schedule = shiftPolicy(policy, chosen.shift ?? "day");
   const actualBreak = value.breakMinutes.trim() ? Number(value.breakMinutes.trim()) : null;
   const minutes = punches
-    ? manualWorkMinutes(resolveShiftTimeline(punches, value.shift), schedule, actualBreak)
+    ? manualWorkMinutes(resolveShiftTimeline(punches, chosen.shift ?? "day"), schedule, actualBreak)
     : null;
   const hours = (text: string) => (text.trim() ? historyHours(text.trim()) : 0);
   const regularMinutes = minutes?.regularMinutes ?? (mode === "hours" ? hours(value.regular) : 0);
@@ -120,7 +129,7 @@ function draftRow(
   return {
     employeeId,
     date,
-    shiftType: value.shift,
+    ...(chosen.shift ? { shiftType: chosen.shift } : {}),
     ...(actualBreak !== null && (mode === "times" || mode === "hours")
       ? { breakMinutes: actualBreak }
       : {}),
@@ -214,9 +223,10 @@ function AttendanceFields({
           aria-label="Shift type"
           value={value.shift}
           onChange={(event) =>
-            change({ ...value, shift: event.target.value === "night" ? "night" : "day" })
+            change({ ...value, shift: event.target.value as FormState["shift"] })
           }
         >
+          <option value="auto">Detect from times</option>
           <option value="day">Day Shift</option>
           <option value="night">Night Shift</option>
         </select>
@@ -546,7 +556,9 @@ export function ManualAttendance({ site }: { site: Site }) {
         )}
       </div>
     );
-  const standardPolicy = policy ? shiftPolicy(policy, defaults.shift) : null;
+  const standardPolicy = policy
+    ? shiftPolicy(policy, defaults.shift === "night" ? "night" : "day")
+    : null;
   const standardClock = (clock: string) =>
     `${String(Math.floor(toMinutes(clock) / 60) % 24).padStart(2, "0")}:${String(toMinutes(clock) % 60).padStart(2, "0")}`;
   const standard = standardPolicy
@@ -946,7 +958,13 @@ export function ManualAttendance({ site }: { site: Site }) {
                 const s = summarize(row.employeeId, site.id, date, days, query.data.calendar, now);
                 return (
                   <li key={row.employeeId} className="py-1">
-                    {employee?.name} · {STATUS_TEXT[s.status]} · {formatDuration(s.worked)} worked ·{" "}
+                    {employee?.name} ·{" "}
+                    {s.shiftType === "night"
+                      ? "Night Shift · "
+                      : s.shiftType === "day"
+                        ? "Day Shift · "
+                        : ""}
+                    {STATUS_TEXT[s.status]} · {formatDuration(s.worked)} worked ·{" "}
                     {formatDuration(s.regular)} regular · {formatDuration(row.additionalMinutes)}{" "}
                     additional · {formatDuration(s.overtime)} overtime ·{" "}
                     {formatDuration(s.lateMorning + s.lateAfternoon)} late ·{" "}

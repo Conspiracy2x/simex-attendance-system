@@ -2404,3 +2404,79 @@ it("adds effective-dated shift rules and reviews saved Excel shifts without repl
     ),
   ).toBe(false);
 });
+
+it("checks adjacent work dates and preserves recorded evidence during an audited shift change", async () => {
+  await db.exec("reset role");
+  await db.exec(readFileSync("supabase/migrations/20261215110000_dynamic_site_shifts.sql", "utf8"));
+  const subject = "00000000-0000-4000-8000-000000002054";
+  const midnight = "2020-12-16";
+  await db.query(
+    `
+    insert into payroll_private.historical_attendance(
+      site_id,employee_id,work_date,regular_minutes,additional_minutes,overtime_minutes,
+      attendance_status,overtime_reviewed,reviewed_by,source,shift_type,shift_started_at,shift_ended_at)
+    values ($1,$2,'2020-12-15',480,0,120,'present',false,$3,'excel','night',
+      '2020-12-15 20:00:00+06','2020-12-16 07:00:00+06')`,
+    [site, subject, developer],
+  );
+  const overlaps = (starts: string, ends: string) =>
+    query("select payroll_private.adjacent_shift_overlap($1,$2,$3,$4) as value", [
+      subject,
+      midnight,
+      starts,
+      ends,
+    ]);
+  expect(await overlaps("2020-12-16 06:30:00+06", "2020-12-16 12:00:00+06")).toBe(true);
+  expect(await overlaps("2020-12-16 07:00:00+06", "2020-12-16 12:00:00+06")).toBe(false);
+  const attendance = (start: number) =>
+    query<Array<{ issue: string | null }>>(
+      "select public.historical_attendance_request($1,$2,'check_excel',$3) as value",
+      [
+        site,
+        "2020-12-01",
+        JSON.stringify([
+          {
+            employeeId: subject,
+            date: midnight,
+            shiftType: "day",
+            status: "present",
+            importMode: "calculate",
+            punches: { mi: start, mo: 720, ai: 840, fo: 1020 },
+            breakMinutes: 120,
+          },
+        ]),
+      ],
+    );
+  await role(developer);
+  expect((await attendance(390))[0]?.issue).toMatch(/overlap/);
+  expect((await attendance(420))[0]?.issue).toBeNull();
+  const [row] = await query<Array<{ id: string; shiftType: string | null }>>(
+    "select public.review_saved_attendance_shifts($1,$2) as value",
+    [site, "2020-12-12"],
+  );
+  expect(row?.shiftType).toBeNull();
+  async function changeShift(shift: string) {
+    return query("select public.review_saved_attendance_shifts($1,$2,$3,$4,$5) as value", [
+      site,
+      "2020-12-12",
+      [row!.id],
+      shift,
+      "Supervisor verified the source",
+    ]);
+  }
+  expect(await changeShift("day")).toEqual({ updated: 1 });
+  expect(await changeShift("night")).toEqual({ updated: 1 });
+  await db.exec("reset role");
+  expect(
+    await query(
+      "select jsonb_build_array(shift_type,regular_minutes) as value from payroll_private.historical_attendance where id=$1",
+      [row!.id],
+    ),
+  ).toEqual(["night", 480]);
+  expect(
+    await query(
+      "select count(*)::int as value from public.audit_logs where subject_id=$1 and details->>'from'='day' and details->>'to'='night'",
+      [row!.id],
+    ),
+  ).toBe(1);
+});

@@ -8,7 +8,7 @@ import { MAX_WORKBOOK_BYTES } from "@/lib/payroll/workbook";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
-import { formatClock, STATUS_TEXT } from "@/lib/attendance-rules";
+import { formatClock, rulesForDate, STATUS_TEXT } from "@/lib/attendance-rules";
 import { usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
 import {
   HISTORICAL_STATUSES,
@@ -32,6 +32,7 @@ import {
 import type { EmployeeMatch, WorkbookCell } from "@/lib/payroll/import-preview";
 import { runPayroll } from "@/lib/payroll/payroll.functions";
 import { hoursAndMinutes, payrollMoney } from "@/lib/payroll/presentation";
+import { useCalendar } from "./queries";
 import { useSiteOffice } from "./context";
 import { DailyPayroll, PayrollFigures } from "./payroll-presentation";
 import { SavedShiftReview } from "./saved-shift-review";
@@ -197,9 +198,18 @@ function HistoryReview({
     queryKey: [...scope, "history-saved", month],
     queryFn: () => historyRequest<SavedHistory[]>(site, month, "saved"),
   });
+  const calendar = useCalendar(site, `${month}-01`, today);
   const rows = useMemo(
-    () => reviewAttendanceDrafts(drafts, roster.data ?? [], month, today, importMode),
-    [drafts, roster.data, month, today, importMode],
+    () =>
+      reviewAttendanceDrafts(
+        drafts,
+        roster.data ?? [],
+        month,
+        today,
+        importMode,
+        (date) => rulesForDate(calendar.data?.versions ?? [], date).policy,
+      ),
+    [drafts, roster.data, month, today, importMode, calendar.data],
   );
   const counts = new Map<string, number>();
   const references = new Map<string, Set<string>>();
@@ -216,6 +226,11 @@ function HistoryReview({
   const entries = rows.map((entry) => {
     const { row, person, draft, issues } = entry;
     const localProblem =
+      (calendar.isError
+        ? "Shift schedules could not be loaded. Reload the page."
+        : !calendar.data
+          ? "Loading shift schedules."
+          : "") ||
       issues.join(" ") ||
       (row?.exceptionReason && (!canApprove || !exceptionsConfirmed)
         ? "A payroll reviewer must confirm this policy exception before it can be checked."
@@ -237,7 +252,6 @@ function HistoryReview({
       row: row
         ? {
             ...row,
-            shiftType: entry.shiftType as "day" | "night",
             ...(row.exceptionReason && exceptionsConfirmed
               ? { exceptionConfirmed: true as const }
               : {}),
@@ -836,7 +850,7 @@ function HistoryReview({
                       value={editing.shift}
                       onChange={(event) => setEditing({ ...editing, shift: event.target.value })}
                     >
-                      <option value="">Use worksheet hint</option>
+                      <option value="">Detect from times or remarks</option>
                       {editing.shift && !["day", "night"].includes(editing.shift) && (
                         <option value={editing.shift}>{editing.shift}</option>
                       )}
@@ -886,7 +900,12 @@ function HistoryReview({
                       {draft.date || "Missing date"}
                     </p>
                     <p className="text-muted-foreground">
-                      Row {draft.line} · {shiftType === "night" ? "Night Shift" : "Day Shift"}
+                      Row {draft.line} ·{" "}
+                      {shiftType === "night"
+                        ? "Night Shift"
+                        : shiftType === "day"
+                          ? "Day Shift"
+                          : "Shift unassigned"}
                       {proposedNight && " (suggested from remarks)"}
                       {draft.regular && ` · Regular ${draft.regular} h`}
                       {draft.additional && ` · Additional ${draft.additional} h`}

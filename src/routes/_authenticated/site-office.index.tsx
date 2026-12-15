@@ -4,7 +4,7 @@ import { ClipboardCheck, LocateFixed } from "lucide-react";
 import { useMemo } from "react";
 
 import { useDayBoard } from "@/components/site-office/use-day-board";
-import { matchesFilter, type DayFilter } from "@/lib/day-breakdown";
+import { hasShiftActivity, matchesFilter, type DayFilter } from "@/lib/day-breakdown";
 
 import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { useSiteOffice } from "@/components/site-office/context";
@@ -75,7 +75,9 @@ function Dashboard({ site }: { site: Site }) {
     const active = board.rows.filter((r) => r.e.status === "active");
     const n = (k: DayFilter) => active.filter((r) => matchesFilter(k, r.s, r.f)).length;
     const overtime = active.filter((r) => r.f.overtime > 0);
-    const waiting = n("waiting");
+    const dayRows = active.filter(({ s }) => s.shiftType === "day");
+    const nightRows = board.rows.filter(({ s }) => hasShiftActivity(s, "night"));
+    const waiting = dayRows.filter(({ f }) => f.waiting).length;
     return {
       active: active.length,
       present: n("present"),
@@ -91,7 +93,9 @@ function Dashboard({ site }: { site: Site }) {
       overtimeMinutes: overtime.reduce((sum, r) => sum + r.f.overtime, 0),
       overtimeRunning: overtime.filter((r) => r.f.overtimeRunning).length,
       waiting,
-      done: active.filter((r) => r.s.events[EVENT_KEY[session.event]] !== null).length,
+      nightWorkers: nightRows.length,
+      nightOvertime: nightRows.reduce((sum, { f }) => sum + f.overtime, 0),
+      done: dayRows.filter((r) => r.s.events[EVENT_KEY[session.event]] !== null).length,
     };
   }, [board, session.event]);
 
@@ -112,11 +116,22 @@ function Dashboard({ site }: { site: Site }) {
         title={site.name}
         description={`${new Date(`${now.date}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })} · ${formatClock(now.minutes)} Bangladesh time`}
       />
+      {stats.nightWorkers > 0 && (
+        <p className="mb-3 text-sm text-muted-foreground">
+          <Link
+            to="/site-office/day"
+            search={{ shift: "night" }}
+            className="font-medium text-foreground underline"
+          >
+            Night Shift
+          </Link>
+          {" · "}
+          {stats.nightWorkers} workers recorded · {formatDuration(stats.nightOvertime)} overtime
+        </p>
+      )}
       <div className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-muted-foreground">
-            Current session · changes automatically
-          </p>
+          <p className="text-xs font-medium text-muted-foreground">Day Shift session</p>
           <p className="text-lg font-semibold text-foreground">{EVENT_LABELS[session.event]}</p>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
             Working hours {session.hours}. Next: {session.next.label} at{" "}

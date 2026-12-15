@@ -59,7 +59,9 @@ export function dayFacts(s: Summary, basePolicy: Policy, clockMinutes: number | 
   const nowMinutes = s.shiftNowMinutes ?? clockMinutes;
   const today = nowMinutes !== null;
   const ev = s.events;
-  const session = today ? currentSession(nowMinutes, policy) : null;
+  const reviewed = s.source === "excel" || s.source === "manual";
+  const live = s.source === "automated" || s.source === "corrected";
+  const session = today && live ? currentSession(nowMinutes, policy) : null;
   const off = s.status === "leave" || s.status === "holiday" || s.status === "rest_day";
   return {
     present:
@@ -75,7 +77,7 @@ export function dayFacts(s: Summary, basePolicy: Policy, clockMinutes: number | 
         ? liveOvertime(ev, nowMinutes, policy)
         : s.overtime,
     overtimeRunning: today && ev.fo === null && liveOvertime(ev, nowMinutes, policy) > 0,
-    missing: today ? missingSoFar(ev, nowMinutes, policy) : s.missing,
+    missing: reviewed || !s.source ? [] : today ? missingSoFar(ev, nowMinutes, policy) : s.missing,
     waiting:
       session !== null && !off && ev[EVENT_KEY[session]] === null && eligibleFor(session, ev),
   };
@@ -108,4 +110,15 @@ export function matchesFilter(filter: DayFilter, s: Summary, f: DayFacts): boole
     case "leave":
       return s.status === "leave";
   }
+}
+
+/** An optional shift appears when a saved worker-day contains work evidence. */
+export function hasShiftActivity(summary: Summary, shift: "day" | "night") {
+  return (
+    summary.shiftType === shift &&
+    (summary.worked > 0 ||
+      Object.values(summary.events).some((minute) => minute !== null) ||
+      summary.status === "present" ||
+      summary.status === "half_day")
+  );
 }
