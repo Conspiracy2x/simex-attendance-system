@@ -23,9 +23,11 @@ export const DEFAULT_NIGHT_SHIFT = {
   start: "20:00",
   breakStart: "00:00",
   breakEnd: "01:00",
-  end: "05:00",
+  end: "04:00",
 };
 export type NightShiftSchedule = typeof DEFAULT_NIGHT_SHIFT;
+// Old versions without a stored schedule retain their original interpretation.
+export const LEGACY_NIGHT_SHIFT = { ...DEFAULT_NIGHT_SHIFT, end: "05:00" };
 
 export type OvertimeMethod = "after_threshold" | "from_regular_end";
 export interface Policy {
@@ -42,6 +44,10 @@ export interface Policy {
   photoWindowMin: number;
   teamMaxSize: number;
   nightShift?: NightShiftSchedule;
+  dayBreakPaid?: boolean;
+  nightBreakPaid?: boolean;
+  /** Active break policy after selecting the worker's shift. */
+  breakPaid?: boolean;
   normalRateOvertime?: boolean;
   workedBreakOvertime?: boolean;
 }
@@ -88,10 +94,12 @@ export function resolvePolicy(raw: unknown): Policy {
     out.overtimeMethod = src["overtimeMethod"];
   if (src["normalRateOvertime"] === true) out.normalRateOvertime = true;
   if (src["workedBreakOvertime"] === true) out.workedBreakOvertime = true;
+  if (typeof src["dayBreakPaid"] === "boolean") out.dayBreakPaid = src["dayBreakPaid"];
+  if (typeof src["nightBreakPaid"] === "boolean") out.nightBreakPaid = src["nightBreakPaid"];
   const night = src["nightShift"];
   if (night && typeof night === "object") {
     const values = night as Record<string, unknown>;
-    const schedule = { ...DEFAULT_NIGHT_SHIFT };
+    const schedule = { ...(out.nightBreakPaid ? DEFAULT_NIGHT_SHIFT : LEGACY_NIGHT_SHIFT) };
     for (const key of Object.keys(schedule) as (keyof NightShiftSchedule)[]) {
       const value = values[key];
       if (typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value))
@@ -195,6 +203,8 @@ export const NO_EVENTS: DayEvents = { mi: null, mo: null, ai: null, fo: null };
 
 /** Which session a manager is most likely recording at this time of day. */
 export function currentSession(nowMinutes: number, policy: Policy): EventType {
+  if (policy.breakPaid)
+    return nowMinutes < toMinutes(policy.regularEnd) ? "morning_in" : "final_out";
   if (nowMinutes < toMinutes(policy.morningEnd)) return "morning_in";
   if (nowMinutes < toMinutes(policy.afternoonOpen)) return "morning_out";
   if (nowMinutes < toMinutes(policy.regularEnd)) return "afternoon_in";
@@ -223,7 +233,9 @@ export function sessionInfo(nowMinutes: number, policy: Policy): SessionInfo {
   const event = currentSession(nowMinutes, policy);
   const t = (k: (typeof TIME_KEYS)[number]) => toMinutes(policy[k]);
   const c = (k: (typeof TIME_KEYS)[number]) => formatClockText(policy[k]);
-  const hours = `${c("morningStart")} – ${c("morningEnd")} and ${c("afternoonStart")} – ${c("regularEnd")}`;
+  const hours = policy.breakPaid
+    ? `${c("morningStart")} – ${c("regularEnd")} · paid break ${c("morningEnd")} – ${c("afternoonStart")}`
+    : `${c("morningStart")} – ${c("morningEnd")} and ${c("afternoonStart")} – ${c("regularEnd")}`;
   const lateFrom = (start: number) => formatClock(start + policy.graceMin);
   const opening = opensAt(event, policy);
   const opens = opening !== null && nowMinutes < opening ? opening : null;
@@ -236,7 +248,9 @@ export function sessionInfo(nowMinutes: number, policy: Policy): SessionInfo {
         opens !== null
           ? `Check-in opens at ${c("morningOpen")}. Work starts at ${c("morningStart")}.`
           : `Arrivals after ${lateFrom(t("morningStart"))} are marked late automatically.`,
-      next: { label: EVENT_LABELS.morning_out, at: t("morningEnd"), tomorrow: false },
+      next: policy.breakPaid
+        ? { label: EVENT_LABELS.final_out, at: t("regularEnd"), tomorrow: false }
+        : { label: EVENT_LABELS.morning_out, at: t("morningEnd"), tomorrow: false },
     };
   if (event === "morning_out")
     return {
@@ -332,6 +346,13 @@ export function overtimeMinutes(finalOut: number | null, policy: Policy): number
 
 /** Overtime so far: from the final checkout once recorded, otherwise running while the worker is still in. */
 export function liveOvertime(ev: DayEvents, nowMinutes: number, policy: Policy): number {
+  if (policy.breakPaid) {
+    const start = ev.ai ?? ev.mi;
+    const end = ev.fo ?? (isCheckedIn(ev) ? nowMinutes : null);
+    return start === null || end === null
+      ? 0
+      : Math.min(Math.max(0, end - start), overtimeMinutes(end, policy));
+  }
   if (ev.fo !== null) return overtimeMinutes(ev.fo, policy);
   return isCheckedIn(ev) ? overtimeMinutes(nowMinutes, policy) : 0;
 }
@@ -342,6 +363,8 @@ export function liveOvertime(ev: DayEvents, nowMinutes: number, policy: Policy):
 export function missingSoFar(ev: DayEvents, nowMinutes: number, policy: Policy): EventType[] {
   const { mi, mo, ai, fo } = ev;
   const out: EventType[] = [];
+  if (policy.breakPaid && mo === null && ai === null)
+    return mi === null && fo !== null ? ["morning_in"] : [];
   if (mi === null && mo !== null) out.push("morning_in");
   if (
     mi !== null &&
@@ -407,6 +430,10 @@ export interface DaySummary {
   exceedsMax: boolean;
 }
 
+export function overlapMinutes(start: number, end: number, from: number, to: number) {
+  return Math.max(0, Math.min(end, to) - Math.max(start, from));
+}
+
 /** Summarises one worker's day. Only recorded check-in/check-out pairs count as worked time; nothing is assumed. */
 export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): DaySummary {
   const { mi, mo, ai, fo } = ev;
@@ -416,14 +443,24 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
   const afternoonTouched =
     ai !== null || (fo !== null && (ai !== null || mo !== null || mi === null));
   const continuous =
-    policy.workedBreakOvertime && mi !== null && fo !== null && mo === null && ai === null;
+    (policy.breakPaid || policy.workedBreakOvertime) &&
+    mi !== null &&
+    fo !== null &&
+    mo === null &&
+    ai === null;
+  const paidGap =
+    policy.breakPaid && morningDone && afternoonDone
+      ? overlapMinutes(mo, ai, toMinutes(policy.morningEnd), toMinutes(policy.afternoonStart))
+      : 0;
   const worked = continuous
     ? Math.max(0, fo - mi)
-    : (morningDone ? Math.max(0, mo - mi) : 0) + (afternoonDone ? Math.max(0, fo - ai) : 0);
+    : (morningDone ? Math.max(0, mo - mi) : 0) +
+      (afternoonDone ? Math.max(0, fo - ai) : 0) +
+      paidGap;
   const overtime = Math.min(
     worked,
-    overtimeMinutes(fo, policy) +
-      (policy.workedBreakOvertime
+    (policy.breakPaid && fo !== null ? liveOvertime(ev, fo, policy) : overtimeMinutes(fo, policy)) +
+      (!policy.breakPaid && policy.workedBreakOvertime
         ? (continuous
             ? ([[mi, fo]] as const)
             : ([
@@ -466,8 +503,8 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
   let early = 0;
   if (fo !== null) early += Math.max(0, toMinutes(policy.regularEnd) - fo);
   else if (mo !== null && ai === null) early += Math.max(0, toMinutes(policy.morningEnd) - mo);
-  const nightRegular =
-    toMinutes(policy.regularEnd) >= 1440
+  const scheduledRegular =
+    policy.breakPaid || toMinutes(policy.regularEnd) >= 1440
       ? (continuous
           ? ([[mi, fo]] as const)
           : ([
@@ -476,6 +513,16 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
             ] as const)
         ).reduce((minutes, [start, end]) => {
           if (start === null || end === null) return minutes;
+          if (policy.breakPaid)
+            return (
+              minutes +
+              overlapMinutes(
+                start,
+                end,
+                toMinutes(policy.morningStart),
+                toMinutes(policy.regularEnd),
+              )
+            );
           return (
             minutes +
             Math.max(
@@ -489,7 +536,7 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
                 Math.max(start, toMinutes(policy.afternoonStart)),
             )
           );
-        }, 0)
+        }, paidGap)
       : null;
   return {
     status,
@@ -499,11 +546,19 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
       ai === null ? 0 : Math.max(0, ai - toMinutes(policy.afternoonStart) - policy.graceMin),
     earlyDeparture: early,
     worked,
-    regular: nightRegular ?? Math.max(0, worked - overtime),
-    ...(nightRegular !== null ? { additional: Math.max(0, worked - nightRegular - overtime) } : {}),
+    regular: scheduledRegular ?? Math.max(0, worked - overtime),
+    ...(scheduledRegular !== null
+      ? { additional: Math.max(0, worked - scheduledRegular - overtime) }
+      : {}),
     overtime,
     overtimeEligible: overtime > 0,
-    breakMinutes: continuous ? 0 : mo !== null && ai !== null ? Math.max(0, ai - mo) : null,
+    breakMinutes: continuous
+      ? policy.breakPaid
+        ? null
+        : 0
+      : mo !== null && ai !== null
+        ? Math.max(0, ai - mo)
+        : null,
     missing: ctx.closed === "past" ? missing : [],
     exceedsMax: worked > policy.maxDailyMinutes,
   };
@@ -519,10 +574,16 @@ export function rulesForDate(
   versions: readonly PolicyVersionLike[],
   date: string,
 ): { policy: Policy; workingDays: readonly number[] } {
-  const hit = versions.find((v) => v.effective_from <= date) ?? versions[versions.length - 1];
-  return hit
-    ? { policy: resolvePolicy(hit.policy), workingDays: hit.working_days }
-    : { policy: DEFAULT_POLICY, workingDays: DEFAULT_WORKING_DAYS };
+  const matching = versions.find((version) => version.effective_from <= date);
+  const hit = matching ?? versions[versions.length - 1];
+  if (!hit) return { policy: DEFAULT_POLICY, workingDays: DEFAULT_WORKING_DAYS };
+  const policy = resolvePolicy(hit.policy);
+  if (!matching) {
+    if (policy.nightBreakPaid) delete policy.nightShift;
+    delete policy.dayBreakPaid;
+    delete policy.nightBreakPaid;
+  }
+  return { policy, workingDays: hit.working_days };
 }
 
 export interface HolidayLike {

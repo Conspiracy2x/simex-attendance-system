@@ -363,3 +363,121 @@ describe("dynamic shift evidence", () => {
     expect(rows[2]?.issues[0]).toMatch(/Choose Day Shift or Night Shift/);
   });
 });
+
+describe("effective-dated paid breaks", () => {
+  const paidNight = { ...DEFAULT_POLICY, nightBreakPaid: true };
+  const paidPolicy = shiftPolicy(paidNight, "night");
+  it.each([
+    [240, 0],
+    [300, 60],
+    [360, 120],
+    [420, 180],
+  ])(
+    "counts the paid break and starts overtime at 4 AM for a %i-minute checkout",
+    (morningCheckout, overtime) => {
+      const punches = { mi: 1200, mo: null, ai: null, fo: 1440 + morningCheckout };
+      expect(summarizeDay(punches, paidPolicy, context)).toMatchObject({
+        status: "present",
+        regular: 480,
+        worked: 480 + overtime,
+        overtime,
+        missing: [],
+        breakMinutes: null,
+      });
+      expect(manualWorkMinutes({ ...punches, oi: null, oo: null }, paidPolicy)).toEqual({
+        regularMinutes: 480,
+        additionalMinutes: 0,
+        overtimeMinutes: overtime,
+      });
+    },
+  );
+
+  it("credits a punched paid break once and keeps the Day Shift policy independent", () => {
+    const split = { mi: 1200, mo: 1440, ai: 1500, fo: 1680, oi: null, oo: null };
+    expect(manualWorkMinutes(split, paidPolicy, 60)?.regularMinutes).toBe(480);
+    expect(summarizeDay(split, paidPolicy, context)).toMatchObject({
+      regular: 480,
+      overtime: 0,
+      breakMinutes: 60,
+    });
+    expect(shiftPolicy(paidNight, "day").breakPaid).toBeUndefined();
+    expect(summarizeDay(day, shiftPolicy(paidNight, "day"), context).regular).toBe(480);
+    expect(
+      summarizeDay(day, shiftPolicy({ ...paidNight, dayBreakPaid: true }, "day"), context).regular,
+    ).toBe(600);
+    expect(summarizeDay(night, nightPolicy, context)).toMatchObject({ regular: 480, overtime: 0 });
+    expect(summarizeDay({ ...split, fo: 1740 }, paidPolicy, context).overtime).toBe(60);
+  });
+
+  it("imports two-punch workbooks and keeps the 4 AM boundary and hourly rate in payroll", () => {
+    const grid = [
+      ["Employee ID", "Work Date", "Actual start", "Actual end", "Regular Hours", "Overtime Hours"],
+      ["001", "2026-12-12", "8:00 PM", "4:00 AM", 8, 0],
+      ["001", "2026-12-13", "8:00 PM", "7:00 AM", 8, 3],
+    ].map((row) => row.map((value) => ({ value })));
+    const drafts = readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-12", "daily", "");
+    const rows = reviewAttendanceDrafts(
+      drafts,
+      [{ id: "id", code: "001", name: "Worker" }],
+      "2026-12",
+      "2026-12-15",
+      "use_hours",
+      () => paidNight,
+    );
+    expect(
+      rows.map(({ issues, row }) => ({
+        issues,
+        shift: row?.shiftType,
+        regular: row?.regularMinutes,
+        overtime: row?.overtimeMinutes,
+      })),
+    ).toEqual([
+      { issues: [], shift: "night", regular: 480, overtime: 0 },
+      { issues: [], shift: "night", regular: 480, overtime: 180 },
+    ]);
+    expect(rows[0]?.row).not.toHaveProperty("breakMinutes");
+    const result = calculatePayroll({
+      calendarDays: 31,
+      adjustments: [],
+      versions: [
+        {
+          id: "test",
+          category: "worker",
+          effectiveFrom: "2026-12-01",
+          method: "hourly",
+          monthlyBasic: 2_400_000n,
+          monthlyMinutes: 14_400,
+          salaryDays: 30,
+          standardDailyMinutes: 480,
+          hourlyRate: 10_000n,
+          overtimeHourlyRate: 50_000n,
+          allowances: [],
+        },
+      ],
+      policy: {
+        versionId: "policy",
+        confirmed: true,
+        overtime: {
+          eligibility: "attendance_policy",
+          approvalRequired: true,
+          rate: { kind: "multiplier", basisPoints: 20_000 },
+        },
+        payAdditionalAtRegularRate: false,
+        payApprovedLeave: false,
+        payHolidays: false,
+      },
+      days: [
+        {
+          date: "2026-12-13",
+          shiftType: "night",
+          attendancePolicy: paidPolicy,
+          context,
+          events: { mi: 1200, mo: null, ai: null, fo: 1860 },
+          overtimeApproval: { status: "approved", minutes: 180 },
+        },
+      ],
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.days[0]).toMatchObject({ regularEarnings: 80_000n, overtimeEarnings: 30_000n });
+  });
+});

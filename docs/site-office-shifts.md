@@ -5,7 +5,7 @@ A shift belongs to an attendance record and its work date. Each employee can wor
 | Shift | Scheduled work | Scheduled break | Default overtime eligibility |
 | --- | --- | --- | --- |
 | Day | 7:00 AM–5:00 PM | 12:00 PM–2:00 PM | Existing site threshold and method |
-| Night | 8:00 PM–5:00 AM the following day | 12:00 AM–1:00 AM | From 5:00 AM |
+| Night (confirmed paid-break schedule) | 8:00 PM–4:00 AM the following day | 12:00 AM–1:00 AM, paid | From 4:00 AM |
 
 ## Site setup
 
@@ -19,7 +19,7 @@ A shift belongs to an attendance record and its work date. Each employee can wor
 - In Live Attendance, select the shift before starting the team, group, individual, or QR capture. The Night Shift date remains the previous calendar date through the permitted early-morning window. GPS and geofencing remain mandatory on live submissions. Use the existing correction workflow to correct recorded times, selecting the following calendar day for overnight punches.
 - In Manual Attendance, set the shift in the bulk defaults and override individual entries as needed. Select the work date and record the actual break when known. Authorized manual entries continue to use the GPS-free workflow.
 - The Historical Attendance template accepts **Shift Type**, **Work Date**, punch times, **Break (minutes)**, hours, and remarks. A Night Shift remark is a reviewable suggestion. Choose **Calculate from shift times** to use the policy classification or **Use supplied working hours** to retain the workbook’s split. Both modes flag differences. In supplied-hours mode, a payroll reviewer can confirm selected discrepancies together and save one audited reason for all of them. Invalid punches and incomplete overnight shifts still require correction.
-- A two-pair record shows the actual break from its punches. A single interval through a scheduled break needs an explicit actual break, including zero when the break was worked. Supplemental break time without exact punch boundaries is deducted from regular, then additional, then overtime minutes. An hours-only record can leave break duration blank.
+- A two-pair record shows the actual break from its punches. An unpaid scheduled break within a single interval needs the actual break duration, including zero when the break was worked. A paid scheduled break can be left blank. Supplemental break time without exact punch boundaries is deducted from regular, then additional, then overtime minutes. An hours-only record can leave break duration blank.
 - Separate Attendance and Salary Excel workbooks include shift labels by work date where saved. The Combined Monthly Register remains in the app. Earlier finalized snapshots display shift information only if present in the saved snapshot.
 
 ## Employee classification
@@ -49,3 +49,10 @@ Staff Type is the occupation. Designation is the position. Employment Type, Team
 - Daily Attendance groups saved records into Day Shift and Night Shift. A Night Shift group needs recorded work or punches for the selected date. Workers without records remain unassigned. A missing worker-day does not create a Site Office absence deduction. Explicit absence and leave evidence still applies.
 - At **Historical attendance import → Assign shifts to saved attendance**, choose a work date and select **Include assigned shifts for correction** if a saved manual or Excel entry needs a new shift. An authorized reviewer must enter a reason. The change preserves recorded hours and writes the old and new shift in the audit log. Existing live punch corrections still apply to the underlying live session.
 - A known time overlap on neighboring work dates is sent for review. Across midnight, the overnight work remains on the date it starts. An hours-only legacy record has no time interval to compare. If a draft was calculated before this update, recalculate it before approving.
+
+## Paid-break rollout
+
+- In **Site Office → Attendance settings**, select the site and the first work date to which this rule applies. Click **Use 8:00 PM–4:00 AM paid-break schedule**, then save. The effective date is the date the shift starts. Review any later saved policy versions separately because each version applies only until the next version.
+- Night Shift now pays eight regular hours, including the midnight-to-1:00 AM break, and starts paying eligible overtime at **4:00 AM** at **1.0×**. Standard checkouts at 4:00, 5:00, 6:00, and 7:00 AM yield **0, 1, 2, and 3 overtime hours**, respectively. Use the regular check-in and final checkout for live and QR attendance. Manual and Excel records can leave paid-break punches and duration blank. If a paid break was punched, the portion inside the scheduled break is credited once.
+- Day and Night break pay are independent settings. Existing effective versions that don't specify break pay retain their unpaid interpretation. The migration installs calculation support without changing site policies, attendance rows, stored review facts or finalized payroll. For older unfinalized work, enable the policy for the appropriate date before importing and recalculate the affected draft before approval. Inspect previously reviewed import totals before making any separate correction.
+- Dynamic detection still uses each work date and site. An inactive Night Shift does not create attendance, wages or absence deductions.

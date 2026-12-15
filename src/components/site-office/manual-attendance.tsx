@@ -143,10 +143,11 @@ function draftRow(
             (punches &&
               (punches.mi === null || punches.ai === null) &&
               total <
-                toMinutes(schedule.morningEnd) -
-                  toMinutes(schedule.morningStart) +
-                  toMinutes(schedule.regularEnd) -
-                  toMinutes(schedule.afternoonStart))
+                toMinutes(schedule.regularEnd) -
+                  toMinutes(schedule.morningStart) -
+                  (schedule.breakPaid
+                    ? 0
+                    : toMinutes(schedule.afternoonStart) - toMinutes(schedule.morningEnd)))
           ? "half_day"
           : "present",
     reference: null,
@@ -233,7 +234,8 @@ function AttendanceFields({
       </label>
       {value.shift === "night" && (
         <p className="text-sm text-muted-foreground">
-          Select the date the shift starts. Morning checkout is on the following day.
+          Select the date the shift starts. Morning checkout is on the following day. For a paid
+          break, you can enter just the first check-in and final checkout.
         </p>
       )}
       {(value.mode === "times" || value.mode === "hours") && (
@@ -564,8 +566,8 @@ export function ManualAttendance({ site }: { site: Site }) {
   const standard = standardPolicy
     ? {
         mi: standardClock(standardPolicy.morningStart),
-        mo: standardClock(standardPolicy.morningEnd),
-        ai: standardClock(standardPolicy.afternoonStart),
+        mo: standardPolicy.breakPaid ? "" : standardClock(standardPolicy.morningEnd),
+        ai: standardPolicy.breakPaid ? "" : standardClock(standardPolicy.afternoonStart),
         fo: standardClock(standardPolicy.regularEnd),
         oi: "",
         oo: "",

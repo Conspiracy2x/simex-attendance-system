@@ -1,5 +1,6 @@
 import {
   DEFAULT_NIGHT_SHIFT,
+  LEGACY_NIGHT_SHIFT,
   toMinutes,
   type DayEvents,
   type NightShiftSchedule,
@@ -32,17 +33,20 @@ export function nightScheduleValid(schedule: NightShiftSchedule) {
 const nightOffset = (time: number, start: number) => (time < start ? time + 1440 : time);
 
 export function shiftPolicy(policy: Policy, shift: ShiftType): Policy {
-  if (shift === "day") return policy;
+  if (shift === "day") return policy.dayBreakPaid ? { ...policy, breakPaid: true } : policy;
   const schedule =
     policy.nightShift && nightScheduleValid(policy.nightShift)
       ? policy.nightShift
-      : DEFAULT_NIGHT_SHIFT;
+      : policy.nightBreakPaid
+        ? DEFAULT_NIGHT_SHIFT
+        : LEGACY_NIGHT_SHIFT;
   const start = toMinutes(schedule.start);
   const firstEnd = nightOffset(toMinutes(schedule.breakStart), start);
   const secondStart = nightOffset(toMinutes(schedule.breakEnd), start);
   const end = nightOffset(toMinutes(schedule.end), start);
   return {
     ...policy,
+    breakPaid: policy.nightBreakPaid === true,
     morningOpen: clockOffset(start - 30),
     morningStart: clockOffset(start),
     morningEnd: clockOffset(firstEnd),
@@ -59,8 +63,7 @@ export function shiftClosingMinute(policy: Policy) {
     toMinutes(policy.morningOpen) + 1440,
     toMinutes(policy.morningStart) +
       policy.maxDailyMinutes +
-      toMinutes(policy.afternoonStart) -
-      toMinutes(policy.morningEnd),
+      (policy.breakPaid ? 0 : toMinutes(policy.afternoonStart) - toMinutes(policy.morningEnd)),
   );
 }
 
@@ -93,15 +96,23 @@ export function detectRecordedShift(
   explicit?: ShiftType,
   nightRemark = false,
 ): { shift?: ShiftType; issue?: string } {
-  const pairs = punches
+  const rawPairs = punches
     ? ([
         [punches.mi, punches.mo],
         [punches.ai, punches.fo],
       ] as const)
     : [];
-  const hasTimes = pairs.some(([start, end]) => start !== null || end !== null);
+  const hasTimes = rawPairs.some(([start, end]) => start !== null || end !== null);
   const matches = (shift: ShiftType) => {
     const schedule = shiftPolicy(policy, shift);
+    const pairs =
+      schedule.breakPaid &&
+      punches?.mi != null &&
+      punches.fo != null &&
+      punches.mo === null &&
+      punches.ai === null
+        ? ([[punches.mi, punches.fo]] as const)
+        : rawPairs;
     const periods = [
       [toMinutes(schedule.morningStart), toMinutes(schedule.morningEnd)],
       [toMinutes(schedule.afternoonStart), toMinutes(schedule.regularEnd)],
