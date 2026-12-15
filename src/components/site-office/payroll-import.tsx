@@ -6,6 +6,9 @@ import { Button } from "@/components/ui/button";
 import {
   downloadSkippedImport,
   matchesImportFilter,
+  duplicateImportKeys,
+  importSelection,
+  updateImportSelection,
   type ImportFilter,
   type SkippedImportRow,
 } from "@/lib/import-review";
@@ -29,7 +32,7 @@ import {
   previewSylhetWorkbook,
   readPayrollWorkbook,
 } from "@/lib/payroll/workbook";
-import { ImportIssues, ImportReviewControls } from "./import-review-controls";
+import { ImportBulkSelection, ImportIssues, ImportReviewControls } from "./import-review-controls";
 import { inputClass } from "./ui";
 
 type Candidate = {
@@ -249,15 +252,30 @@ export function PayrollImport({
     });
   }, [rows, matches, roster, mode, edits, excluded]);
 
-  const visible = reviewRows.filter(
+  const duplicateEmployees = duplicateImportKeys(
+    reviewRows.flatMap(({ link }) => (link.matched ? [link.matched.id] : [])),
+  );
+  const preview = reviewRows.map((entry) => ({
+    ...entry,
+    key: entry.row.key,
+    invalid: entry.invalid || !!serverIssues[entry.row.key],
+    excluded: !!excluded[entry.row.key],
+    duplicate: !!entry.link.matched && duplicateEmployees.has(entry.link.matched.id),
+  }));
+  const selectionRows = preview.map((entry) => ({
+    ...entry,
+    valid: entry.matched && !entry.invalid && (!entry.duplicate || !entry.excluded),
+  }));
+  const visible = selectionRows.filter(
     (entry) =>
-      matchesImportFilter(filter, {
-        ...entry,
-        invalid: entry.invalid || !!serverIssues[entry.row.key],
-      }) &&
+      matchesImportFilter(filter, entry) &&
       `${entry.row.name} ${entry.row.code} ${entry.link.matched?.name ?? ""}`
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
+  );
+  const matchingKeys = new Set(visible.map(({ key }) => key));
+  const effectiveExclusions = new Set(
+    selectionRows.filter((entry) => entry.excluded).map(({ key }) => key),
   );
   const date = new Date(`${currentMonth}-01T00:00:00Z`);
   date.setUTCMonth(date.getUTCMonth() - 1);
@@ -837,13 +855,12 @@ export function PayrollImport({
           <ImportReviewControls
             counts={{
               total: reviewRows.length,
-              duplicates: reviewRows.filter(({ problem }) => problem.includes("another valid row"))
-                .length,
+              duplicates: selectionRows.filter(({ duplicate }) => duplicate).length,
               skipped: skipped.length,
               matched: reviewRows.filter(({ matched }) => matched).length,
               unmatched: reviewRows.filter(({ matched }) => !matched).length,
-              invalid: reviewRows.filter(({ invalid }) => invalid).length,
-              ready: ready.length,
+              invalid: selectionRows.filter(({ invalid }) => invalid).length,
+              ready: selectionRows.filter(({ valid }) => valid).length,
             }}
             filter={filter}
             onFilter={(value) => {
@@ -872,10 +889,20 @@ export function PayrollImport({
             }}
             disabled={busy || !!editing || !!creating}
           />
-          <p className="text-sm text-muted-foreground">
-            {selected.length} rows selected · {unresolved} employee matches to fix ·{" "}
-            {invalidSettings} salary rows to correct
-          </p>
+          <ImportBulkSelection
+            counts={importSelection(selectionRows, matchingKeys, effectiveExclusions)}
+            disabled={busy || !!editing || !!creating}
+            onAction={(action) => {
+              const next = updateImportSelection(
+                selectionRows,
+                matchingKeys,
+                effectiveExclusions,
+                action,
+              );
+              setExcluded(Object.fromEntries([...next].map((key) => [key, true])));
+              setReviewed(false);
+            }}
+          />
           {skipped.length > 0 && (
             <Button
               type="button"

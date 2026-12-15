@@ -93,6 +93,7 @@ export interface EmployeeMatch {
   id: string;
   code: string;
   name: string;
+  staffType?: string | null;
 }
 
 function normalize(value: string) {

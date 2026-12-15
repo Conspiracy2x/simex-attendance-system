@@ -1,11 +1,21 @@
 import { monthRange } from "@/lib/site-office";
 import { workPolicyOn } from "@/lib/employee-work-policy";
-import { ImportIssues } from "./import-review-controls";
+import { ImportBulkSelection, ImportIssues } from "./import-review-controls";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
+import { duplicateImportKeys, importSelection, updateImportSelection } from "@/lib/import-review";
+import {
+  EMPTY_HISTORY_FILTERS,
+  filterHistoryRows,
+  HISTORY_STATUS_LABELS,
+  isSavedAttendanceDuplicate,
+  REVIEWABLE_HOURS,
+  type HistoryInclusion,
+  type HistoryStatus,
+} from "@/lib/payroll/history-selection";
 import { MAX_WORKBOOK_BYTES } from "@/lib/payroll/workbook";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
@@ -188,7 +198,7 @@ function HistoryReview({
   const [estimateNote, setEstimateNote] = useState("");
   const [comparison, setComparison] = useState<string | null>(null);
   const [page, setPage] = useState(0);
-  const [filter, setFilter] = useState("all");
+  const [filters, setFilters] = useState(EMPTY_HISTORY_FILTERS);
   const [editing, setEditing] = useState<HistoryDraft>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -214,6 +224,12 @@ function HistoryReview({
         (worker, date) => workPolicyOn(calendar.data?.workPolicies, worker, date),
       ),
     [drafts, roster.data, month, today, importMode, calendar.data],
+  );
+  const workbookDuplicates = duplicateImportKeys(
+    rows.flatMap(({ person, draft }) => {
+      const date = historyDate(draft.date);
+      return person && date ? [`${person.id}:${date}`] : [];
+    }),
   );
   const counts = new Map<string, number>();
   const references = new Map<string, Set<string>>();
@@ -251,8 +267,33 @@ function HistoryReview({
         ? "Use one monthly payable amount for the employee."
         : "") ||
       "";
+    const date = historyDate(draft.date);
+    const serverIssue = backend.get(draft.key)?.issue ?? "";
+    const problem = localProblem || serverIssue;
+    const duplicate =
+      (!!person && !!date && workbookDuplicates.has(`${person.id}:${date}`)) ||
+      isSavedAttendanceDuplicate(serverIssue);
     return {
       ...entry,
+      key: draft.key,
+      date,
+      text: `${person?.name ?? ""} ${person?.code ?? ""} ${draft.name} ${draft.code} ${draft.date} ${date}`,
+      staffType: person?.staffType?.trim() ?? "",
+      shift: entry.shiftType ?? null,
+      unmatched: !person,
+      valid: !!row && !problem && (!duplicate || !excluded.has(draft.key)),
+      needsReview:
+        !!person &&
+        !!problem &&
+        !duplicate &&
+        (entry.breakSuggestion !== null ||
+          !!row?.exceptionReason ||
+          REVIEWABLE_HOURS.test(serverIssue) ||
+          entry.issues.some((issue) =>
+            /choose day shift or night shift|shift.*review|review.*shift/i.test(issue),
+          )),
+      duplicate,
+      problem,
       row: row
         ? {
             ...row,
@@ -262,10 +303,6 @@ function HistoryReview({
           }
         : null,
       localProblem,
-      duplicate:
-        (!!row && (counts.get(`${row.employeeId}:${row.date}`) ?? 0) > 1) ||
-        backend.get(draft.key)?.issue?.includes("already exists") === true,
-      problem: localProblem || backend.get(draft.key)?.issue || "",
     };
   });
   const ready = entries.flatMap(({ draft, row, problem }) =>
@@ -275,14 +312,11 @@ function HistoryReview({
     row && !localProblem && !excluded.has(draft.key) ? [{ key: draft.key, row }] : [],
   );
   const issues = entries.filter(({ draft, problem }) => problem && !excluded.has(draft.key)).length;
-  const invalid = entries.filter(({ problem }) => problem).length;
-  const displayed = entries.filter(
-    ({ problem, person, draft }) =>
-      (filter === "all" || (filter === "issues" ? !!problem : !problem)) &&
-      historyKey(`${person?.name ?? draft.name} ${draft.code} ${draft.date}`).includes(
-        historyKey(search),
-      ),
-  );
+  const displayed = filterHistoryRows(entries, filters, search, excluded);
+  const matching = new Set(displayed.map(({ key }) => key));
+  const selection = importSelection(entries, matching, excluded);
+  const dates = [...new Set(entries.map(({ date }) => date))].sort();
+  const staffTypes = new Map(entries.map(({ staffType }) => [historyKey(staffType), staffType]));
   const maxPage = Math.max(0, Math.ceil(displayed.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, maxPage);
   const savedWorkers = new Map((saved.data ?? []).map((worker) => [worker.id, worker]));
@@ -290,6 +324,25 @@ function HistoryReview({
   for (const { person } of entries) if (person) choices.set(person.id, person);
   const picked = choices.has(employee) ? employee : choices.keys().next().value || "";
   const savedWorker = savedWorkers.get(picked);
+
+  function changeFilters(next: Partial<typeof EMPTY_HISTORY_FILTERS>) {
+    setFilters((previous) => ({ ...previous, ...next }));
+    setPage(0);
+  }
+
+  function statusAction(status: HistoryStatus) {
+    return { active: filters.status === status, onClick: () => changeFilters({ status }) };
+  }
+
+  function changeSelection(next: Set<string>) {
+    if (next.size === excluded.size && [...next].every((key) => excluded.has(key))) return;
+    setExcluded(next);
+    // A fresh confirmation is required. Keep row-level results visible until rechecked.
+    setChecked(false);
+    setReviewed(false);
+    setEstimate(undefined);
+    setMessage("");
+  }
 
   function invalidateReview(changed?: ReadonlySet<string>) {
     setBackend((previous) =>
@@ -384,7 +437,7 @@ function HistoryReview({
     setExcluded(new Set());
     setEditing(undefined);
     setPage(0);
-    setFilter("all");
+    setFilters(EMPTY_HISTORY_FILTERS);
     invalidateReview();
   }
 
@@ -703,16 +756,31 @@ function HistoryReview({
           <h2 className="font-semibold">Review attendance</h2>
           <ImportCounts
             items={[
-              ["Total", entries.length],
-              [checked ? "Valid" : "Ready to check", ready.length],
-              ["Invalid", invalid],
-              ["Duplicates", entries.filter(({ duplicate }) => duplicate).length],
-              ["Unmatched", entries.filter(({ person }) => !person).length],
+              ["Total", entries.length, statusAction("all")],
               [
-                "Skipped",
-                entries.filter(
-                  ({ draft, problem }) => excluded.has(draft.key) || (skip && !!problem),
-                ).length,
+                checked ? "Valid" : "Ready to check",
+                entries.filter(({ valid }) => valid).length,
+                statusAction("valid"),
+              ],
+              [
+                "Invalid",
+                entries.filter(({ valid, needsReview }) => !valid && !needsReview).length,
+                statusAction("invalid"),
+              ],
+              [
+                "Needs review",
+                entries.filter(({ needsReview }) => needsReview).length,
+                statusAction("review"),
+              ],
+              [
+                "Duplicates",
+                entries.filter(({ duplicate }) => duplicate).length,
+                statusAction("duplicates"),
+              ],
+              [
+                "Unmatched",
+                entries.filter(({ unmatched }) => unmatched).length,
+                statusAction("unmatched"),
               ],
             ]}
           />
@@ -791,9 +859,7 @@ function HistoryReview({
                   !excluded.has(draft.key) &&
                   !draft.exception &&
                   row &&
-                  /checkout is on the following day|working time exceeds the maximum|supplied hours exceed this shift policy|breakdown differs|overtime exceeds the time eligible/i.test(
-                    problem,
-                  ),
+                  REVIEWABLE_HOURS.test(problem),
               );
               return (
                 eligible.length > 0 && (
@@ -835,8 +901,8 @@ function HistoryReview({
               .filter(({ draft }) => !excluded.has(draft.key))
               .map(({ problem }) => problem)}
           />
-          <div className="grid gap-2 sm:grid-cols-2">
-            <label className="grid gap-1 text-sm">
+          <div className="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            <label className="grid min-w-0 gap-1 text-sm">
               Search records
               <input
                 type="search"
@@ -849,22 +915,92 @@ function HistoryReview({
                 }}
               />
             </label>
-            <label className="grid gap-1 text-sm">
-              Show rows
+            <label className="grid min-w-0 gap-1 text-sm">
+              Validation status
               <select
                 className={inputClass}
-                value={filter}
-                onChange={(event) => {
-                  setFilter(event.target.value);
-                  setPage(0);
-                }}
+                aria-label="Validation status"
+                value={filters.status}
+                onChange={(event) => changeFilters({ status: event.target.value as HistoryStatus })}
               >
-                <option value="all">All rows</option>
-                <option value="issues">Rows with issues</option>
-                <option value="valid">Valid rows</option>
+                {Object.entries(HISTORY_STATUS_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid min-w-0 gap-1 text-sm">
+              Selection
+              <select
+                className={inputClass}
+                aria-label="Selection"
+                value={filters.inclusion}
+                onChange={(event) =>
+                  changeFilters({ inclusion: event.target.value as HistoryInclusion })
+                }
+              >
+                <option value="all">Included and excluded</option>
+                <option value="included">Included only</option>
+                <option value="excluded">Excluded only</option>
+              </select>
+            </label>
+            <label className="grid min-w-0 gap-1 text-sm">
+              Shift
+              <select
+                className={inputClass}
+                aria-label="Shift"
+                value={filters.shift}
+                onChange={(event) => changeFilters({ shift: event.target.value })}
+              >
+                <option value="">All shifts</option>
+                <option value="day">Day Shift</option>
+                <option value="night">Night Shift</option>
+                <option value="unassigned">Shift unassigned</option>
+              </select>
+            </label>
+            <label className="grid min-w-0 gap-1 text-sm">
+              Work date
+              <select
+                className={inputClass}
+                aria-label="Work date"
+                value={filters.date}
+                onChange={(event) => changeFilters({ date: event.target.value })}
+              >
+                <option value="">All work dates</option>
+                {dates.map((date) => (
+                  <option key={date} value={date || "missing"}>
+                    {date || "Missing or invalid date"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid min-w-0 gap-1 text-sm">
+              Staff Type
+              <select
+                className={inputClass}
+                aria-label="Staff Type"
+                value={filters.staffType}
+                onChange={(event) => changeFilters({ staffType: event.target.value })}
+              >
+                <option value="">All staff types</option>
+                {[...staffTypes]
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([key, label]) => (
+                    <option key={key} value={key || "missing"}>
+                      {label || "Staff Type unavailable"}
+                    </option>
+                  ))}
               </select>
             </label>
           </div>
+          <ImportBulkSelection
+            counts={selection}
+            disabled={busy || !!editing}
+            onAction={(action) =>
+              changeSelection(updateImportSelection(entries, matching, excluded, action))
+            }
+          />
           {drafts.some((row) => !row.date) && (
             <div className="flex flex-wrap items-end gap-2 rounded-md border p-2">
               <label className="grid gap-1 text-sm">
@@ -962,7 +1098,7 @@ function HistoryReview({
           <ul className="divide-y rounded-md border">
             {displayed
               .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map(({ draft, person, problem, overnight, shiftType, proposedNight }) => (
+              .map(({ draft, person, problem, duplicate, overnight, shiftType, proposedNight }) => (
                 <li key={draft.key} className="grid gap-2 p-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                   <div className="min-w-0 break-words text-sm">
                     <p className="font-medium">
@@ -977,6 +1113,7 @@ function HistoryReview({
                           ? "Day Shift"
                           : "Shift unassigned"}
                       {proposedNight && " (suggested from remarks)"}
+                      {person?.staffType && ` · ${person.staffType}`}
                       {draft.regular && ` · Regular ${draft.regular} h`}
                       {draft.additional && ` · Additional ${draft.additional} h`}
                       {draft.overtime && ` · Overtime ${draft.overtime} h`}
@@ -1007,6 +1144,11 @@ function HistoryReview({
                       </p>
                     )}
                     {problem && <p className="text-destructive">{problem}</p>}
+                    {duplicate && !problem && (
+                      <p className="text-muted-foreground">
+                        Another workbook row has this employee and work date.
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <label className="flex min-h-10 items-center gap-2 text-sm">
@@ -1018,8 +1160,7 @@ function HistoryReview({
                           const next = new Set(excluded);
                           if (event.target.checked) next.delete(draft.key);
                           else next.add(draft.key);
-                          setExcluded(next);
-                          invalidateReview();
+                          changeSelection(next);
                         }}
                       />{" "}
                       Include row

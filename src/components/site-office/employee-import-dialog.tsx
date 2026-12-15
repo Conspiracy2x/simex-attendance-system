@@ -41,10 +41,13 @@ import {
 import {
   downloadSkippedImport,
   matchesImportFilter,
+  duplicateImportKeys,
+  importSelection,
+  updateImportSelection,
   type ImportFilter,
   type SkippedImportRow,
 } from "@/lib/import-review";
-import { ImportIssues, ImportReviewControls } from "./import-review-controls";
+import { ImportBulkSelection, ImportIssues, ImportReviewControls } from "./import-review-controls";
 import { Field, inputClass } from "./ui";
 
 const TYPE_LABEL: Record<EmploymentType, string> = {
@@ -174,10 +177,29 @@ export function EmployeeImportDialog({
       entries: entries.entries.map((row) => byLine.get(row.line) ?? row),
     };
   }, [drafts, excluded, existingCodes, knownTeams, allowPayment]);
-  const filtered = useMemo(
-    () => result?.entries.filter((row) => matchesImportFilter(filter, rowStatus(row))) ?? [],
-    [filter, result],
+  const previewRows = result?.entries ?? [];
+  const duplicateCodes = duplicateImportKeys(
+    previewRows.flatMap(({ values }) => {
+      const code = values["Employee ID"].trim().toLowerCase();
+      return code ? [code] : [];
+    }),
   );
+  const selectionRows = previewRows.map((row) => {
+    const duplicate =
+      row.status === "existing" ||
+      duplicateCodes.has(row.values["Employee ID"].trim().toLowerCase());
+    return {
+      ...rowStatus(row),
+      key: row.line,
+      duplicate,
+      valid: row.status === "new" && (!duplicate || !excluded.has(row.line)),
+      excluded: row.status === "existing" || excluded.has(row.line),
+    };
+  });
+  const effectiveExclusions = new Set(
+    selectionRows.filter((row) => row.excluded).map(({ key }) => key),
+  );
+  const previewByLine = new Map(selectionRows.map((row) => [row.key, row]));
   const skipped = useMemo(
     () =>
       result?.entries.flatMap((row) => {
@@ -188,8 +210,13 @@ export function EmployeeImportDialog({
       }) ?? [],
     [excluded, result],
   );
-  const matching = filtered.filter(({ values }) =>
-    `${values.Name} ${values["Employee ID"]}`.toLowerCase().includes(search.trim().toLowerCase()),
+  const matching = previewRows.filter(
+    ({ line, values }) =>
+      matchesImportFilter(filter, previewByLine.get(line)!) &&
+      `${values.Name} ${values["Employee ID"]}`.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  const matchingKeys = new Set(
+    matching.filter(({ status }) => status !== "existing").map(({ line }) => line),
   );
   const pageCount = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
@@ -542,16 +569,12 @@ export function EmployeeImportDialog({
             <ImportReviewControls
               counts={{
                 total: result.entries.length,
-                duplicates: result.entries.filter(
-                  (row) =>
-                    row.status === "existing" ||
-                    row.problems.some((issue) => /duplicat|repeated/i.test(issue)),
-                ).length,
+                duplicates: selectionRows.filter(({ duplicate }) => duplicate).length,
                 skipped: skipped.length,
                 matched: result.entries.filter((row) => row.status === "existing").length,
                 unmatched: result.entries.filter((row) => row.status !== "existing").length,
                 invalid: result.entries.filter((row) => row.status === "invalid").length,
-                ready: result.newEmployees.length,
+                ready: selectionRows.filter(({ valid }) => valid).length,
               }}
               filter={filter}
               onFilter={(value) => {
@@ -591,6 +614,16 @@ export function EmployeeImportDialog({
                 }}
               />
             </label>
+            <ImportBulkSelection
+              counts={importSelection(selectionRows, matchingKeys, effectiveExclusions)}
+              disabled={busy || !!editing}
+              onAction={(action) => {
+                setExcluded(
+                  updateImportSelection(selectionRows, matchingKeys, effectiveExclusions, action),
+                );
+                setConfirmedTeams(false);
+              }}
+            />
             <p className="text-muted-foreground">
               Matched rows are already in the employee directory and are skipped. Review unmatched
               rows to create new profiles. Edit a row to assign a missing employee code.

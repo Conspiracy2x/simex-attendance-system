@@ -1,6 +1,6 @@
 import { ImportCounts } from "@/components/ui/import-file";
 import { Button } from "@/components/ui/button";
-import type { ImportFilter } from "@/lib/import-review";
+import type { ImportFilter, ImportSelectionAction, importSelection } from "@/lib/import-review";
 import { inputClass } from "./ui";
 
 export function ImportReviewControls({
@@ -30,15 +30,19 @@ export function ImportReviewControls({
   onInclude: () => void;
   disabled: boolean;
 }) {
+  const statusAction = (status: ImportFilter) => ({
+    active: filter === status,
+    onClick: () => onFilter(status),
+  });
   return (
     <section aria-label="Import review" className="grid min-w-0 gap-3">
       <ImportCounts
         items={[
-          ["Total", counts.total],
-          ["Valid", counts.ready],
-          ["Invalid", counts.invalid],
-          ["Duplicates", counts.duplicates],
-          ["Unmatched", counts.unmatched],
+          ["Total", counts.total, statusAction("all")],
+          ["Valid", counts.ready, statusAction("valid")],
+          ["Invalid", counts.invalid, statusAction("errors")],
+          ["Duplicates", counts.duplicates, statusAction("duplicates")],
+          ["Unmatched", counts.unmatched, statusAction("unmatched")],
           ["Skipped", counts.skipped],
         ]}
       />
@@ -64,6 +68,10 @@ export function ImportReviewControls({
             <option value="matched">Matched</option>
             <option value="unmatched">Unmatched</option>
             <option value="errors">Errors</option>
+            <option value="valid">Valid</option>
+            <option value="duplicates">Duplicates</option>
+            <option value="included">Included</option>
+            <option value="excluded">Excluded</option>
           </select>
         </label>
         <Button
@@ -113,5 +121,52 @@ export function ImportIssues({ issues }: { issues: readonly string[] }) {
         ))}
       </ul>
     </details>
+  );
+}
+
+export function ImportBulkSelection({
+  counts,
+  onAction,
+  disabled,
+}: {
+  counts: ReturnType<typeof importSelection>;
+  onAction: (action: ImportSelectionAction) => void;
+  disabled: boolean;
+}) {
+  const actions: [ImportSelectionAction, string, boolean][] = [
+    ["include", "Select all matching rows", counts.includedMatching === counts.matching],
+    ["exclude", "Deselect all matching rows", !counts.includedMatching],
+    ["valid", "Select valid rows only", !counts.total],
+    ["none", "Deselect all records", !counts.selected],
+    ["duplicates", "Exclude all duplicate records", !counts.selectedDuplicates],
+  ];
+  return (
+    <div className="grid gap-2 text-sm">
+      <p className="text-muted-foreground" aria-live="polite">
+        {counts.total.toLocaleString()} total · {counts.selected.toLocaleString()} selected ·{" "}
+        {counts.validSelected.toLocaleString()} valid selected · {counts.excluded.toLocaleString()}{" "}
+        excluded
+        {counts.outside > 0 && (
+          <strong className="block font-medium text-foreground">
+            {counts.outside.toLocaleString()} selected outside the current filters.
+          </strong>
+        )}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {actions.map(([action, label, unavailable]) => (
+          <Button
+            key={action}
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-10 max-w-full whitespace-normal"
+            disabled={disabled || unavailable}
+            onClick={() => onAction(action)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+    </div>
   );
 }

@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from playwright.sync_api import expect, sync_playwright
 
 local = os.environ.get("SIMEX_UI_URL", "http://localhost:8080")
@@ -157,6 +157,8 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
         elif path == "historical_attendance_request":
             action = (payload or {}).get("p_action")
             data = [{"id": w["id"],"code":w["employee_code"],"name":w["full_name"],"teamId":w["team_id"]} for w in workers] if action in ("manual_roster","roster") else []
+            if action == "roster" and "selection_roster" in scope:
+                data = scope["selection_roster"]
             if action in ("manual_check", "check"):
                 data = [None for row in payload["p_rows"]]
             if action == "check_excel":
@@ -396,12 +398,12 @@ def check_import_screens(browser):
     earlier = (datetime.fromisoformat(today) - timedelta(days=2)).date().isoformat()
     if earlier[:7] != today[:7]:
         earlier = yesterday
-    history_header = ["Employee ID", "Date", "Regular Hours", "Additional Hours", "Overtime Hours", "Attendance Status", "Remarks"]
+    history_header = ["Employee ID", "Date", "Regular Hours", "Additional Hours", "Overtime Hours", "Attendance Status", "Remarks", "Shift Type"]
     history_data = [
-        ["S-120", yesterday, 8, 0, 1, "present", "Synthetic register"],
-        ["S-121", earlier, 7, 1, 0, "present", "Synthetic register"],
-        ["S-122", today, 8, 0, 0, "present", "Today is not eligible"],
-        ["NO-MATCH", yesterday, 8, 0, 0, "present", "Correct this ID"],
+        ["S-120", yesterday, 8, 0, 1, "present", "Synthetic register", "Day Shift"],
+        ["S-121", earlier, 7, 1, 0, "present", "Synthetic register", "Day Shift"],
+        ["S-122", today, 8, 0, 0, "present", "Today is not eligible", "Day Shift"],
+        ["NO-MATCH", yesterday, 8, 0, 0, "present", "Correct this ID", "Day Shift"],
     ]
     directory = Path(os.environ["SIMEX_UI_SCREENSHOTS"])
     directory.mkdir(parents=True, exist_ok=True)
@@ -487,6 +489,9 @@ def check_import_screens(browser):
         expect(dialog.get_by_text("New Worker", exact=True)).to_be_visible()
         capture("employee-import", dialog)
         if test_actions:
+            dialog.get_by_role("button", name="Deselect all records").click()
+            dialog.get_by_role("button", name="Select valid rows only").click()
+            expect(dialog.get_by_text("2 total · 1 selected · 1 valid selected · 1 excluded")).to_be_visible()
             dialog.get_by_role("button", name="Confirm import (1)").click()
             expect(dialog.get_by_text("1 employees added.", exact=False)).to_be_visible()
             assert len([call for call in calls if call[0] == "employees"]) == 1
@@ -502,7 +507,10 @@ def check_import_screens(browser):
         expect(page.get_by_text("Enter the ID of an employee assigned to Head Office on this date.")).to_be_visible()
         capture("head-attendance-review", page.get_by_role("heading", name="Review attendance"))
         if test_actions:
-            page.get_by_role("checkbox", name="Import valid rows only").check()
+            page.get_by_role("button", name="Deselect all records").click()
+            page.get_by_role("searchbox", name="Search employees").fill("Synthetic Worker A")
+            page.get_by_role("button", name="Select all matching rows", exact=True).click()
+            expect(page.get_by_text("2 total · 1 selected · 1 valid selected · 1 excluded")).to_be_visible()
             page.get_by_role("button", name="Confirm import (1)").click()
             expect(page.get_by_text("Imported", exact=True)).to_be_visible()
             assert len([call for call in calls if call[0] == "office"]) == 1
@@ -529,6 +537,9 @@ def check_import_screens(browser):
                            "Food Allowance", "Mobile Allowance", "Other Allowance", "Effective Date"]
                 choose("Salary Excel workbook", workbook([headers, ["S-120", "Synthetic Worker A", "worker", "monthly", None, 15000, 208, 26, 8]]), "salary-structures.xlsx")
                 expect(page.get_by_text("Structure row 2", exact=False).first).to_be_visible()
+                page.get_by_role("button", name="Deselect all records").click()
+                page.get_by_role("button", name="Select valid rows only").click()
+                expect(page.get_by_text("1 total · 1 selected · 1 valid selected · 0 excluded")).to_be_visible()
                 page.get_by_role("checkbox", name="I reviewed employee matches", exact=False).check()
                 page.get_by_role("button", name="Confirm import (1)").click()
                 expect(page.get_by_text("Imported 1 salary records", exact=False)).to_be_visible()
@@ -716,6 +727,70 @@ def check_monthly_register(browser):
         print(f"{department} {width}px: all three views, daily details, separate workbooks and report CSV/Excel/print passed",flush=True)
 
 
+def check_import_selection(browser):
+    work_date = "2025-12-12"
+    roster = [
+        {"id": prefix + str(i + 900).zfill(12), "code": f"WK-{i:03}", "name": f"Test Worker {i:03}",
+         "staffType": "Rigger" if i % 2 else "Engineer"}
+        for i in range(32)
+    ]
+    book = Workbook()
+    book.active.append(["Employee ID", "Work Date", "Shift Type", "Regular Hours", "Attendance Status"])
+    for i, person in enumerate(roster):
+        book.active.append([person["code"], work_date, "Night Shift" if i % 2 else "Day Shift", 8, "present"])
+    book.active.append([roster[0]["code"], work_date, "Day Shift", 8, "present"])
+    book.active.append(["NO-MATCH", work_date, "Day Shift", 8, "present"])
+    content = BytesIO()
+    book.save(content)
+
+    for width in (390, 768, 1440):
+        context = browser.new_context(viewport={"width": width, "height": 900})
+        setup(context, scope={"selection_roster": roster})
+        page = context.new_page()
+        page.goto(local + "/site-office/salary?history=true", wait_until="domcontentloaded")
+        expect(page.get_by_role("button", name="Browse files")).to_be_enabled(timeout=25000)
+        page.get_by_label("Month and year").fill("2025-12")
+        page.locator('input[type=file][aria-label="Historical attendance workbook"]').set_input_files(
+            {"name": "selection.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+             "buffer": content.getvalue()}
+        )
+        page.get_by_role("button", name="Prepare attendance preview").click()
+        expect(page.get_by_role("button", name="Duplicates: 2")).to_be_visible()
+        expect(page.get_by_role("button", name="Unmatched: 1")).to_be_visible()
+        page.get_by_role("button", name="Duplicates: 2").click()
+        expect(page.get_by_label("Validation status")).to_have_value("duplicates")
+        expect(page.get_by_role("checkbox", name="Include row")).to_have_count(2)
+        page.get_by_role("button", name="Total: 34").click()
+        page.get_by_role("button", name="Deselect all records").click()
+        page.get_by_label("Search records").fill("Test Worker")
+        page.get_by_label("Shift", exact=True).select_option("night")
+        page.get_by_label("Staff Type", exact=True).select_option("rigger")
+        page.get_by_label("Work date", exact=True).select_option(work_date)
+        page.get_by_role("button", name="Select all matching rows", exact=True).click()
+        expect(page.get_by_text("34 total · 16 selected · 16 valid selected · 18 excluded")).to_be_visible()
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.get_by_role("checkbox", name="Include row")).to_have_count(1)
+        expect(page.get_by_role("checkbox", name="Include row")).to_be_checked()
+        page.get_by_label("Shift", exact=True).select_option("day")
+        expect(page.get_by_text("16 selected outside the current filters.")).to_be_visible()
+        page.get_by_label("Shift", exact=True).select_option("night")
+        page.get_by_role("button", name="Deselect all matching rows").click()
+        expect(page.get_by_text("34 total · 0 selected · 0 valid selected · 34 excluded")).to_be_visible()
+        page.get_by_label("Search records").fill("")
+        page.get_by_label("Shift", exact=True).select_option("")
+        page.get_by_label("Staff Type", exact=True).select_option("")
+        page.get_by_role("button", name="Select all matching rows", exact=True).click()
+        page.get_by_role("button", name="Exclude all duplicate records").click()
+        expect(page.get_by_text("34 total · 32 selected · 31 valid selected · 2 excluded")).to_be_visible()
+        page.get_by_role("button", name="Select valid rows only").click()
+        expect(page.get_by_text("34 total · 31 selected · 31 valid selected · 3 excluded")).to_be_visible()
+        page.get_by_label("Selection", exact=True).select_option("excluded")
+        expect(page.get_by_text("31 selected outside the current filters.")).to_be_visible()
+        expect(page.get_by_role("checkbox", name="Include row")).to_have_count(3)
+        assert_fits(page, "historical import selection", width)
+        context.close()
+        print(f"{width}px: filters, counters, cross-page selection and duplicate exclusion passed", flush=True)
+
 with sync_playwright() as play:
     browser = play.chromium.launch(executable_path=os.environ.get("SIMEX_PAYROLL_CHROMIUM","/tmp/chromium"),
                                     args=["--no-sandbox","--disable-dev-shm-usage","--no-proxy-server"])
@@ -725,6 +800,10 @@ with sync_playwright() as play:
         raise SystemExit(0)
     if os.environ.get("SIMEX_MANUAL_PERMISSIONS_ONLY") == "1":
         check_manual_permissions(browser)
+        browser.close()
+        raise SystemExit(0)
+    if os.environ.get("SIMEX_IMPORT_SELECTION_ONLY") == "1":
+        check_import_selection(browser)
         browser.close()
         raise SystemExit(0)
     if os.environ.get("SIMEX_IMPORT_ROUTES_ONLY") == "1":

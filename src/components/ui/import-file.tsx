@@ -21,12 +21,30 @@ export function ImportStage({ step }: { step: ImportStep }) {
   );
 }
 
-export function ImportCounts({ items }: { items: [string, number][] }) {
+export function ImportCounts({
+  items,
+}: {
+  items: [string, number, { onClick: () => void; active: boolean }?][];
+}) {
   return (
     <dl className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-      {items.map(([label, count]) => (
-        <div key={label} className="rounded-md border bg-card px-3 py-2">
-          <dt className="text-xs text-muted-foreground">{label}</dt>
+      {items.map(([label, count, action]) => (
+        <div key={label} className="relative rounded-md border bg-card px-3 py-2">
+          <dt className="text-xs text-muted-foreground">
+            {action ? (
+              <button
+                type="button"
+                className="text-left underline decoration-dotted underline-offset-2 after:absolute after:inset-0 hover:text-foreground"
+                aria-pressed={action.active}
+                aria-label={`${label}: ${count.toLocaleString()}`}
+                onClick={action.onClick}
+              >
+                {label}
+              </button>
+            ) : (
+              label
+            )}
+          </dt>
           <dd className="text-sm font-semibold tabular-nums">{count.toLocaleString()}</dd>
         </div>
       ))}

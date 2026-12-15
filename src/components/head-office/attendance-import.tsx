@@ -4,6 +4,14 @@ import { useMemo, useRef, useState } from "react";
 import { ImportCounts, ImportFile, ImportStage, ImportTemplate } from "@/components/ui/import-file";
 import { Button } from "@/components/ui/button";
 import { inputClass } from "@/components/site-office/ui";
+import { ImportBulkSelection } from "@/components/site-office/import-review-controls";
+import {
+  duplicateImportKeys,
+  importSelection,
+  matchesImportFilter,
+  updateImportSelection,
+  type ImportFilter,
+} from "@/lib/import-review";
 import { formatClock } from "@/lib/attendance-rules";
 import {
   OFFICE_STATUS,
@@ -51,7 +59,8 @@ export function OfficeAttendanceImport({
     failed: number;
   } | null>(null);
   const [page, setPage] = useState(0);
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState<ImportFilter>("all");
+  const [excluded, setExcluded] = useState<Set<number>>(new Set());
   const [search, setSearch] = useState("");
   const [validOnly, setValidOnly] = useState(false);
   const [edit, setEdit] = useState<{ line: number; values: string[] } | null>(null);
@@ -63,20 +72,53 @@ export function OfficeAttendanceImport({
   const rows = useMemo(
     () =>
       grid.length
-        ? reviewOfficeWorkbook(grid, date, roster, today, schedule?.breakMinutes ?? 0, contexts)
+        ? reviewOfficeWorkbook(
+            grid,
+            date,
+            roster,
+            today,
+            schedule?.breakMinutes ?? 0,
+            contexts,
+            excluded,
+          )
         : [],
-    [grid, date, roster, today, schedule, contexts],
+    [grid, date, roster, today, schedule, contexts, excluded],
   );
   const pending = rows.filter(({ line }) => !savedLines.has(line));
-  const ready = pending.filter(({ entry }) => entry !== null);
-  const invalid = pending.length - ready.length;
-  const filtered = pending.filter(
+  const duplicates = duplicateImportKeys(
+    pending.flatMap(({ person, day }) => (person && day ? [`${person.id}:${day}`] : [])),
+  );
+  const reviewRows = pending.map((row) => {
+    const duplicate =
+      row.duplicate || (!!row.person && duplicates.has(`${row.person.id}:${row.day}`));
+    return {
+      ...row,
+      key: row.line,
+      matched: !!row.person,
+      duplicate,
+      valid: !!row.entry && !failures[row.day] && (!duplicate || !excluded.has(row.line)),
+      invalid: !!row.issue || !!failures[row.day],
+      excluded: excluded.has(row.line),
+    };
+  });
+  const selected = pending.filter(({ line }) => !excluded.has(line));
+  const ready = selected.filter(({ entry }) => entry !== null);
+  const invalid = selected.length - ready.length;
+  const filtered = reviewRows.filter(
     (row) =>
-      (filter === "" || (filter === "errors" ? !!row.issue || !!failures[row.day] : !row.issue)) &&
+      matchesImportFilter(filter, row) &&
       `${row.values[0]} ${row.person?.name ?? ""}`
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
+  const matching = new Set(filtered.map(({ key }) => key));
+  const statusAction = (status: ImportFilter) => ({
+    active: filter === status,
+    onClick: () => {
+      setFilter(status);
+      setPage(0);
+    },
+  });
   const lastPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, lastPage);
   const busy = disabled || phase !== null;
@@ -105,7 +147,8 @@ export function OfficeAttendanceImport({
     setValidOnly(false);
     setPage(0);
     setSearch("");
-    setFilter("");
+    setFilter("all");
+    setExcluded(new Set());
   }
 
   async function getContexts(days: string[], previous = contexts) {
@@ -201,7 +244,11 @@ export function OfficeAttendanceImport({
       }
       setSavedLines(saved);
       setFailures(errors);
-      setResult({ imported: saved.size, skipped: invalid, failed: ready.length - imported });
+      setResult({
+        imported: saved.size,
+        skipped: pending.length - ready.length,
+        failed: ready.length - imported,
+      });
       if (Object.keys(errors).length)
         setMessage("Review the failed dates below and retry the remaining records.");
       else setGrid([]);
@@ -299,12 +346,24 @@ export function OfficeAttendanceImport({
           <h3 className="text-sm font-semibold">Review attendance</h3>
           <ImportCounts
             items={[
-              ["Total", rows.length],
-              ["Valid", ready.length],
-              ["Invalid", invalid],
-              ["Duplicates", rows.filter(({ duplicate }) => duplicate).length],
-              ["Unmatched", rows.filter(({ person }) => !person).length],
-              ["Skipped", validOnly ? invalid : 0],
+              ["Total", pending.length, statusAction("all")],
+              ["Valid", reviewRows.filter(({ valid }) => valid).length, statusAction("valid")],
+              [
+                "Invalid",
+                reviewRows.filter(({ invalid }) => invalid).length,
+                statusAction("errors"),
+              ],
+              [
+                "Duplicates",
+                reviewRows.filter(({ duplicate }) => duplicate).length,
+                statusAction("duplicates"),
+              ],
+              [
+                "Unmatched",
+                reviewRows.filter(({ matched }) => !matched).length,
+                statusAction("unmatched"),
+              ],
+              ["Excluded", pending.length - selected.length, statusAction("excluded")],
             ]}
           />
           <div className="grid gap-2 sm:grid-cols-2">
@@ -327,16 +386,27 @@ export function OfficeAttendanceImport({
                 className={inputClass}
                 value={filter}
                 onChange={(event) => {
-                  setFilter(event.target.value);
+                  setFilter(event.target.value as ImportFilter);
                   setPage(0);
                 }}
               >
-                <option value="">All rows</option>
+                <option value="all">All rows</option>
                 <option value="valid">Valid rows</option>
                 <option value="errors">Rows with issues</option>
+                <option value="duplicates">Duplicates</option>
+                <option value="unmatched">Unmatched</option>
+                <option value="included">Included</option>
+                <option value="excluded">Excluded</option>
               </select>
             </label>
           </div>
+          <ImportBulkSelection
+            counts={importSelection(reviewRows, matching, excluded)}
+            disabled={busy || !!edit}
+            onAction={(action) =>
+              setExcluded(updateImportSelection(reviewRows, matching, excluded, action))
+            }
+          />
           {edit && (
             <form
               className="grid min-w-0 gap-2 rounded-md border p-3 sm:grid-cols-2"
@@ -393,16 +463,36 @@ export function OfficeAttendanceImport({
                       <p className="text-destructive">{issue || failures[day]}</p>
                     )}
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-10 w-fit"
-                    disabled={busy}
-                    onClick={() => setEdit({ line, values })}
-                  >
-                    Edit row
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex min-h-10 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={!excluded.has(line)}
+                        disabled={busy || !!edit}
+                        aria-label={`Include row ${line}`}
+                        onChange={(event) => {
+                          const include = event.target.checked;
+                          setExcluded((before) => {
+                            const next = new Set(before);
+                            if (include) next.delete(line);
+                            else next.add(line);
+                            return next;
+                          });
+                        }}
+                      />
+                      Include row
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-10 w-fit"
+                      disabled={busy}
+                      onClick={() => setEdit({ line, values })}
+                    >
+                      Edit row
+                    </Button>
+                  </div>
                 </li>
               ))}
           </ul>

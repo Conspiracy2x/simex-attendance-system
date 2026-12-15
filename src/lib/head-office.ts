@@ -188,6 +188,7 @@ export function reviewOfficeWorkbook(
     string,
     { roster: readonly OfficePerson[]; schedule: OfficeSchedule | null }
   >,
+  excluded: ReadonlySet<number> = new Set(),
 ) {
   const [header, ...body] = rows;
   if (
@@ -258,7 +259,7 @@ export function reviewOfficeWorkbook(
             source: "excel",
           }
         : null;
-    if (entry) seen.add(dayKey);
+    if (entry && !excluded.has(index + 2)) seen.add(dayKey);
     return [{ line: index + 2, values, person, day, duplicate, issue, entry }];
   });
 }

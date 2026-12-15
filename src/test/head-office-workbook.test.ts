@@ -80,6 +80,45 @@ describe("Head Office import by attendance date", () => {
     });
   });
 
+  it("allows an included copy when another workbook row was excluded, while protecting saved attendance", () => {
+    const date = "2026-12-01";
+    const record = ["001", date, "present", "9:00 AM", "6:00 PM", 60, "Reviewed office log"];
+    const workbook = [officeWorkbookHeaders, record, record];
+    const excluded = new Set([2]);
+    const review = reviewOfficeWorkbook(workbook, date, [worker], today, 60, undefined, excluded);
+    expect(review[1]?.entry?.employeeId).toBe(worker.id);
+    const stored: OfficePerson = {
+      ...worker,
+      attendance: {
+        status: "present",
+        source: "head_office_excel",
+        remarks: "Previously saved",
+        office: {
+          checkIn: 540,
+          checkout: 1080,
+          breakMinutes: 60,
+          lateMinutes: 0,
+          earlyMinutes: 0,
+          updatedAt: date,
+        },
+        regular: 480,
+        additional: 0,
+        overtime: 0,
+        updatedAt: date,
+      },
+    };
+    const protectedRows = reviewOfficeWorkbook(
+      workbook,
+      date,
+      [stored],
+      today,
+      60,
+      undefined,
+      excluded,
+    );
+    expect(protectedRows.every(({ duplicate, entry }) => duplicate && entry === null)).toBe(true);
+  });
+
   it("keeps single-day imports and derives the office preview without site shifts", () => {
     const rows = reviewOfficeWorkbook(
       [
