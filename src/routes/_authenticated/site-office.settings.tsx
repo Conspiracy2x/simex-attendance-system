@@ -18,6 +18,8 @@ import {
   formatDate,
   resolvePolicy,
   DEFAULT_NIGHT_SHIFT,
+  LEGACY_NIGHT_SHIFT,
+  type NightShiftSchedule,
   toMinutes,
   type Policy,
 } from "@/lib/attendance-rules";
@@ -100,6 +102,34 @@ const NUMBERS: {
   },
 ];
 
+function savedNight(policy: Policy): NightShiftSchedule {
+  return policy.nightShift ?? (policy.nightBreakPaid ? DEFAULT_NIGHT_SHIFT : LEGACY_NIGHT_SHIFT);
+}
+
+function BreakPayField({
+  shift,
+  paid,
+  onChange,
+}: {
+  shift: string;
+  paid: boolean;
+  onChange: (paid: boolean) => void;
+}) {
+  return (
+    <Field label={`${shift} break`} htmlFor={`break-${shift.toLowerCase()}`}>
+      <select
+        id={`break-${shift.toLowerCase()}`}
+        className={inputClass}
+        value={paid ? "paid" : "unpaid"}
+        onChange={(event) => onChange(event.target.value === "paid")}
+      >
+        <option value="unpaid">Unpaid</option>
+        <option value="paid">Paid</option>
+      </select>
+    </Field>
+  );
+}
+
 function SettingsView({ site }: { site: Site }) {
   const queryClient = useQueryClient();
   const [policy, setPolicy] = useState<Policy>(() => resolvePolicy(site.policy));
@@ -138,7 +168,7 @@ function SettingsView({ site }: { site: Site }) {
       p_effective: effective,
       p_policy: {
         ...policy,
-        nightShift: policy.nightShift ?? DEFAULT_NIGHT_SHIFT,
+        nightShift: savedNight(policy),
       } as unknown as Json,
     });
     setBusy(false);
@@ -187,9 +217,26 @@ function SettingsView({ site }: { site: Site }) {
             </Field>
           ))}
         </div>
+        <div className="mt-3 max-w-xs">
+          <BreakPayField
+            shift="Day"
+            paid={policy.dayBreakPaid === true}
+            onChange={(paid) => setPolicy((p) => ({ ...p, dayBreakPaid: paid }))}
+          />
+        </div>
       </section>
       <section className="mt-4 rounded-lg border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold">Night Shift schedule</h2>
+        <Button
+          type="button"
+          variant="outline"
+          className="mb-4"
+          onClick={() =>
+            setPolicy((p) => ({ ...p, nightShift: DEFAULT_NIGHT_SHIFT, nightBreakPaid: true }))
+          }
+        >
+          Use 8:00 PM–4:00 AM paid-break schedule
+        </Button>
         <div className="grid gap-4 sm:grid-cols-2">
           {(
             [
@@ -203,20 +250,29 @@ function SettingsView({ site }: { site: Site }) {
               <TimeField
                 id={`night-${key}`}
                 label={label}
-                value={(policy.nightShift ?? DEFAULT_NIGHT_SHIFT)[key]}
+                value={savedNight(policy)[key]}
                 onChange={(value) =>
                   setPolicy((p) => ({
                     ...p,
-                    nightShift: { ...(p.nightShift ?? DEFAULT_NIGHT_SHIFT), [key]: value },
+                    nightShift: { ...savedNight(p), [key]: value },
                   }))
                 }
               />
             </Field>
           ))}
         </div>
+        <div className="mt-3 max-w-xs">
+          <BreakPayField
+            shift="Night"
+            paid={policy.nightBreakPaid === true}
+            onChange={(paid) =>
+              setPolicy((p) => ({ ...p, nightShift: savedNight(p), nightBreakPaid: paid }))
+            }
+          />
+        </div>
         <p className="mt-3 text-sm text-muted-foreground">
-          Overtime starts at the Night Shift end time. Saving these shift rules uses the normal
-          hourly rate for overtime in both shifts.
+          Paid breaks count toward regular hours. Overtime starts at the Night Shift end time.
+          Saving these shift rules uses the normal hourly rate for overtime in both shifts.
         </p>
       </section>
       <section className="mt-4 rounded-lg border bg-card p-4">
@@ -250,7 +306,8 @@ function SettingsView({ site }: { site: Site }) {
         <label className="mt-3 flex min-h-10 items-center gap-2 text-sm">
           <input
             type="checkbox"
-            checked={policy.workedBreakOvertime ?? false}
+            checked={!policy.dayBreakPaid && (policy.workedBreakOvertime ?? false)}
+            disabled={policy.dayBreakPaid}
             onChange={(e) => setPolicy((p) => ({ ...p, workedBreakOvertime: e.target.checked }))}
           />
           Count recorded work during scheduled breaks as eligible overtime
@@ -298,8 +355,9 @@ function SettingsView({ site }: { site: Site }) {
                 ? `after ${formatClockText(p.overtimeThreshold)}`
                 : `from ${formatClockText(p.regularEnd)} past ${formatClockText(p.overtimeThreshold)}`}
               <br />
-              Night Shift {formatClockText((p.nightShift ?? DEFAULT_NIGHT_SHIFT).start)} to{" "}
-              {formatClockText((p.nightShift ?? DEFAULT_NIGHT_SHIFT).end)} next day ·{" "}
+              Night Shift {formatClockText(savedNight(p).start)} to{" "}
+              {formatClockText(savedNight(p).end)} next day ·{" "}
+              {p.nightBreakPaid ? "paid break" : "unpaid break"} ·{" "}
               {p.normalRateOvertime
                 ? "Both shifts use 1.0×"
                 : "Night uses 1.0×. Day uses its existing payroll rate."}

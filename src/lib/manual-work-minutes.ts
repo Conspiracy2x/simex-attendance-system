@@ -1,4 +1,4 @@
-import { toMinutes, type DayEvents, type Policy } from "./attendance-rules";
+import { overlapMinutes, toMinutes, type DayEvents, type Policy } from "./attendance-rules";
 
 export type ManualPunches = DayEvents & { oi: number | null; oo: number | null };
 
@@ -9,8 +9,8 @@ export function manualWorkMinutes(
 ) {
   const { mi, mo, ai, fo, oi, oo } = punches;
   const intervals = [
-    [mi, mo],
-    [ai, fo],
+    [mi, policy.breakPaid && mo === null && ai === null ? fo : mo],
+    [ai, policy.breakPaid && mi !== null && mo === null && ai === null ? null : fo],
     [oi, oo],
   ] as const;
   if (mi === null && ai === null) return null;
@@ -26,6 +26,7 @@ export function manualWorkMinutes(
   let previousEnd = 0;
   let firstStart: number | null = null;
   let gaps = 0;
+  let paidGaps = 0;
   let worked = 0;
   let regularMinutes = 0;
   let overtimeMinutes = 0;
@@ -42,14 +43,19 @@ export function manualWorkMinutes(
     )
       return null;
     if (firstStart === null) firstStart = start;
-    else gaps += start - previousEnd;
+    else {
+      gaps += start - previousEnd;
+      if (policy.breakPaid)
+        paidGaps += overlapMinutes(previousEnd, start, morningEnd, afternoonStart);
+    }
     previousEnd = end;
     worked += end - start;
-    regularMinutes +=
-      Math.max(0, Math.min(end, morningEnd) - Math.max(start, morningStart)) +
-      Math.max(0, Math.min(end, regularEnd) - Math.max(start, afternoonStart));
+    regularMinutes += policy.breakPaid
+      ? overlapMinutes(start, end, morningStart, regularEnd)
+      : overlapMinutes(start, end, morningStart, morningEnd) +
+        overlapMinutes(start, end, afternoonStart, regularEnd);
     if (end > threshold) overtimeMinutes += Math.max(0, end - Math.max(start, overtimeFloor));
-    if (policy.workedBreakOvertime)
+    if (!policy.breakPaid && policy.workedBreakOvertime)
       overtimeMinutes += Math.max(0, Math.min(end, afternoonStart) - Math.max(start, morningEnd));
   }
   if (
@@ -59,7 +65,12 @@ export function manualWorkMinutes(
       (!Number.isInteger(breakMinutes) || breakMinutes < 0 || breakMinutes >= 1440))
   )
     return null;
-  let extra = Math.max(0, (breakMinutes ?? 0) - gaps);
+  const paidWindow = policy.breakPaid
+    ? overlapMinutes(firstStart, previousEnd, morningEnd, afternoonStart)
+    : 0;
+  worked += paidGaps;
+  regularMinutes += paidGaps;
+  let extra = Math.max(0, (breakMinutes ?? 0) - (gaps - paidGaps + paidWindow));
   if (extra >= worked) return null;
   const net = worked - extra;
   const regularBreak = Math.min(regularMinutes, extra);

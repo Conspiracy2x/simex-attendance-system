@@ -12,7 +12,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   EVENT_LABELS,
-  dhakaNow,
+  minutesOnDate,
   formatClock,
   ineligibleReason,
   punctuality,
@@ -53,6 +53,7 @@ export function QrAttendance({
   shiftType,
   event,
   policy,
+  policyFor,
   date,
   nowMinutes,
   opening,
@@ -67,6 +68,7 @@ export function QrAttendance({
   shiftType: "day" | "night";
   event: EventType;
   policy: Policy;
+  policyFor?: (employeeId: string) => Policy;
   date: string;
   nowMinutes: number;
   /** When the current check-in opens, if it has not opened yet. */
@@ -186,7 +188,7 @@ export function QrAttendance({
   const rows: Row[] = [
     ...scans.map((j): Row => {
       const title = nameOf.get(j.employeeIds[0] ?? "") ?? "Worker";
-      const when = j.result?.recordedAt ? dhakaNow(new Date(j.result.recordedAt)).minutes : null;
+      const when = j.result?.recordedAt ? minutesOnDate(j.result.recordedAt / 1000, j.date) : null;
       const base = { id: j.id, at: j.createdAt, title, retryId: null, discardId: null };
       if (j.status === "waiting" || j.status === "sending")
         return {
@@ -200,7 +202,7 @@ export function QrAttendance({
         const note =
           when === null
             ? { tone: "good" as const, text: "Recorded" }
-            : punctuality(j.event, when, policy);
+            : punctuality(j.event, when, policyFor?.(j.employeeIds[0] ?? "") ?? policy);
         return {
           ...base,
           pending: false,

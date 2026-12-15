@@ -1,8 +1,10 @@
+import { employeeShiftPolicy, workPolicyOn, type WorkPolicyVersion } from "./employee-work-policy";
+import { withPayroll } from "@/integrations/supabase/payroll-database";
 // Reads and small helpers for the Site Office. Every read goes through the signed-in
 // person's own access, so the database decides which sites and workers come back.
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
-import { nextWorkDate, resolveShiftTimeline, shiftPolicy, shiftClosingMinute } from "./site-shifts";
+import { nextWorkDate, resolveShiftTimeline, shiftClosingMinute } from "./site-shifts";
 import { fetchReviewedDays, workbookShiftSpan, type ReviewedDay } from "./reviewed-attendance";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -14,6 +16,7 @@ import {
   minutesOnDate,
   rulesForDate,
   summarizeDay,
+  type Policy,
   type DayEvents,
   type DaySummary,
 } from "./attendance-rules";
@@ -26,7 +29,7 @@ export type Leave = Tables<"leave_requests">;
 export type Correction = Tables<"attendance_corrections">;
 export type Batch = Tables<"attendance_batches">;
 export type PolicyVersion = Tables<"site_policy_versions">;
-export type OvertimeDecision = Tables<"overtime_approvals">;
+export type OvertimeDecision = Tables<"overtime_approvals"> & { reason?: string | null };
 export interface StaffMember {
   user_id: string;
   full_name: string;
@@ -354,9 +357,11 @@ export interface Calendar {
   versions: PolicyVersion[];
   holidays: Holiday[];
   leaves: Leave[];
+  overtimeDecisions?: ReadonlyMap<string, OvertimeDecision>;
+  workPolicies?: ReadonlyMap<string, readonly WorkPolicyVersion[]>;
 }
 export async function fetchCalendar(siteId: string, from: string, to: string): Promise<Calendar> {
-  const [versions, holidays, leaves] = await Promise.all([
+  const [versions, holidays, leaves, special, overtime] = await Promise.all([
     supabase
       .from("site_policy_versions")
       .select("*")
@@ -375,8 +380,30 @@ export async function fetchCalendar(siteId: string, from: string, to: string): P
         .order("id")
         .range(a, b),
     ),
+    withPayroll(supabase).rpc("site_employee_work_policies", {
+      p_site: siteId,
+      p_from: from,
+      p_to: to,
+    }),
+    fetchOvertimeDecisions(siteId, from, to),
   ]);
-  return { versions: unwrap(versions), holidays: unwrap(holidays), leaves };
+  const workPolicies = new Map<string, WorkPolicyVersion[]>();
+  for (const version of special.error?.code === "PGRST202"
+    ? []
+    : (unwrap(special) as unknown as WorkPolicyVersion[])) {
+    const entries = workPolicies.get(version.employeeId) ?? [];
+    entries.push(version);
+    workPolicies.set(version.employeeId, entries);
+  }
+  return {
+    versions: unwrap(versions),
+    holidays: unwrap(holidays),
+    leaves,
+    workPolicies,
+    overtimeDecisions: new Map(
+      overtime.map((decision) => [dayKey(decision.employee_id, decision.work_date), decision]),
+    ),
+  };
 }
 
 export const dayKey = (employeeId: string, date: string) => `${employeeId}|${date}`;
@@ -401,11 +428,16 @@ export function summarize(
   additional?: number;
   overtimeStart?: number | null;
   overtimeEnd?: number | null;
+  manualOvertime?: boolean;
+  recordedHours?: boolean;
+  effectivePolicy?: Policy;
+  overtimeLimit?: number;
 } {
   const row = days.get(dayKey(employeeId, date));
   const rules = rulesForDate(cal.versions, date);
   const shift = row?.shiftType ?? row?.reviewed?.shiftType ?? "day";
-  const policy = shiftPolicy(rules.policy, shift);
+  const work = workPolicyOn(cal.workPolicies, employeeId, date);
+  const policy = employeeShiftPolicy(rules.policy, shift, work);
   const yesterdayNight =
     shift === "night" &&
     date === nextWorkDate(now.date, -1) &&
@@ -425,7 +457,26 @@ export function summarize(
     ? { mi: row.mi, mo: row.mo, ai: row.ai, fo: row.fo }
     : NO_EVENTS;
   const events = row?.reviewed ? resolveShiftTimeline(clockEvents, shift) : clockEvents;
-  const calculation = summarizeDay(events, policy, ctx);
+  const computed = summarizeDay(events, policy, ctx);
+  const manualOvertime = work?.overtime === "manual";
+  const timeBasedLimit = work?.method === "recorded" ? computed.worked : computed.overtime;
+  const approval = cal.overtimeDecisions?.get(dayKey(employeeId, date));
+  const manualApproved =
+    manualOvertime && approval?.status === "approved" && approval.reason
+      ? Math.min(computed.worked, timeBasedLimit, approval.minutes)
+      : 0;
+  const calculation =
+    work?.method === "recorded"
+      ? {
+          ...computed,
+          regular: computed.worked - manualApproved,
+          additional: 0,
+          overtime: manualApproved,
+          overtimeEligible: manualApproved > 0,
+        }
+      : manualOvertime
+        ? { ...computed, overtime: manualApproved, overtimeEligible: manualApproved > 0 }
+        : computed;
   const result =
     calculation.status === "absent" ? { ...calculation, status: "pending" as const } : calculation;
   const reviewed = row?.reviewed;
@@ -453,6 +504,13 @@ export function summarize(
     return {
       ...result,
       ...amounts,
+      ...(manualOvertime
+        ? {
+            manualOvertime,
+            overtimeLimit:
+              reviewed.overtimeMinutes || (work?.method === "recorded" ? 0 : timeBasedLimit),
+          }
+        : {}),
       ...(reviewed.shiftType ? { shiftType: reviewed.shiftType } : {}),
       ...(reviewed.shiftType
         ? { breakMinutes: reviewed.breakMinutes ?? null }
@@ -481,6 +539,8 @@ export function summarize(
   return {
     ...result,
     events,
+    ...(work ? { effectivePolicy: policy, recordedHours: work.method === "recorded" } : {}),
+    ...(manualOvertime ? { manualOvertime, overtimeLimit: timeBasedLimit } : {}),
     ...(row ? { shiftType: shift } : {}),
     ...(yesterdayNight ? { shiftNowMinutes: now.minutes + 1440 } : {}),
     corrected: row?.corrected ?? false,

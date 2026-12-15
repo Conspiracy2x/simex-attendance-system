@@ -1,5 +1,7 @@
-import { detectRecordedShift } from "../site-shifts";
+import { employeeShiftPolicy, type EmployeeWorkPolicy } from "../employee-work-policy";
+import { detectRecordedShift, resolveShiftTimeline } from "../site-shifts";
 import { DEFAULT_POLICY, type Policy } from "../attendance-rules";
+import { manualWorkMinutes } from "../manual-work-minutes";
 import { reportSheet } from "../report-workbook";
 import { workbookShiftSpan } from "@/lib/reviewed-attendance";
 import type { EmployeeMatch, WorkbookCell } from "./import-preview";
@@ -263,6 +265,7 @@ export function reviewAttendanceDrafts(
   today?: string,
   importMode?: HistoricalImportMode,
   policyOn: (date: string) => Policy = () => DEFAULT_POLICY,
+  workOn: (employeeId: string, date: string) => EmployeeWorkPolicy | undefined = () => undefined,
 ) {
   const index = (key: "code" | "name") => {
     const lookup = new Map<string, EmployeeMatch[]>();
@@ -310,13 +313,43 @@ export function reviewAttendanceDrafts(
             fo: workbookPunch(draft.fo),
           }
         : null;
-    const span = punches ? workbookShiftSpan(punches) : null;
-    const worked = span ? span.elapsed - Math.max(span.gap, suppliedBreak ?? 0) : null;
+    const policy = policyOn(date);
+    const work = person ? workOn(person.id, date) : undefined;
+    const effective = (shift: "day" | "night") => employeeShiftPolicy(policy, shift, work);
+    const detected = detectRecordedShift(policy, punches, explicitShift, proposedNight, effective);
+    const shiftType = detected.shift;
+    const schedule = shiftType ? effective(shiftType) : null;
+    const spanPunches =
+      schedule?.breakPaid &&
+      punches?.mi != null &&
+      punches.fo != null &&
+      punches.mo === null &&
+      punches.ai === null
+        ? { ...punches, mo: punches.fo, fo: null }
+        : punches;
+    const span = spanPunches ? workbookShiftSpan(spanPunches) : null;
+    const paid =
+      schedule?.breakPaid && punches && shiftType
+        ? manualWorkMinutes(
+            { ...resolveShiftTimeline(punches, shiftType), oi: null, oo: null },
+            schedule,
+            suppliedBreak,
+          )
+        : null;
+    const worked = paid
+      ? paid.regularMinutes + paid.additionalMinutes + paid.overtimeMinutes
+      : span
+        ? span.elapsed - Math.max(span.gap, suppliedBreak ?? 0)
+        : null;
     const total = hasSplit ? splitTotal : (suppliedTotal ?? worked ?? 0);
     const status = statusValue(draft.status) || (total > 0 ? "present" : "");
-    const detected = detectRecordedShift(policyOn(date), punches, explicitShift, proposedNight);
-    const shiftType = detected.shift;
     const issues: string[] = [];
+    const specialHours =
+      importMode === "use_hours" &&
+      (work?.method === "fixed" || work?.method === "recorded") &&
+      hasSplit;
+    if (specialHours && worked !== null && splitTotal > worked)
+      issues.push("Recorded payable hours exceed the attendance span.");
     const reviewedException =
       importMode === "use_hours" &&
       !!draft.exception &&
@@ -363,7 +396,10 @@ export function reviewAttendanceDrafts(
       issues.push("The break must leave some working time between the shift punches.");
     else if (
       !(draft.exception && importMode === "use_hours") &&
-      ((worked !== null && (hasSplit || suppliedTotal !== null) && worked !== total) ||
+      ((!specialHours &&
+        worked !== null &&
+        (hasSplit || suppliedTotal !== null) &&
+        worked !== total) ||
         (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal))
     )
       issues.push(
@@ -433,7 +469,7 @@ export async function downloadAttendanceTemplate() {
           "Use the shift start date and choose Day Shift or Night Shift. Night Shift remarks propose a shift for review.",
         ],
         [
-          "If entering both, the hours must match the shift span less unpaid breaks. Enter total break in minutes. A gap between shifts counts towards the break.",
+          "If entering both, hours must match the effective shift policy. For a paid Night Shift break, enter only the actual start and checkout. Break punches and duration can be left blank.",
         ],
         [
           "Supply actual start and end, reported hours, or both. Night Shift clocks after midnight belong to the next calendar day.",

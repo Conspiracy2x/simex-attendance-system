@@ -35,12 +35,14 @@ export function EmployeeProfile({
   site,
   team,
   onEdit,
+  onWorkSettings,
   onClose,
 }: {
   employee: Employee;
   site: Site;
   team: string;
   onEdit?: () => void;
+  onWorkSettings?: () => void;
   onClose: () => void;
 }) {
   const payroll = usePayrollAccess();
@@ -87,6 +89,7 @@ export function EmployeeProfile({
               site={site}
               team={team}
               {...(onEdit ? { onEdit } : {})}
+              {...(onWorkSettings ? { onWorkSettings } : {})}
             />
           </TabsContent>
           <TabsContent value="attendance" className="mt-4">
@@ -108,11 +111,13 @@ function EmployeeInfo({
   site,
   team,
   onEdit,
+  onWorkSettings,
 }: {
   employee: Employee;
   site: Site;
   team: string;
   onEdit?: () => void;
+  onWorkSettings?: () => void;
 }) {
   const { transferSites: sites } = useSiteOffice();
   const profile = (employee.profile_details ?? {}) as ProfileDetails;
@@ -143,6 +148,11 @@ function EmployeeInfo({
       <section className="grid gap-3 rounded-lg border bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">Personal information</h3>
+          {onWorkSettings && (
+            <Button variant="outline" onClick={onWorkSettings}>
+              Working arrangements
+            </Button>
+          )}
           {onEdit && (
             <Button variant="outline" onClick={onEdit}>
               Edit employee

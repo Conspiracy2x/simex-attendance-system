@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { employeeShiftPolicy } from "@/lib/employee-work-policy";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
@@ -6,7 +7,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { resolvePolicy } from "@/lib/attendance-rules";
-import { resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
+import { resolveShiftTimeline } from "@/lib/site-shifts";
 import { manualWorkMinutes } from "@/lib/manual-work-minutes";
 import { HISTORICAL_STATUSES } from "./historical-types";
 import { evaluatePayroll, type PayrollEvidence } from "./evaluate";
@@ -243,10 +244,11 @@ export const previewManualDaySalary = createServerFn({ method: "POST" })
       oo: data.row.punches.oo ?? null,
     };
     const shift = data.row.shiftType ?? "day";
-    const policy = shiftPolicy(resolvePolicy(day.attendancePolicy), shift);
-    const amounts = punches
-      ? manualWorkMinutes(resolveShiftTimeline(punches, shift), policy, data.row.breakMinutes)
-      : data.row;
+    const policy = employeeShiftPolicy(resolvePolicy(day.attendancePolicy), shift, day.workPolicy);
+    const amounts =
+      punches && day.workPolicy?.method !== "recorded"
+        ? manualWorkMinutes(resolveShiftTimeline(punches, shift), policy, data.row.breakMinutes)
+        : data.row;
     if (
       !amounts ||
       amounts.regularMinutes + amounts.additionalMinutes + amounts.overtimeMinutes > 1440

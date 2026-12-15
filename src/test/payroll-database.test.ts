@@ -2480,3 +2480,254 @@ it("checks adjacent work dates and preserves recorded evidence during an audited
     ),
   ).toBe(1);
 });
+
+it("uses the effective paid-break policy for two-punch imports, manual attendance and live QR", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261215120000_site_shift_paid_breaks.sql", "utf8"),
+  );
+  const paid = JSON.stringify({ nightBreakPaid: true });
+  for (const [checkout, overtime] of [
+    [240, 0],
+    [300, 60],
+    [360, 120],
+    [420, 180],
+  ]) {
+    expect(
+      await query(
+        "select payroll_private.site_shift_work_minutes(jsonb_build_object('mi',1200,'fo',$1::int),$2,'night',null) as value",
+        [checkout, paid],
+      ),
+    ).toEqual([480, 0, overtime, 1440 + checkout!, 1200, null]);
+  }
+  expect(
+    await query(
+      'select payroll_private.site_shift_work_minutes(\'{"mi":1200,"mo":0,"ai":60,"fo":300}\',\'{}\',\'night\',60) as value',
+    ),
+  ).toEqual([480, 0, 0, 1740, 1200, 60]);
+  expect(
+    await query(
+      'select payroll_private.site_shift_work_minutes(\'{"mi":1200,"mo":0,"ai":60,"fo":240}\',$1,\'night\',60) as value',
+      [paid],
+    ),
+  ).toEqual([480, 0, 0, 1680, 1200, 60]);
+  expect(
+    await query(
+      'select payroll_private.site_shift_work_minutes(\'{"mi":420,"mo":720,"ai":840,"fo":1020}\',\'{"dayBreakPaid":true}\',\'day\',null) as value',
+    ),
+  ).toEqual([600, 0, 0, 1020, 420, 120]);
+
+  const subject = "00000000-0000-4000-8000-000000002052";
+  const period = "2021-01-01";
+  const date = "2021-01-11";
+  await db.query(
+    "insert into public.site_policy_versions(site_id,policy,working_days,effective_from) values ($1,$2,array[0,1,2,3,4,5,6],$3)",
+    [site, paid, period],
+  );
+  await role(developer);
+  const check = (action: string, rows: object[]) =>
+    query<Array<{ issue: string | null; hours: unknown }>>(
+      "select public.historical_attendance_request($1,$2,$3,$4) as value",
+      [site, period, action, JSON.stringify(rows)],
+    );
+  const base = {
+    employeeId: subject,
+    shiftType: "night",
+    date,
+    status: "present",
+    punches: { mi: 1200, fo: 420 },
+    regularMinutes: 480,
+    overtimeMinutes: 180,
+    additionalMinutes: 0,
+  };
+  expect(await check("check_excel", [{ ...base, importMode: "use_hours" }])).toEqual([
+    { issue: null, hours: expect.objectContaining({ regularMinutes: 480, overtimeMinutes: 180 }) },
+  ]);
+  const manual = { ...base, date: "2021-01-08", remarks: "Confirmed original punch times" };
+  expect(await check("manual_check", [manual])).toEqual([null]);
+  expect(await check("manual_save", [manual])).toEqual({ saved: 1 });
+  await db.exec("reset role");
+  expect(
+    await query(
+      "select jsonb_build_array(regular_minutes,overtime_minutes,actual_break_minutes) as value from payroll_private.historical_attendance where employee_id=$1 and work_date=$2",
+      [subject, manual.date],
+    ),
+  ).toEqual([480, 180, null]);
+  const signature =
+    "public.submit_site_shift_attendance(uuid,uuid,uuid,text,text,uuid[],double precision,double precision,double precision,text[],integer,text,date)";
+  const rpc = await query<string>(
+    `select pg_get_functiondef('${signature}'::regprocedure) as value`,
+  );
+  const fixedClock = async (clock: string) => {
+    await db.exec("reset role");
+    await db.exec(rpc.replaceAll("now()", `'${clock}'::timestamptz`));
+    await role(developer);
+  };
+  const live = (ref: number, event: string) =>
+    query(
+      "select public.submit_site_shift_attendance($1,$2,null,'qr',$3,$4,23.8,90.4,5,array[]::text[],10,'night',$5) as value",
+      [`00000000-0000-4000-8000-0000000020${ref}`, site, event, [subject], date],
+    );
+  await fixedClock("2021-01-11 20:00+06");
+  expect(await live(81, "morning_in")).toMatchObject({ recorded: 1, gps_verified: true });
+  await fixedClock("2021-01-12 04:00+06");
+  expect(await live(82, "final_out")).toMatchObject({ recorded: 1, gps_verified: true });
+  const rows = await query<unknown[][]>("select public.attendance_days($1,$1,$2,$3) as value", [
+    date,
+    site,
+    subject,
+  ]);
+  expect(rows[0]?.slice(0, 8)).toEqual([
+    subject,
+    date,
+    Date.parse("2021-01-11T20:00:00+06:00") / 1000,
+    null,
+    null,
+    Date.parse("2021-01-12T04:00:00+06:00") / 1000,
+    false,
+    expect.any(Object),
+  ]);
+  await db.exec("reset role");
+  await db.exec(rpc);
+});
+
+it("uses dated employee work policies, preserves recorded splits, and audits approved exceptions", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261215130000_employee_work_policies.sql", "utf8"),
+  );
+  const engineer = "00000000-0000-4000-8000-000000002052";
+  const guard = "00000000-0000-4000-8000-000000002054";
+  const period = "2021-02-01";
+  const fixed = {
+    method: "fixed",
+    overtime: "manual",
+    night: { start: "20:00", breakStart: "00:00", breakEnd: "01:00", end: "05:00", paid: true },
+  };
+  const recorded = { method: "recorded", overtime: "manual" };
+  const configure = (ids: string[], policy: object) =>
+    query("select public.save_employee_work_policy($1,$2,$3,$4) as value", [
+      site,
+      ids,
+      period,
+      JSON.stringify(policy),
+    ]);
+  await role(manager);
+  await expect(configure([engineer], fixed)).rejects.toThrow(/administrator/);
+  await role(developer);
+  expect(await configure([engineer], fixed)).toBe(1);
+  expect(await configure([guard], recorded)).toBe(1);
+  const versions = () =>
+    query<Array<{ employeeId: string; policy: unknown }>>(
+      "select public.site_employee_work_policies($1,$2,$2) as value",
+      [site, period],
+    );
+  expect(await versions()).toEqual([
+    expect.objectContaining({ employeeId: engineer, policy: fixed }),
+    expect.objectContaining({ employeeId: guard, policy: recorded }),
+  ]);
+  const date = "2021-02-08";
+  const fixedRow = {
+    employeeId: engineer,
+    date,
+    status: "present",
+    shiftType: "night",
+    punches: { mi: 1200, fo: 300 },
+    regularMinutes: 480,
+    additionalMinutes: 0,
+    overtimeMinutes: 0,
+    importMode: "use_hours",
+  };
+  const guardRow = {
+    ...fixedRow,
+    employeeId: guard,
+    punches: { mi: 1200, fo: 420 },
+    regularMinutes: 480,
+    additionalMinutes: 90,
+    overtimeMinutes: 90,
+  };
+  const check = (action: string, rows: object[]) =>
+    query("select public.historical_attendance_request($1,$2,$3,$4) as value", [
+      site,
+      period,
+      action,
+      JSON.stringify(rows),
+    ]);
+  expect(await check("check_excel", [fixedRow, guardRow])).toEqual([
+    { issue: null, hours: expect.objectContaining({ regularMinutes: 480, overtimeMinutes: 0 }) },
+    {
+      issue: null,
+      hours: expect.objectContaining({
+        regularMinutes: 480,
+        additionalMinutes: 90,
+        overtimeMinutes: 90,
+      }),
+    },
+  ]);
+  expect(await check("check_excel", [{ ...guardRow, regularMinutes: 700 }])).toEqual([
+    { issue: expect.stringContaining("attendance span"), hours: null },
+  ]);
+  expect(await check("save", [fixedRow, guardRow])).toEqual({ saved: 2 });
+  const decide = (minutes: number, reason: string) =>
+    query("select public.decide_site_employee_overtime($1,$2,$3,$4,'approved',$5) as value", [
+      site,
+      guard,
+      date,
+      minutes,
+      reason,
+    ]);
+  await expect(decide(90, "")).rejects.toThrow(/reason/);
+  await expect(decide(91, "Reviewed guard register")).rejects.toThrow(/eligible minutes/);
+  await decide(90, "Reviewed guard register");
+  await db.exec("reset role");
+  expect(
+    await query(
+      "select reason as value from public.overtime_approvals where employee_id=$1 and work_date=$2",
+      [guard, date],
+    ),
+  ).toBe("Reviewed guard register");
+  expect(
+    await query("select payroll_private.employee_work_policy($1,$2,'2021-01-31') as value", [
+      site,
+      guard,
+    ]),
+  ).toBeNull();
+  await role(developer);
+  expect(
+    await query("select public.save_employee_work_policy($1,$2,'2021-02-10',$3) as value", [
+      site,
+      [engineer],
+      JSON.stringify({ ...fixed, night: { ...fixed.night, start: "19:00" } }),
+    ]),
+  ).toBe(1);
+  await db.exec("reset role");
+  const signature =
+    "public.submit_site_shift_attendance(uuid,uuid,uuid,text,text,uuid[],double precision,double precision,double precision,text[],integer,text,date)";
+  const rpc = await query<string>(
+    `select pg_get_functiondef('${signature}'::regprocedure) as value`,
+  );
+  const fixClock = async (clock: string) => {
+    await db.exec("reset role");
+    await db.exec(rpc.replaceAll("now()", `'${clock}'::timestamptz`));
+    await role(developer);
+  };
+  const live = (ref: number, event: string) =>
+    query(
+      "select public.submit_site_shift_attendance($1,$2,null,'qr',$3,$4,23.8,90.4,5,array[]::text[],10,'night','2021-02-10') as value",
+      [`00000000-0000-4000-8000-0000000020${ref}`, site, event, [engineer]],
+    );
+  await fixClock("2021-02-10 19:00+06");
+  expect(await live(91, "morning_in")).toMatchObject({ recorded: 1, gps_verified: true });
+  await fixClock("2021-02-11 06:00+06");
+  expect(await live(92, "final_out")).toMatchObject({ recorded: 1, gps_verified: true });
+  await db.exec("reset role");
+  await db.exec(rpc);
+  await role(developer);
+  const approveEngineer = (minutes: number) =>
+    query(
+      "select public.decide_site_employee_overtime($1,$2,'2021-02-10',$3,'approved','Exceptional night work') as value",
+      [site, engineer, minutes],
+    );
+  await expect(approveEngineer(61)).rejects.toThrow(/eligible minutes/);
+  await approveEngineer(60);
+});

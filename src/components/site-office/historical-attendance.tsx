@@ -1,3 +1,5 @@
+import { monthRange } from "@/lib/site-office";
+import { workPolicyOn } from "@/lib/employee-work-policy";
 import { ImportIssues } from "./import-review-controls";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -198,7 +200,7 @@ function HistoryReview({
     queryKey: [...scope, "history-saved", month],
     queryFn: () => historyRequest<SavedHistory[]>(site, month, "saved"),
   });
-  const calendar = useCalendar(site, `${month}-01`, today);
+  const calendar = useCalendar(site, `${month}-01`, monthRange(month).to);
   const rows = useMemo(
     () =>
       reviewAttendanceDrafts(
@@ -208,6 +210,7 @@ function HistoryReview({
         today,
         importMode,
         (date) => rulesForDate(calendar.data?.versions ?? [], date).policy,
+        (worker, date) => workPolicyOn(calendar.data?.workPolicies, worker, date),
       ),
     [drafts, roster.data, month, today, importMode, calendar.data],
   );
