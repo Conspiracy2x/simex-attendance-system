@@ -4,6 +4,7 @@ import {
   summarizeDay,
   type DayContext,
   type DayEvents,
+  type ShiftType,
   type Policy,
 } from "@/lib/attendance-rules";
 
@@ -49,6 +50,7 @@ export interface PayrollPolicy {
 
 export interface PayrollDayInput {
   date: string;
+  shiftType?: ShiftType;
   events: DayEvents;
   siteId?: string;
   payrollPolicy?: PayrollPolicy;
@@ -132,7 +134,11 @@ export function calculatePayroll(input: {
       seenDates.add(date);
       const policy = day.payrollPolicy ?? input.policy;
       if (!policy.confirmed) issues.push("Payroll policy requires management confirmation.");
-      const rate = policy.overtime.rate;
+      const isNight = day.shiftType === "night" || day.historical?.shiftType === "night";
+      const normalRateOvertime = isNight || day.attendancePolicy.normalRateOvertime === true;
+      const rate = normalRateOvertime
+        ? { kind: "multiplier" as const, basisPoints: 10_000 }
+        : policy.overtime.rate;
       const overtimeValid =
         rate.kind === "fixed" ? rate.hourly >= 0n : quantity(rate.basisPoints, 1, 100_000);
       if (!overtimeValid) issues.push("Invalid overtime rate.");
@@ -167,7 +173,7 @@ export function calculatePayroll(input: {
         workbookValidated ? [] : [events.mi, events.mo, events.ai, events.fo]
       ).filter((value): value is number => value !== null);
       if (
-        validTimes.some((value) => !quantity(value, 0, 1_440)) ||
+        validTimes.some((value) => !quantity(value, 0, isNight ? 2_879 : 1_440)) ||
         validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||
         attendance.missing.length ||
         attendance.exceedsMax ||
@@ -192,15 +198,21 @@ export function calculatePayroll(input: {
         (historical?.overtimeReviewed
           ? { status: "approved", minutes: historical.overtimeMinutes }
           : undefined);
+      const shiftApproval = isNight || (historical?.source === "excel" && !!historical.shiftType);
+      const overtimeNeedsApproval =
+        shiftApproval ||
+        policy.overtime.approvalRequired ||
+        policy.overtime.eligibility === "approved_minutes";
       const upper =
-        policy.overtime.eligibility === "attendance_policy"
+        shiftApproval || policy.overtime.eligibility === "attendance_policy"
           ? eligibleOvertimeMinutes
           : actualMinutes;
       const approvedMinutes = approval?.status === "approved" ? approval.minutes : 0;
       if (!quantity(approvedMinutes, 0, upper))
         issues.push(`${date}: overtime approval exceeds eligible work.`);
       if (
-        (policy.overtime.approvalRequired ||
+        (shiftApproval ||
+          policy.overtime.approvalRequired ||
           (historical && policy.overtime.eligibility === "approved_minutes")) &&
         eligibleOvertimeMinutes > 0 &&
         !approval
@@ -208,17 +220,18 @@ export function calculatePayroll(input: {
         issues.push(`${date}: overtime approval is pending.`);
       const payableOvertimeMinutes = !overtimeValid
         ? 0
-        : policy.overtime.approvalRequired || policy.overtime.eligibility === "approved_minutes"
+        : overtimeNeedsApproval
           ? quantity(approvedMinutes, 0, upper)
             ? approvedMinutes
             : 0
           : eligibleOvertimeMinutes;
 
-      const additionalMinutes = Math.max(
-        (historical?.additionalMinutes ?? 0) + eligibleOvertimeMinutes,
+      const nonRegularMinutes = Math.max(
+        (historical?.additionalMinutes ?? attendance.additional ?? 0) + eligibleOvertimeMinutes,
         payableOvertimeMinutes,
       );
-      const regularMinutes = actualMinutes - additionalMinutes;
+      const regularMinutes = actualMinutes - nonRegularMinutes;
+      const additionalMinutes = Math.max(0, nonRegularMinutes - eligibleOvertimeMinutes);
       const leaveUnits = context.leave === "full" ? 2 : context.leave === "half" ? 1 : 0;
       const workedUnits = status === "present" ? 2 : status === "half_day" ? 1 : 0;
       const leaveCredit =
@@ -228,7 +241,10 @@ export function calculatePayroll(input: {
       const payableDayUnits = workedUnits + leaveCredit + holidayCredit;
       const regularPayableMinutes =
         regularMinutes +
-        (policy.payAdditionalAtRegularRate ? additionalMinutes - payableOvertimeMinutes : 0);
+        (policy.payAdditionalAtRegularRate
+          ? nonRegularMinutes -
+            Math.max(payableOvertimeMinutes, shiftApproval ? eligibleOvertimeMinutes : 0)
+          : 0);
       const creditMinutes = roundRatio(
         BigInt((leaveCredit + holidayCredit) * salary.standardDailyMinutes),
         2n,
@@ -242,7 +258,7 @@ export function calculatePayroll(input: {
       const dailyNumerator = salary.dailyRate ?? salary.monthlyBasic;
       const dailyDenominator = salary.dailyRate === undefined ? BigInt(salary.salaryDays) : 1n;
       const key = JSON.stringify([salary.id]);
-      const overtimeKey = JSON.stringify([salary.id, policy.versionId]);
+      const overtimeKey = JSON.stringify([salary.id, policy.versionId, normalRateOvertime]);
       let regularEarnings: Money;
       switch (basis) {
         case "monthly":
@@ -269,8 +285,9 @@ export function calculatePayroll(input: {
         basis === "monthly"
           ? round(`${key}:absence`, dailyNumerator * BigInt(absentUnits), dailyDenominator * 2n)
           : 0n;
-      const overtimeOverride =
-        salary.overtimeHourlyRate ?? (rate.kind === "fixed" ? rate.hourly : undefined);
+      const overtimeOverride = normalRateOvertime
+        ? undefined
+        : (salary.overtimeHourlyRate ?? (rate.kind === "fixed" ? rate.hourly : undefined));
       const overtimeEarnings = !overtimeValid
         ? 0n
         : overtimeOverride !== undefined
@@ -308,6 +325,9 @@ export function calculatePayroll(input: {
           siteId: day.siteId,
           payrollPolicyId: policy.versionId,
           status,
+          ...(day.shiftType || day.historical?.shiftType
+            ? { shiftType: isNight ? ("night" as const) : ("day" as const) }
+            : {}),
           ...(day.historical
             ? { attendanceSource: day.historical.source ?? "historical" }
             : validTimes.length

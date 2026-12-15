@@ -6,6 +6,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { resolvePolicy } from "@/lib/attendance-rules";
+import { resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
 import { manualWorkMinutes } from "@/lib/manual-work-minutes";
 import { HISTORICAL_STATUSES } from "./historical-types";
 import { evaluatePayroll, type PayrollEvidence } from "./evaluate";
@@ -19,6 +20,7 @@ const payrollRequest = payrollTarget.extend({
     .array(
       z.object({
         date: z.iso.date(),
+        shiftType: z.enum(["day", "night"]).nullish(),
         regularMinutes: z.number().int().min(0).max(1440),
         additionalMinutes: z.number().int().min(0).max(1440),
         overtimeMinutes: z.number().int().min(0).max(1440),
@@ -190,6 +192,8 @@ export const previewManualDaySalary = createServerFn({ method: "POST" })
       employeeId: z.uuid(),
       row: z.object({
         date: z.iso.date(),
+        shiftType: z.enum(["day", "night"]).nullish(),
+        breakMinutes: z.number().int().min(0).max(1439).nullish(),
         status: z.enum(HISTORICAL_STATUSES),
         regularMinutes: z.number().int().min(0).max(1440),
         additionalMinutes: z.number().int().min(0).max(1440),
@@ -238,8 +242,10 @@ export const previewManualDaySalary = createServerFn({ method: "POST" })
       oi: data.row.punches.oi ?? null,
       oo: data.row.punches.oo ?? null,
     };
+    const shift = data.row.shiftType ?? "day";
+    const policy = shiftPolicy(resolvePolicy(day.attendancePolicy), shift);
     const amounts = punches
-      ? manualWorkMinutes(punches, resolvePolicy(day.attendancePolicy))
+      ? manualWorkMinutes(resolveShiftTimeline(punches, shift), policy, data.row.breakMinutes)
       : data.row;
     if (
       !amounts ||

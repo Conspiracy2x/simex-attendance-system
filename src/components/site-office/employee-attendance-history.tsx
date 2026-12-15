@@ -5,7 +5,8 @@ import { PanelError, PanelLoading } from "@/components/developer/panel-states";
 import { Button } from "@/components/ui/button";
 import {
   datesBetween,
-  formatClock,
+  formatShiftClock,
+  SHIFT_LABELS,
   formatDate,
   formatDuration,
   STATUS_TEXT,
@@ -38,6 +39,7 @@ interface AttendanceEntry {
   date: string;
   status: string;
   source: string;
+  shiftType?: "day" | "night" | undefined;
   regular: number;
   additional: number;
   overtime: number;
@@ -136,6 +138,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
         date,
         status,
         source: sources[day.source ?? ""] ?? "—",
+        shiftType: day.shiftType,
         regular: day.regular,
         additional: day.additional ?? 0,
         overtime: day.overtime,
@@ -174,7 +177,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
     }),
     { present: 0, absent: 0, leave: 0, late: 0, regular: 0, additional: 0, overtime: 0 },
   );
-  const time = (value: number | null) => (value === null ? "—" : formatClock(value));
+  const time = (value: number | null) => (value === null ? "—" : formatShiftClock(value));
   const duration = (row: AttendanceEntry) => row.regular + row.additional + row.overtime;
   async function download() {
     try {
@@ -200,6 +203,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
           "Final out",
           "Overtime in",
           "Overtime out",
+          "Shift Type",
         ],
         rows: rows.map((row) => [
           row.date,
@@ -215,6 +219,8 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
           row.breakMinutes,
           row.remarks ?? "",
           ...row.events.map(([, value]) => time(value)),
+          ...Array<string>(6 - row.events.length).fill(""),
+          row.shiftType ? SHIFT_LABELS[row.shiftType] : "",
         ]),
         totals: [
           "Total",
@@ -400,13 +406,14 @@ function InputMonth({
 function DayDetails({ row }: { row: AttendanceEntry }) {
   if (row.source === "—" && !row.remarks) return <span className="block h-2" />;
   const fields = [
+    ...(row.shiftType ? [["Shift Type", SHIFT_LABELS[row.shiftType]]] : []),
     ["Regular", formatDuration(row.regular)],
     ["Additional", formatDuration(row.additional)],
     ["Overtime", formatDuration(row.overtime)],
     ["Late", formatDuration(row.late)],
     ["Early departure", formatDuration(row.early)],
     ["Break", row.breakMinutes === null ? "—" : formatDuration(row.breakMinutes)],
-    ...row.events.map(([label, value]) => [label, value === null ? "—" : formatClock(value)]),
+    ...row.events.map(([label, value]) => [label, value === null ? "—" : formatShiftClock(value)]),
   ];
   return (
     <details className="text-sm">

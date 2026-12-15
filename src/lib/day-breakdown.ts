@@ -14,6 +14,8 @@ import {
   type Policy,
 } from "./attendance-rules";
 
+import { shiftPolicy } from "./site-shifts";
+
 export const DAY_FILTERS = {
   all: "Everyone",
   present: "Present",
@@ -46,11 +48,15 @@ export interface DayFacts {
 }
 export type Summary = DaySummary & {
   events: DayEvents;
+  shiftType?: "day" | "night";
+  shiftNowMinutes?: number;
   source?: "manual" | "excel" | "automated" | "corrected" | "head_office" | "head_office_excel";
 };
 
 /** Live facts about a worker's day. `nowMinutes` is null for a date that is already over. */
-export function dayFacts(s: Summary, policy: Policy, nowMinutes: number | null): DayFacts {
+export function dayFacts(s: Summary, basePolicy: Policy, clockMinutes: number | null): DayFacts {
+  const policy = shiftPolicy(basePolicy, s.shiftType ?? "day");
+  const nowMinutes = s.shiftNowMinutes ?? clockMinutes;
   const today = nowMinutes !== null;
   const ev = s.events;
   const session = today ? currentSession(nowMinutes, policy) : null;
@@ -64,7 +70,10 @@ export function dayFacts(s: Summary, policy: Policy, nowMinutes: number | null):
     late: s.lateMorning + s.lateAfternoon,
     working: today && isCheckedIn(ev),
     onBreak: today && isOnBreak(ev),
-    overtime: today ? liveOvertime(ev, nowMinutes, policy) : s.overtime,
+    overtime:
+      today && ev.fo === null && s.source !== "manual" && s.source !== "excel"
+        ? liveOvertime(ev, nowMinutes, policy)
+        : s.overtime,
     overtimeRunning: today && ev.fo === null && liveOvertime(ev, nowMinutes, policy) > 0,
     missing: today ? missingSoFar(ev, nowMinutes, policy) : s.missing,
     waiting:

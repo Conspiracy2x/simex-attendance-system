@@ -16,7 +16,6 @@ export const IMPORT_HEADERS = [
   "Name",
   "Designation",
   "Staff Type",
-  "Department",
   "Employment Type",
   "Mobile",
   "Joining Date",
@@ -32,7 +31,6 @@ export interface ImportRow {
   full_name: string;
   designation: string;
   staff_type?: string;
-  department: string;
   employment_type: EmploymentType;
   mobile_number: string;
   joining_date: string | null;
@@ -44,6 +42,7 @@ export type ImportValues = Record<(typeof IMPORT_HEADERS)[number], string>;
 export interface ImportDraft {
   line: number;
   values: ImportValues;
+  legacyDepartment?: string;
 }
 
 export interface ImportEntry extends ImportDraft {
@@ -184,7 +183,14 @@ export function readImportDrafts(table: readonly (readonly string[])[]): ImportD
   });
   if (line < 0) throw new Error('Find a heading row containing "Employee ID" and "Name".');
   const header = headings(table[line] ?? []);
-  const columns = IMPORT_HEADERS.map((name) => header.indexOf(name.toLowerCase()));
+  const columns = IMPORT_HEADERS.map((name) =>
+    name === "Staff Type"
+      ? (["staff type", "staff", "stuff"]
+          .map((alias) => header.indexOf(alias))
+          .find((index) => index >= 0) ?? -1)
+      : header.indexOf(name.toLowerCase()),
+  );
+  const legacyColumn = header.indexOf("department");
   if (columns[1] === -1) throw new Error('Line 1 must contain the column title "Name".');
   return table.flatMap((row, i) =>
     i <= line ||
@@ -195,6 +201,7 @@ export function readImportDrafts(table: readonly (readonly string[])[]): ImportD
       : [
           {
             line: i + 1,
+            ...(row[legacyColumn]?.trim() ? { legacyDepartment: row[legacyColumn].trim() } : {}),
             values: Object.fromEntries(
               IMPORT_HEADERS.map((name, col) => [name, row[columns[col] ?? -1]?.trim() ?? ""]),
             ) as ImportValues,
@@ -294,7 +301,6 @@ export function validateImport(
       full_name: name,
       designation: values.Designation.trim().slice(0, 80),
       ...(staffType ? { staff_type: staffType } : {}),
-      department: values.Department.trim().slice(0, 80),
       employment_type: type,
       mobile_number: mobile || "",
       ...(Object.keys(profile).length ? { profile_details: profile } : {}),

@@ -50,6 +50,7 @@ interface Row extends Notice {
  */
 export function QrAttendance({
   site,
+  shiftType,
   event,
   policy,
   date,
@@ -63,6 +64,7 @@ export function QrAttendance({
   onClose,
 }: {
   site: Site;
+  shiftType: "day" | "night";
   event: EventType;
   policy: Policy;
   date: string;
@@ -113,6 +115,7 @@ export function QrAttendance({
     gate,
     sound,
     site,
+    shiftType,
     date,
     pendingIds,
   };
@@ -153,6 +156,7 @@ export function QrAttendance({
       const saved = await queue.enqueue({
         id: crypto.randomUUID(),
         siteId: c.site.id,
+        ...(c.shiftType === "night" ? { shiftType: c.shiftType } : {}),
         date: c.date,
         teamId: null,
         mode: "qr",

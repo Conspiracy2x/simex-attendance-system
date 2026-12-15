@@ -1,3 +1,4 @@
+import { nextWorkDate } from "@/lib/site-shifts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
@@ -36,6 +37,7 @@ import {
 } from "@/lib/attendance-rules";
 import {
   fetchCorrections,
+  fetchDays,
   fetchEmployees,
   fetchStaff,
   friendlyError,
@@ -195,6 +197,14 @@ function CorrectionDialog({
   const [event, setEvent] = useState<EventType>("final_out");
   const [action, setAction] = useState<"set" | "remove">("set");
   const [time, setTime] = useState("17:00");
+  const [followingDay, setFollowingDay] = useState(false);
+  const attendance = useQuery({
+    queryKey: [...soKeys.days(site.id, date, date), "correction", employeeId],
+    queryFn: () => fetchDays(date, date, site.id, employeeId),
+    enabled: !!employeeId && !!date,
+  });
+  const night = attendance.data?.[0]?.shiftType === "night";
+
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -212,7 +222,10 @@ function CorrectionDialog({
       work_date: date,
       event,
       remove: action === "remove",
-      proposed_time: action === "set" ? dhakaInstant(date, time) : null,
+      proposed_time:
+        action === "set"
+          ? dhakaInstant(night && followingDay ? nextWorkDate(date, 1) : date, time)
+          : null,
       reason: reason.trim(),
       requested_by: access.userId,
     });
@@ -287,6 +300,16 @@ function CorrectionDialog({
           {action === "set" ? (
             <Field label="Correct time (Bangladesh)" htmlFor="cor-time">
               <TimeField id="cor-time" label="Correct time" value={time} onChange={setTime} />
+              {night && (
+                <label className="flex min-h-10 items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={followingDay}
+                    onChange={(event) => setFollowingDay(event.target.checked)}
+                  />
+                  Night Shift punch is on the following calendar day
+                </label>
+              )}
             </Field>
           ) : null}
           <Field label="Reason" htmlFor="cor-reason" className="sm:col-span-2">

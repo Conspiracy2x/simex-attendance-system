@@ -170,11 +170,6 @@ function EmployeeInfo({
         <h3 className="font-semibold">Employment information</h3>
         <Details
           fields={[
-            [
-              "Department",
-              employee.department ||
-                (site.department === "head_office" ? "Head Office" : "Site Office"),
-            ],
             ["Work location", site.name],
             ["Team", team],
             ["Staff Type", employee.staff_type ?? ""],

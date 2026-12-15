@@ -66,7 +66,14 @@ export async function fetchManualRoster(site: string, date: string) {
     p_action: "manual_roster",
   });
   if (error) throw new Error(error.message);
-  return data as { id: string; name: string; code: string; teamId: string | null }[];
+  return data as {
+    id: string;
+    name: string;
+    code: string;
+    teamId: string | null;
+    staffType?: string | null;
+    designation?: string;
+  }[];
 }
 
 export async function submitManualAttendance(

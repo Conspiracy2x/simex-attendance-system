@@ -2,6 +2,7 @@
 // person's own access, so the database decides which sites and workers come back.
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
+import { nextWorkDate, resolveShiftTimeline, shiftPolicy, shiftClosingMinute } from "./site-shifts";
 import { fetchReviewedDays, workbookShiftSpan, type ReviewedDay } from "./reviewed-attendance";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -246,6 +247,7 @@ export async function fetchTimeline(employeeId: string, date: string): Promise<T
 }
 
 export interface DayRow extends DayEvents {
+  shiftType?: "day" | "night";
   employeeId: string;
   date: string;
   corrected: boolean;
@@ -314,6 +316,7 @@ export async function fetchDays(
       ai: m(r[4]),
       fo: m(r[5]),
       corrected: r[6] === true,
+      shiftType: r[8] === "night" ? "night" : "day",
       ...(identity &&
       typeof identity === "object" &&
       !Array.isArray(identity) &&
@@ -341,6 +344,7 @@ export async function fetchDays(
         date: row.date,
         corrected: false,
         reviewed: row,
+        shiftType: row.shiftType === "night" ? "night" : "day",
       });
   }
   return out;
@@ -392,12 +396,20 @@ export function summarize(
   corrected: boolean;
   source?: "manual" | "excel" | "automated" | "corrected" | "head_office" | "head_office_excel";
   remarks?: string;
+  shiftType?: "day" | "night";
+  shiftNowMinutes?: number;
   additional?: number;
   overtimeStart?: number | null;
   overtimeEnd?: number | null;
 } {
   const row = days.get(dayKey(employeeId, date));
   const rules = rulesForDate(cal.versions, date);
+  const shift = row?.shiftType ?? "day";
+  const policy = shiftPolicy(rules.policy, shift);
+  const yesterdayNight =
+    shift === "night" &&
+    date === nextWorkDate(now.date, -1) &&
+    now.minutes + 1440 < shiftClosingMinute(policy);
   const ctx = dayContext({
     date,
     employeeId,
@@ -405,12 +417,15 @@ export function summarize(
     workingDays: rules.workingDays,
     holidays: cal.holidays,
     leaves: cal.leaves,
-    today: now.date,
-    nowMinutes: now.minutes,
-    policy: rules.policy,
+    today: yesterdayNight ? date : now.date,
+    nowMinutes: yesterdayNight ? now.minutes + 1440 : now.minutes,
+    policy,
   });
-  const events: DayEvents = row ? { mi: row.mi, mo: row.mo, ai: row.ai, fo: row.fo } : NO_EVENTS;
-  const result = summarizeDay(events, rules.policy, ctx);
+  const clockEvents: DayEvents = row
+    ? { mi: row.mi, mo: row.mo, ai: row.ai, fo: row.fo }
+    : NO_EVENTS;
+  const events = row?.reviewed ? resolveShiftTimeline(clockEvents, shift) : clockEvents;
+  const result = summarizeDay(events, policy, ctx);
   const reviewed = row?.reviewed;
   if (reviewed) {
     const workbookPunches = reviewed.punches?.workbookValidated ? reviewed.punches : null;
@@ -423,7 +438,7 @@ export function summarize(
             additional: reviewed.additionalMinutes,
             exceedsMax:
               reviewed.regularMinutes + reviewed.additionalMinutes + reviewed.overtimeMinutes >
-              rules.policy.maxDailyMinutes,
+              policy.maxDailyMinutes,
             overtimeStart: reviewed.punches?.oi ?? null,
             overtimeEnd: reviewed.punches?.oo ?? null,
             overtime: reviewed.overtimeMinutes,
@@ -436,9 +451,12 @@ export function summarize(
     return {
       ...result,
       ...amounts,
-      ...(workbookSpan
-        ? { breakMinutes: Math.max(workbookSpan.gap, workbookPunches?.breakMinutes ?? 0) }
-        : {}),
+      shiftType: shift,
+      ...(reviewed.shiftType
+        ? { breakMinutes: reviewed.breakMinutes ?? null }
+        : workbookSpan
+          ? { breakMinutes: Math.max(workbookSpan.gap, workbookPunches?.breakMinutes ?? 0) }
+          : {}),
       ...(reviewed.office
         ? {
             lateMorning: reviewed.office.lateMinutes,
@@ -461,6 +479,8 @@ export function summarize(
   return {
     ...result,
     events,
+    ...(row ? { shiftType: shift } : {}),
+    ...(yesterdayNight ? { shiftNowMinutes: now.minutes + 1440 } : {}),
     corrected: row?.corrected ?? false,
     ...(row ? { source: row.corrected ? ("corrected" as const) : ("automated" as const) } : {}),
   };

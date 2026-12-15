@@ -117,3 +117,27 @@ describe("employee spreadsheet import", () => {
     expect(result.missingTeams.size).toBe(12);
   });
 });
+
+it("keeps legacy Department separate and recognizes Staff and Stuff headings", () => {
+  const [explicit] = readImportDrafts([
+    ["Employee ID", "Name", "Designation", "Staff", "Department"],
+    ["0007", "Synthetic worker", "Supervisor", "Rigger", "Mechanical"],
+  ]);
+  expect(explicit).toMatchObject({
+    values: { "Employee ID": "0007", "Staff Type": "Rigger", Designation: "Supervisor" },
+    legacyDepartment: "Mechanical",
+  });
+  const [legacy] = readImportDrafts([
+    ["Employee ID", "Name", "Designation", "Department"],
+    ["0008", "Synthetic worker", "Safety Officer", "Civil"],
+  ]);
+  expect(legacy).toMatchObject({
+    values: { "Staff Type": "", Designation: "Safety Officer" },
+    legacyDepartment: "Civil",
+  });
+  const [stuff] = readImportDrafts([
+    ["Employee ID", "Name", "Stuff"],
+    ["0009", "Synthetic worker", "Welder"],
+  ]);
+  expect(stuff?.values["Staff Type"]).toBe("Welder");
+});

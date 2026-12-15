@@ -46,6 +46,7 @@ export type NewImportEmployee = {
   code: string;
   type: EmploymentType;
   designation: string;
+  staffType: string;
 };
 type StructureRow = ReturnType<typeof readSalaryStructures>[number];
 type StructureHeader = (typeof STRUCTURE_HEADERS)[number];
@@ -515,6 +516,7 @@ export function PayrollImport({
         name,
         type,
         designation: field("designation"),
+        staffType: field("staffType"),
       });
       setCreatedEmployees((before) => [...before, employee]);
       setMatches((before) => ({ ...before, [row.key]: employee.id }));
@@ -1028,6 +1030,7 @@ export function PayrollImport({
                                 [
                                   ["name", "Full name", row.name, 120],
                                   ["code", "Unique employee code", row.code, 30],
+                                  ["staffType", "Staff Type (optional)", "", 80],
                                   [
                                     "designation",
                                     "Designation (optional)",

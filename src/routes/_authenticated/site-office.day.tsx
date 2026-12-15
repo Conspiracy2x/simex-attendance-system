@@ -130,7 +130,9 @@ function DayView({ site }: { site: Site }) {
         (team === "" || (team === "none" ? r.e.team_id === null : r.e.team_id === team)) &&
         (q === "" ||
           r.e.full_name.toLowerCase().includes(q) ||
-          r.e.employee_code.toLowerCase().includes(q)),
+          r.e.employee_code.toLowerCase().includes(q) ||
+          (r.e.staff_type ?? "").toLowerCase().includes(q) ||
+          r.e.designation.toLowerCase().includes(q)),
     );
   }, [board, team, q]);
   const counts = useMemo(() => {
@@ -299,7 +301,14 @@ function WorkerDay({ row, team, onOpen }: { row: BoardRow; team: string; onOpen:
         <span className="min-w-0">
           <span className="block truncate font-medium text-foreground">{e.full_name}</span>
           <span className="block truncate text-xs text-muted-foreground">
-            {e.employee_code}
+            {[
+              e.employee_code,
+              e.staff_type,
+              e.designation,
+              s.shiftType === "night" ? "Night Shift" : s.shiftType === "day" ? "Day Shift" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
             {team ? ` · ${team}` : ""}
           </span>
         </span>

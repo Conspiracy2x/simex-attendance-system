@@ -93,6 +93,9 @@ export function EmployeesView({ site }: { site: Site }) {
   });
   const teams = useQuery({ queryKey: soKeys.teams(site.id), queryFn: () => fetchTeams(site.id) });
   const [search, setSearch] = useState("");
+  const [bulkStaffType, setBulkStaffType] = useState("");
+  const [classifying, setClassifying] = useState(false);
+  const [staffFilter, setStaffFilter] = useState("all");
   const [status, setStatus] = useState("active");
   const [teamFilter, setTeamFilter] = useState("all");
   const [shown, setShown] = useState(PAGE);
@@ -115,17 +118,60 @@ export function EmployeesView({ site }: { site: Site }) {
     return (employees.data ?? []).filter(
       (e) =>
         (status === "all" || e.status === status) &&
+        (staffFilter === "all" ||
+          (staffFilter === "none" ? !e.staff_type : e.staff_type === staffFilter)) &&
         (teamFilter === "all" ||
           (teamFilter === "none" ? e.team_id === null : e.team_id === teamFilter)) &&
         (q === "" ||
           e.full_name.toLowerCase().includes(q) ||
           e.employee_code.toLowerCase().includes(q) ||
           e.designation.toLowerCase().includes(q) ||
+          (e.staff_type ?? "").toLowerCase().includes(q) ||
           e.mobile_number.includes(q) ||
           (e.team_id ? teamName.get(e.team_id)?.toLowerCase().includes(q) : "no team".includes(q))),
     );
-  }, [employees.data, search, status, teamFilter, teamName]);
+  }, [employees.data, search, status, teamFilter, staffFilter, teamName]);
   const selected = rows.filter((person) => selectedIds.has(person.id));
+  const staffTypes = [
+    ...new Set(
+      (employees.data ?? []).flatMap((person) => (person.staff_type ? [person.staff_type] : [])),
+    ),
+  ].sort();
+  async function classifySelected() {
+    if (!selected.length || classifying) return;
+    const value = bulkStaffType.trim() || null;
+    if (
+      !window.confirm(
+        value
+          ? `Set Staff Type to ${value} for ${selected.length} employees?`
+          : `Clear Staff Type for ${selected.length} employees?`,
+      )
+    )
+      return;
+    setClassifying(true);
+    let updated = 0;
+    try {
+      for (let index = 0; index < selected.length; index += 100) {
+        const ids = selected.slice(index, index + 100).map(({ id }) => id);
+        const { data, error } = await supabase
+          .from("employees")
+          .update({ staff_type: value })
+          .eq("site_id", site.id)
+          .in("id", ids)
+          .select("id");
+        if (error) throw error;
+        updated += data.length;
+      }
+      toast.success(`Staff Type updated for ${updated} of ${selected.length} selected employees.`);
+    } catch (error) {
+      toast.error(`Updated ${updated} employees before the request stopped.`, {
+        description: friendlyError(error),
+      });
+    } finally {
+      setClassifying(false);
+      await employees.refetch();
+    }
+  }
   const activeCount = employees.data?.filter((person) => person.status === "active").length ?? 0;
   const archivedCount =
     employees.data?.filter((person) => person.status === "archived").length ?? 0;
@@ -184,7 +230,7 @@ export function EmployeesView({ site }: { site: Site }) {
                 "Employee ID",
                 "Name",
                 "Designation",
-                "Department",
+                "Staff Type",
                 "Team",
                 "Employment type",
                 "Joining date",
@@ -195,14 +241,14 @@ export function EmployeesView({ site }: { site: Site }) {
                 e.employee_code,
                 e.full_name,
                 e.designation,
-                e.department,
+                e.staff_type,
                 teamName.get(e.team_id ?? "") ?? "",
                 TYPE_TEXT[e.employment_type] ?? e.employment_type,
                 e.joining_date,
                 EMPLOYEE_STATUS_LABELS[e.status as EmployeeStatus] ?? e.status,
                 e.mobile_number,
               ]),
-              types: [undefined, undefined, undefined, undefined, undefined, undefined, "date"],
+              types: ["text", undefined, undefined, undefined, undefined, undefined, "date"],
             }).catch(() => toast.error("The employee workbook could not be exported."))
           }
         >
@@ -267,6 +313,25 @@ export function EmployeesView({ site }: { site: Site }) {
               ))}
             </select>
           </div>
+          <label className="mb-2 grid max-w-xs gap-1 text-sm">
+            Staff Type
+            <select
+              className={inputClass}
+              value={staffFilter}
+              onChange={(e) => {
+                setStaffFilter(e.target.value);
+                setShown(PAGE);
+              }}
+            >
+              <option value="all">All Staff Types</option>
+              <option value="none">Unspecified</option>
+              {staffTypes.map((staff) => (
+                <option key={staff} value={staff}>
+                  {staff}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
             {rows.length > 0 ? (
               <label className="flex min-h-10 items-center gap-2">
@@ -292,6 +357,26 @@ export function EmployeesView({ site }: { site: Site }) {
           </div>
           {selected.length > 0 && (
             <div className="mb-3 flex flex-wrap gap-2 rounded-lg border bg-card p-2">
+              <div className="flex w-full flex-wrap items-end gap-2">
+                <label className="grid gap-1 text-sm">
+                  Staff Type for selected employees
+                  <input
+                    className={inputClass}
+                    maxLength={80}
+                    value={bulkStaffType}
+                    onChange={(e) => setBulkStaffType(e.target.value)}
+                    placeholder="Type a value or leave blank to clear"
+                  />
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={classifying}
+                  onClick={() => void classifySelected()}
+                >
+                  Apply Staff Type
+                </Button>
+              </div>
               <Button
                 type="button"
                 variant="outline"
@@ -362,6 +447,7 @@ export function EmployeesView({ site }: { site: Site }) {
                   <p className="truncate font-medium text-foreground">{e.full_name}</p>
                   <p className="truncate text-sm text-muted-foreground">
                     {e.employee_code}
+                    {e.staff_type ? ` · ${e.staff_type}` : ""}
                     {e.designation ? ` · ${e.designation}` : ""} ·{" "}
                     {e.team_id ? (teamName.get(e.team_id) ?? "Team") : "No team"}
                   </p>
@@ -519,7 +605,6 @@ function EmployeeDialog({
     full_name: employee?.full_name ?? "",
     designation: employee?.designation ?? "",
     staff_type: employee?.staff_type ?? "",
-    department: employee?.department ?? "",
     employment_type: employee?.employment_type ?? "daily",
     mobile_number: employee?.mobile_number ?? "",
     joining_date: employee?.joining_date ?? "",
@@ -598,8 +683,7 @@ function EmployeeDialog({
     onClose();
   };
   const text = (
-    key:
-      "employee_code" | "full_name" | "designation" | "staff_type" | "department" | "mobile_number",
+    key: "employee_code" | "full_name" | "designation" | "staff_type" | "mobile_number",
     label: string,
     max: number,
   ) => (
@@ -631,7 +715,6 @@ function EmployeeDialog({
               {text("full_name", "Name", 120)}
               {text("staff_type", "Staff Type", 80)}
               {text("designation", "Designation", 80)}
-              {text("department", "Department", 80)}
               <Field label="Employment type" htmlFor="emp-type">
                 <select
                   id="emp-type"

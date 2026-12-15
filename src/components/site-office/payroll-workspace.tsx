@@ -408,7 +408,9 @@ export function PayrollWorkspace({
       if (
         query &&
         !item.full_name.toLowerCase().includes(query) &&
-        !item.employee_code.toLowerCase().includes(query)
+        !item.employee_code.toLowerCase().includes(query) &&
+        !(item.staff_type ?? "").toLowerCase().includes(query) &&
+        !item.designation.toLowerCase().includes(query)
       )
         return false;
       if (team && item.team_id !== team) return false;
@@ -478,7 +480,13 @@ export function PayrollWorkspace({
     return results;
   };
 
-  const createImportEmployee = async ({ name, code, type, designation }: NewImportEmployee) => {
+  const createImportEmployee = async ({
+    name,
+    code,
+    type,
+    designation,
+    staffType,
+  }: NewImportEmployee) => {
     const roster = await fetchEmployees(id);
     const normalize = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
     if (roster.some((person) => normalize(person.employee_code) === normalize(code)))
@@ -496,6 +504,7 @@ export function PayrollWorkspace({
         full_name: name,
         employee_code: code,
         designation,
+        staff_type: staffType.trim() || null,
         employment_type: type,
       })
       .select("id, full_name, employee_code")
