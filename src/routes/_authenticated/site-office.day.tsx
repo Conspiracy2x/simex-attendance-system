@@ -18,7 +18,13 @@ import {
   formatDuration,
   type DayStatus,
 } from "@/lib/attendance-rules";
-import { DAY_FILTERS, isDayFilter, matchesFilter, type DayFilter } from "@/lib/day-breakdown";
+import {
+  DAY_FILTERS,
+  hasShiftActivity,
+  isDayFilter,
+  matchesFilter,
+  type DayFilter,
+} from "@/lib/day-breakdown";
 import type { Site } from "@/lib/site-office";
 import type { Tone } from "@/components/site-office/ui";
 
@@ -27,6 +33,7 @@ interface DaySearch {
   status?: DayFilter;
   team?: string;
   q?: string;
+  shift?: "day" | "night";
 }
 const text = (v: unknown) =>
   typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined;
@@ -41,6 +48,7 @@ export const Route = createFileRoute("/_authenticated/site-office/day")({
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) out.date = date;
     if (isDayFilter(status) && status !== "all") out.status = status;
     if (team) out.team = team;
+    if (raw["shift"] === "day" || raw["shift"] === "night") out.shift = raw["shift"];
     if (q) out.q = q.slice(0, 80);
     return out;
   },
@@ -81,6 +89,7 @@ function DayView({ site }: { site: Site }) {
   const date = search.date && search.date <= now.date ? search.date : now.date;
   const filter: DayFilter = search.status ?? "all";
   const team = search.team ?? "";
+  const shift = search.shift ?? "";
   const update = (change: (next: DaySearch) => void) =>
     void navigate({
       to: ".",
@@ -117,7 +126,7 @@ function DayView({ site }: { site: Site }) {
   const { board, isToday, isPending, isError, retry } = useDayBoard(site, date);
   const [limit, setLimit] = useState(PAGE);
   const [openId, setOpenId] = useState<string | null>(null);
-  useEffect(() => setLimit(PAGE), [date, filter, team, q]);
+  useEffect(() => setLimit(PAGE), [date, filter, team, q, shift]);
 
   const teamName = useMemo(() => {
     const names = new Map((teams.data ?? []).map((t) => [t.id, t.name]));
@@ -127,6 +136,7 @@ function DayView({ site }: { site: Site }) {
     if (!board) return [];
     return board.rows.filter(
       (r) =>
+        (!shift || r.s.shiftType === shift) &&
         (team === "" || (team === "none" ? r.e.team_id === null : r.e.team_id === team)) &&
         (q === "" ||
           r.e.full_name.toLowerCase().includes(q) ||
@@ -134,7 +144,7 @@ function DayView({ site }: { site: Site }) {
           (r.e.staff_type ?? "").toLowerCase().includes(q) ||
           r.e.designation.toLowerCase().includes(q)),
     );
-  }, [board, team, q]);
+  }, [board, team, q, shift]);
   const counts = useMemo(() => {
     const out = {} as Record<DayFilter, number>;
     for (const k of Object.keys(DAY_FILTERS) as DayFilter[])
@@ -145,6 +155,17 @@ function DayView({ site }: { site: Site }) {
     () => scoped.filter((r) => matchesFilter(filter, r.s, r.f)),
     [scoped, filter],
   );
+  const nightActive = board?.rows.some(({ s }) => hasShiftActivity(s, "night")) ?? false;
+  const sections = [
+    { label: "Day Shift", rows: rows.filter(({ s }) => s.shiftType === "day") },
+    ...(nightActive
+      ? [{ label: "Night Shift", rows: rows.filter(({ s }) => s.shiftType === "night") }]
+      : []),
+    {
+      label: "Shift not recorded",
+      rows: rows.filter(({ s }) => !s.shiftType || (!nightActive && s.shiftType === "night")),
+    },
+  ].filter((section) => section.rows.length > 0);
   const open = openId ? (board?.rows.find((r) => r.e.id === openId) ?? null) : null;
   const filters = (Object.keys(DAY_FILTERS) as DayFilter[]).filter(
     (k) => isToday || !["waiting", "working", "break", "pending"].includes(k),
@@ -213,6 +234,24 @@ function DayView({ site }: { site: Site }) {
             ))}
           </select>
         </Field>
+        <Field label="Shift" htmlFor="day-shift">
+          <select
+            id="day-shift"
+            className={inputClass}
+            value={shift}
+            onChange={(event) =>
+              update((next) => {
+                const value = event.target.value;
+                if (value === "day" || value === "night") next.shift = value;
+                else delete next.shift;
+              })
+            }
+          >
+            <option value="">All Shifts</option>
+            <option value="day">Day Shift</option>
+            <option value="night">Night Shift</option>
+          </select>
+        </Field>
         <Field label="Search" htmlFor="day-search" className="col-span-2 sm:col-span-1">
           <div className="relative">
             <Search
@@ -244,17 +283,40 @@ function DayView({ site }: { site: Site }) {
               <p>Change the date, team, status or search to see other workers.</p>
             </Empty>
           ) : (
-            <ul className="grid gap-2 xl:grid-cols-2">
-              {rows.slice(0, limit).map((r) => (
-                <li key={r.e.id}>
-                  <WorkerDay
-                    row={r}
-                    team={teamName(r.e.team_id)}
-                    onOpen={() => setOpenId(r.e.id)}
-                  />
-                </li>
-              ))}
-            </ul>
+            <div className="grid gap-4">
+              {sections.map((section, index) => {
+                const previous = sections
+                  .slice(0, index)
+                  .reduce((sum, item) => sum + item.rows.length, 0);
+                const visible = section.rows.slice(0, Math.max(0, limit - previous));
+                if (!visible.length) return null;
+                const worked = section.rows.reduce((sum, { s }) => sum + s.worked, 0);
+                const overtime = section.rows.reduce((sum, { f }) => sum + f.overtime, 0);
+                const present = section.rows.filter(
+                  ({ f, s }) => f.present || s.status === "present" || s.status === "half_day",
+                ).length;
+                return (
+                  <section key={section.label}>
+                    <h2 className="font-semibold">{section.label}</h2>
+                    <p className="mb-2 text-sm text-muted-foreground">
+                      {section.rows.length} workers · {present} present · {formatDuration(worked)}{" "}
+                      worked · {formatDuration(overtime)} overtime
+                    </p>
+                    <ul className="grid gap-2 xl:grid-cols-2">
+                      {visible.map((r) => (
+                        <li key={r.e.id}>
+                          <WorkerDay
+                            row={r}
+                            team={teamName(r.e.team_id)}
+                            onOpen={() => setOpenId(r.e.id)}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>
           )}
           {rows.length > limit ? (
             <Button

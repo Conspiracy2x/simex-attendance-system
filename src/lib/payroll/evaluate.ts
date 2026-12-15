@@ -30,6 +30,7 @@ interface DaySource {
   siteId: string;
   collision: boolean;
   shiftType?: ShiftType;
+  explicitAbsenceOnly?: boolean;
   payrollPolicy: PolicySource | null;
   attendancePolicy: unknown;
   workingDays: number[];
@@ -154,7 +155,15 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       !day.events.final_out;
     return {
       date: day.date,
-      shiftType,
+      ...(day.shiftType || day.historical?.shiftType ? { shiftType } : {}),
+      ...(day.explicitAbsenceOnly
+        ? {
+            absenceConfirmed:
+              day.historical?.status === "absent" ||
+              day.historical?.status === "half_day" ||
+              day.leave.some((leave) => leave.type === "unpaid"),
+          }
+        : {}),
       siteId: day.siteId,
       payrollPolicy: payrollPolicy(day.payrollPolicy),
       attendancePolicy,

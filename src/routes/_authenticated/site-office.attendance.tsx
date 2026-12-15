@@ -1,4 +1,10 @@
-import { nextWorkDate, shiftClock, shiftClosingMinute, shiftPolicy } from "@/lib/site-shifts";
+import {
+  nextWorkDate,
+  shiftClock,
+  shiftClosingMinute,
+  shiftPolicy,
+  suggestLiveShift,
+} from "@/lib/site-shifts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
@@ -62,6 +68,9 @@ import {
   formatClock,
   formatDate,
   formatInstant,
+  isCheckedIn,
+  isOnBreak,
+  toMinutes,
   opensAt,
   resolvePolicy,
   sessionInfo,
@@ -165,13 +174,13 @@ function AttendanceView({ site }: { site: Site }) {
       unrecorded: roster.filter(({ s }) => s.status === "pending").length,
     };
   }, [daily.board]);
-  const [shift, setShift] = useState<"day" | "night">("day");
+  const [shiftChoice, setShiftChoice] = useState<"auto" | "day" | "night">("auto");
+  const [pinnedShift, setPinnedShift] = useState<"day" | "night" | null>(null);
   const [lockedDate, setLockedDate] = useState<string | null>(null);
   const priorDate = nextWorkDate(now.date, -1);
   const calendar = useQuery({
     queryKey: ["site-office", "shift-clock-policy", site.id, priorDate, now.date],
     queryFn: () => fetchCalendar(site.id, priorDate, now.date),
-    enabled: shift === "night",
   });
   const currentPolicy = calendar.data
     ? rulesForDate(calendar.data.versions, now.date).policy
@@ -179,6 +188,8 @@ function AttendanceView({ site }: { site: Site }) {
   const previousPolicy = calendar.data
     ? rulesForDate(calendar.data.versions, priorDate).policy
     : currentPolicy;
+  const suggestedShift = suggestLiveShift(now.minutes, currentPolicy, previousPolicy);
+  const shift = pinnedShift ?? (shiftChoice === "auto" ? suggestedShift : shiftChoice);
   const clock = shiftClock(now.date, now.minutes, shiftPolicy(previousPolicy, shift), shift);
   const policy = shiftPolicy(clock.date === priorDate ? previousPolicy : currentPolicy, shift);
   const workDate = lockedDate ?? clock.date;
@@ -189,6 +200,27 @@ function AttendanceView({ site }: { site: Site }) {
     queryFn: () => fetchDays(workDate, workDate, site.id),
     refetchInterval: 30000,
   });
+  const switchingMorning =
+    shiftChoice === "auto" &&
+    suggestedShift === "day" &&
+    now.minutes < shiftClosingMinute(shiftPolicy(previousPolicy, "night")) - 1440;
+  const yesterday = useQuery({
+    queryKey: soKeys.days(site.id, priorDate, priorDate),
+    queryFn: () => fetchDays(priorDate, priorDate, site.id),
+    enabled: switchingMorning && pinnedShift === null,
+  });
+  const unfinished = (row: DayEvents) => isCheckedIn(row) || isOnBreak(row);
+  const overlappingSessions =
+    shiftChoice === "auto" &&
+    pinnedShift === null &&
+    ((switchingMorning &&
+      (yesterday.data ?? []).some(
+        (row) => row.shiftType === "night" && !row.reviewed && unfinished(row),
+      )) ||
+      (now.minutes >= toMinutes(shiftPolicy(currentPolicy, "night").morningOpen) &&
+        (days.data ?? []).some(
+          (row) => row.shiftType === "day" && !row.reviewed && unfinished(row),
+        )));
   const gate = useLocationGate(site);
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -201,6 +233,9 @@ function AttendanceView({ site }: { site: Site }) {
   const event = locked ?? override ?? session.event;
   const opening = opensAt(event, policy);
   const notOpen =
+    (!calendar.isSuccess && shiftChoice === "auto") ||
+    (switchingMorning && pinnedShift === null && !yesterday.isSuccess) ||
+    overlappingSessions ||
     (opening !== null && clock.minutes < opening) ||
     (shift === "night" && (!calendar.isSuccess || clock.minutes >= shiftClosingMinute(policy))) ||
     (lockedDate !== null && lockedDate !== clock.date);
@@ -276,6 +311,7 @@ function AttendanceView({ site }: { site: Site }) {
     setSearch("");
     setLocked(null);
     setLockedDate(null);
+    setPinnedShift(null);
     setOverride(null);
     setExceptional(false);
     setTeamId(null);
@@ -284,6 +320,7 @@ function AttendanceView({ site }: { site: Site }) {
   }, []);
 
   const begin = (ids: string[]) => {
+    setPinnedShift(shift);
     setLocked(event);
     setLockedDate(clock.date);
     setSelected(new Set(ids));
@@ -298,6 +335,7 @@ function AttendanceView({ site }: { site: Site }) {
     if (notOpen || !gate.ok) return;
     setSearch("");
     if (mode === "qr") {
+      setPinnedShift(shift);
       enableScanSound();
       return setScanning(true);
     }
@@ -311,6 +349,7 @@ function AttendanceView({ site }: { site: Site }) {
     if (step === 2) {
       setLocked(null);
       setLockedDate(null);
+      setPinnedShift(null);
       setSelected(new Set());
       setTeamId(null);
       setStep(1);
@@ -392,13 +431,20 @@ function AttendanceView({ site }: { site: Site }) {
           policy={policy}
           date={workDate}
           nowMinutes={clock.minutes}
-          opening={notOpen ? (opening ?? (shift === "night" ? 1440 : null)) : null}
+          opening={
+            notOpen && opening !== null && clock.minutes < opening
+              ? (opening ?? (shift === "night" ? 1440 : null))
+              : null
+          }
           online={online}
           employees={employees.data}
           eventsOf={eventsOf}
           inFlight={inFlight}
           gate={gate}
-          onClose={() => setScanning(false)}
+          onClose={() => {
+            setScanning(false);
+            setPinnedShift(null);
+          }}
         />
       </div>
     );
@@ -501,16 +547,30 @@ function AttendanceView({ site }: { site: Site }) {
                 <select
                   id="live-shift"
                   className={inputClass}
-                  value={shift}
+                  value={shiftChoice}
                   onChange={(e) => {
-                    setShift(e.target.value === "night" ? "night" : "day");
+                    setShiftChoice(e.target.value as typeof shiftChoice);
                     setOverride(null);
                   }}
                 >
+                  <option value="auto">
+                    Automatic · {suggestedShift === "night" ? "Night Shift" : "Day Shift"}
+                  </option>
                   <option value="day">Day Shift</option>
                   <option value="night">Night Shift</option>
                 </select>
               </Field>
+              {overlappingSessions && (
+                <p role="status" className="mb-2 text-sm text-muted-foreground">
+                  A different shift is still open. Select Day Shift or Night Shift before
+                  continuing.
+                </p>
+              )}
+              {switchingMorning && yesterday.isError && (
+                <p role="status" className="mb-2 text-sm text-muted-foreground">
+                  The previous shift could not be checked. Choose the shift before continuing.
+                </p>
+              )}
               {shift === "night" && (
                 <p className="mb-2 text-sm text-muted-foreground">
                   Work date {formatDate(workDate)}. Times after midnight belong to this shift.

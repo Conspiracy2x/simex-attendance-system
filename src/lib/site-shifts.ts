@@ -85,3 +85,72 @@ export function resolveShiftTimeline<T extends DayEvents>(punches: T, shift: Shi
     ]),
   ) as T;
 }
+
+/** Compare the saved clock readings with the effective schedule without changing AM or PM. */
+export function detectRecordedShift(
+  policy: Policy,
+  punches: DayEvents | null,
+  explicit?: ShiftType,
+  nightRemark = false,
+): { shift?: ShiftType; issue?: string } {
+  const pairs = punches
+    ? ([
+        [punches.mi, punches.mo],
+        [punches.ai, punches.fo],
+      ] as const)
+    : [];
+  const hasTimes = pairs.some(([start, end]) => start !== null || end !== null);
+  const matches = (shift: ShiftType) => {
+    const schedule = shiftPolicy(policy, shift);
+    const periods = [
+      [toMinutes(schedule.morningStart), toMinutes(schedule.morningEnd)],
+      [toMinutes(schedule.afternoonStart), toMinutes(schedule.regularEnd)],
+    ] as const;
+    let previousEnd = -1;
+    let overlap = 0;
+    for (const [a, b] of pairs) {
+      if (a === null && b === null) continue;
+      if (a === null || b === null || ![a, b].every(Number.isInteger)) return false;
+      const overnight = shift === "night";
+      const start = overnight && a < 720 ? a + 1440 : a;
+      const end = overnight && b < 720 ? b + 1440 : b;
+      if (start < previousEnd || end <= start) return false;
+      previousEnd = end;
+      for (const [from, to] of periods)
+        overlap += Math.max(0, Math.min(end, to) - Math.max(start, from));
+    }
+    return overlap > 0;
+  };
+
+  if (explicit) {
+    return hasTimes && !matches(explicit)
+      ? {
+          shift: explicit,
+          issue: "The saved times do not match the selected shift. Review the times or shift.",
+        }
+      : { shift: explicit };
+  }
+  const day = hasTimes && matches("day");
+  const night = hasTimes && matches("night");
+  if (nightRemark) {
+    if (!hasTimes || night) return { shift: "night" };
+    return {
+      issue:
+        "The Night Shift remark conflicts with the times. Review the times or select the correct shift.",
+    };
+  }
+  if (day !== night) return { shift: day ? "day" : "night" };
+  return {
+    issue: "Choose Day Shift or Night Shift. The available times do not identify one shift.",
+  };
+}
+
+/** A clock window suggests a shift for live entry. It never creates attendance or a roster. */
+export function suggestLiveShift(minute: number, current: Policy, previous: Policy): ShiftType {
+  const night = shiftPolicy(previous, "night");
+  const dayOpen = toMinutes(current.morningOpen);
+  const nightMorning = minute < shiftClosingMinute(night) - 1440 && minute < dayOpen;
+  return nightMorning || minute >= toMinutes(shiftPolicy(current, "night").morningOpen)
+    ? "night"
+    : "day";
+}

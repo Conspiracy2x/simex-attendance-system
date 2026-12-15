@@ -1,3 +1,5 @@
+import { detectRecordedShift } from "../site-shifts";
+import { DEFAULT_POLICY, type Policy } from "../attendance-rules";
 import { reportSheet } from "../report-workbook";
 import { workbookShiftSpan } from "@/lib/reviewed-attendance";
 import type { EmployeeMatch, WorkbookCell } from "./import-preview";
@@ -260,6 +262,7 @@ export function reviewAttendanceDrafts(
   month: string,
   today?: string,
   importMode?: HistoricalImportMode,
+  policyOn: (date: string) => Policy = () => DEFAULT_POLICY,
 ) {
   const index = (key: "code" | "name") => {
     const lookup = new Map<string, EmployeeMatch[]>();
@@ -279,10 +282,11 @@ export function reviewAttendanceDrafts(
     const date = historyDate(draft.date);
     const shiftValue = historyKey(draft.shift || "");
     const proposedNight = !shiftValue && /\bnight[ -]?shift\b/i.test(draft.remarks);
-    const shiftType =
-      proposedNight || ["night", "night shift", "night-shift"].includes(shiftValue)
-        ? "night"
-        : "day";
+    const explicitShift = ["night", "night shift", "night-shift"].includes(shiftValue)
+      ? "night"
+      : ["day", "day shift", "day-shift"].includes(shiftValue)
+        ? "day"
+        : undefined;
     const duration = (value: string) => (value ? historyHours(value) : null);
     const regular = duration(draft.regular);
     const additional = duration(draft.additional);
@@ -310,7 +314,22 @@ export function reviewAttendanceDrafts(
     const worked = span ? span.elapsed - Math.max(span.gap, suppliedBreak ?? 0) : null;
     const total = hasSplit ? splitTotal : (suppliedTotal ?? worked ?? 0);
     const status = statusValue(draft.status) || (total > 0 ? "present" : "");
+    const detected = detectRecordedShift(policyOn(date), punches, explicitShift, proposedNight);
+    const shiftType = detected.shift;
     const issues: string[] = [];
+    const reviewedException =
+      importMode === "use_hours" &&
+      !!draft.exception &&
+      !!explicitShift &&
+      !!span &&
+      (explicitShift === "night" || !span.overnight);
+    if (
+      importMode &&
+      detected.issue &&
+      !reviewedException &&
+      (punches || status === "present" || status === "half_day")
+    )
+      issues.push(detected.issue);
     if (
       shiftValue &&
       !["day", "day shift", "day-shift", "night", "night shift", "night-shift"].includes(shiftValue)
@@ -381,7 +400,7 @@ export function reviewAttendanceDrafts(
         person && !issues.length
           ? {
               employeeId: person.id,
-              ...(draft.shift || proposedNight ? { shiftType: shiftType as "day" | "night" } : {}),
+              ...(shiftType ? { shiftType } : {}),
               ...(draft.exception ? { exceptionReason: draft.exception } : {}),
               date,
               ...(importMode ? { importMode } : {}),

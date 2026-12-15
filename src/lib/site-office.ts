@@ -344,7 +344,7 @@ export async function fetchDays(
         date: row.date,
         corrected: false,
         reviewed: row,
-        shiftType: row.shiftType === "night" ? "night" : "day",
+        ...(row.shiftType ? { shiftType: row.shiftType } : {}),
       });
   }
   return out;
@@ -404,7 +404,7 @@ export function summarize(
 } {
   const row = days.get(dayKey(employeeId, date));
   const rules = rulesForDate(cal.versions, date);
-  const shift = row?.shiftType ?? "day";
+  const shift = row?.shiftType ?? row?.reviewed?.shiftType ?? "day";
   const policy = shiftPolicy(rules.policy, shift);
   const yesterdayNight =
     shift === "night" &&
@@ -425,7 +425,9 @@ export function summarize(
     ? { mi: row.mi, mo: row.mo, ai: row.ai, fo: row.fo }
     : NO_EVENTS;
   const events = row?.reviewed ? resolveShiftTimeline(clockEvents, shift) : clockEvents;
-  const result = summarizeDay(events, policy, ctx);
+  const calculation = summarizeDay(events, policy, ctx);
+  const result =
+    calculation.status === "absent" ? { ...calculation, status: "pending" as const } : calculation;
   const reviewed = row?.reviewed;
   if (reviewed) {
     const workbookPunches = reviewed.punches?.workbookValidated ? reviewed.punches : null;
@@ -451,7 +453,7 @@ export function summarize(
     return {
       ...result,
       ...amounts,
-      shiftType: shift,
+      ...(reviewed.shiftType ? { shiftType: reviewed.shiftType } : {}),
       ...(reviewed.shiftType
         ? { breakMinutes: reviewed.breakMinutes ?? null }
         : workbookSpan

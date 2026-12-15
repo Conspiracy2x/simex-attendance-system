@@ -21,6 +21,7 @@ type SavedRow = {
   remarks: string | null;
   punches: Partial<Record<"mi" | "mo" | "ai" | "fo" | "oi" | "oo", number | null>> | null;
   locked: boolean;
+  shiftType?: "day" | "night" | null;
 };
 
 export function SavedShiftReview({
@@ -33,6 +34,7 @@ export function SavedShiftReview({
   today: string;
 }) {
   const [day, setDay] = useState("");
+  const [includeAssigned, setIncludeAssigned] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [shift, setShift] = useState<"" | "day" | "night">("");
   const [reason, setReason] = useState("");
@@ -53,8 +55,9 @@ export function SavedShiftReview({
       return data as unknown as SavedRow[];
     },
   });
-  const available = (rows.data ?? []).filter((row) => !row.locked);
-  const ready = available.filter((row) => selected.includes(row.id));
+  const visible = (rows.data ?? []).filter((row) => includeAssigned || !row.shiftType);
+  const available = visible.filter((row) => !row.locked);
+  const ready = available.filter((row) => selected.includes(row.id) && row.shiftType !== shift);
   async function save() {
     if (!shift || !ready.length || ready.length > 500 || reason.trim().length < 5 || busy) return;
     setBusy(true);
@@ -107,6 +110,7 @@ export function SavedShiftReview({
             disabled={busy}
             onChange={(event) => {
               setDay(event.target.value);
+              setIncludeAssigned(false);
               setSelected([]);
               setShift("");
               setReason("");
@@ -122,10 +126,24 @@ export function SavedShiftReview({
             installed.
           </p>
         )}
-        {validDate && rows.data?.length === 0 && (
+        {validDate && rows.isSuccess && (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={includeAssigned}
+              disabled={busy}
+              onChange={(event) => {
+                setIncludeAssigned(event.target.checked);
+                setSelected([]);
+              }}
+            />
+            Include assigned shifts for correction
+          </label>
+        )}
+        {validDate && rows.isSuccess && visible.length === 0 && (
           <p>No saved Excel records need a shift on this date.</p>
         )}
-        {!!rows.data?.length && (
+        {!!visible.length && (
           <>
             <Button
               variant="outline"
@@ -133,18 +151,18 @@ export function SavedShiftReview({
               disabled={busy || !available.length}
               onClick={() =>
                 setSelected(
-                  ready.length === Math.min(500, available.length)
+                  selected.length === Math.min(500, available.length)
                     ? []
                     : available.slice(0, 500).map(({ id }) => id),
                 )
               }
             >
-              {ready.length === Math.min(500, available.length)
+              {selected.length === Math.min(500, available.length)
                 ? "Clear selection"
                 : `Select up to ${Math.min(500, available.length)} available`}
             </Button>
             <ul className="max-h-96 divide-y overflow-auto rounded border">
-              {rows.data.map((row) => (
+              {visible.map((row) => (
                 <li key={row.id}>
                   <label className="flex items-start gap-3 p-2">
                     <input
@@ -152,7 +170,7 @@ export function SavedShiftReview({
                       className="mt-1"
                       checked={selected.includes(row.id)}
                       disabled={
-                        busy || row.locked || (ready.length >= 500 && !selected.includes(row.id))
+                        busy || row.locked || (selected.length >= 500 && !selected.includes(row.id))
                       }
                       onChange={(event) =>
                         setSelected((current) =>
@@ -164,7 +182,12 @@ export function SavedShiftReview({
                     />
                     <span>
                       <strong>
-                        {row.code} · {row.name}
+                        {row.code} · {row.name} ·{" "}
+                        {row.shiftType === "day"
+                          ? "Day Shift"
+                          : row.shiftType === "night"
+                            ? "Night Shift"
+                            : "Unassigned"}
                       </strong>
                       <span className="block text-muted-foreground">
                         {hoursAndMinutes(row.regular)} regular · {hoursAndMinutes(row.additional)}{" "}
