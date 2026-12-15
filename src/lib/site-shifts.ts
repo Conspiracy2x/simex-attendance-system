@@ -95,6 +95,7 @@ export function detectRecordedShift(
   punches: DayEvents | null,
   explicit?: ShiftType,
   nightRemark = false,
+  scheduleFor: (shift: ShiftType) => Policy = (shift) => shiftPolicy(policy, shift),
 ): { shift?: ShiftType; issue?: string } {
   const rawPairs = punches
     ? ([
@@ -104,7 +105,7 @@ export function detectRecordedShift(
     : [];
   const hasTimes = rawPairs.some(([start, end]) => start !== null || end !== null);
   const matches = (shift: ShiftType) => {
-    const schedule = shiftPolicy(policy, shift);
+    const schedule = scheduleFor(shift);
     const pairs =
       schedule.breakPaid &&
       punches?.mi != null &&

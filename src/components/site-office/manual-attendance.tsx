@@ -1,3 +1,8 @@
+import {
+  employeeShiftPolicy,
+  workPolicyOn,
+  type EmployeeWorkPolicy,
+} from "@/lib/employee-work-policy";
 import { detectRecordedShift, resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -80,6 +85,7 @@ function draftRow(
   date: string,
   value: FormState,
   policy: Policy,
+  work?: EmployeeWorkPolicy,
 ): HistoricalAttendanceRow {
   const { mode, times, remarks, half } = value;
   const minute = (value: string) =>
@@ -100,21 +106,37 @@ function draftRow(
     punches,
     value.shift === "auto" ? undefined : value.shift,
     /\bnight[ -]?shift\b/i.test(remarks),
+    (shift) => employeeShiftPolicy(policy, shift, work),
   );
   const needsShift = mode === "times" || mode === "hours";
   if (needsShift && (chosen.issue || !chosen.shift))
     throw new Error(chosen.issue ?? "Choose a shift before saving.");
-  const schedule = shiftPolicy(policy, chosen.shift ?? "day");
+  const schedule = employeeShiftPolicy(policy, chosen.shift ?? "day", work);
   const actualBreak = value.breakMinutes.trim() ? Number(value.breakMinutes.trim()) : null;
   const minutes = punches
     ? manualWorkMinutes(resolveShiftTimeline(punches, chosen.shift ?? "day"), schedule, actualBreak)
     : null;
   const hours = (text: string) => (text.trim() ? historyHours(text.trim()) : 0);
-  const regularMinutes = minutes?.regularMinutes ?? (mode === "hours" ? hours(value.regular) : 0);
-  const additionalMinutes =
-    minutes?.additionalMinutes ?? (mode === "hours" ? hours(value.additional) : 0);
-  const overtimeMinutes =
-    minutes?.overtimeMinutes ?? (mode === "hours" ? hours(value.overtime) : 0);
+  const recorded = work?.method === "recorded";
+  const explicitHours =
+    recorded &&
+    mode === "times" &&
+    [value.regular, value.additional, value.overtime].some((amount) => amount.trim());
+  const regularMinutes = explicitHours
+    ? hours(value.regular)
+    : recorded && minutes
+      ? minutes.regularMinutes + minutes.additionalMinutes + minutes.overtimeMinutes
+      : (minutes?.regularMinutes ?? (mode === "hours" ? hours(value.regular) : 0));
+  const additionalMinutes = explicitHours
+    ? hours(value.additional)
+    : recorded && minutes
+      ? 0
+      : (minutes?.additionalMinutes ?? (mode === "hours" ? hours(value.additional) : 0));
+  const overtimeMinutes = explicitHours
+    ? hours(value.overtime)
+    : recorded && minutes
+      ? 0
+      : (minutes?.overtimeMinutes ?? (mode === "hours" ? hours(value.overtime) : 0));
   const total = regularMinutes + additionalMinutes + overtimeMinutes;
   if (
     (punches && minutes === null) ||
@@ -208,11 +230,13 @@ function AttendanceFields({
   change,
   id,
   current,
+  recorded = false,
 }: {
   value: FormState;
   change: (value: FormState) => void;
   id: string;
   current: boolean;
+  recorded?: boolean;
 }) {
   return (
     <div className="grid gap-3">
@@ -292,7 +316,7 @@ function AttendanceFields({
           ))}
         </div>
       )}
-      {value.mode === "hours" && (
+      {(value.mode === "hours" || (value.mode === "times" && recorded)) && (
         <div className="grid gap-2 sm:grid-cols-3">
           {(["regular", "additional", "overtime"] as const).map((key) => (
             <label key={key} className="grid gap-1 text-sm capitalize">
@@ -494,7 +518,13 @@ export function ManualAttendance({ site }: { site: Site }) {
         ? checked
         : selected.map((id) => {
             try {
-              return draftRow(id, date, edits[id] ?? defaults, policy);
+              return draftRow(
+                id,
+                date,
+                edits[id] ?? defaults,
+                policy,
+                workPolicyOn(query.data?.calendar.workPolicies, id, date),
+              );
             } catch (error) {
               const name = byId.get(id)?.name ?? "Employee";
               throw new Error(
@@ -558,21 +588,17 @@ export function ManualAttendance({ site }: { site: Site }) {
         )}
       </div>
     );
-  const standardPolicy = policy
-    ? shiftPolicy(policy, defaults.shift === "night" ? "night" : "day")
-    : null;
+  const defaultShift = defaults.shift === "night" ? "night" : "day";
   const standardClock = (clock: string) =>
     `${String(Math.floor(toMinutes(clock) / 60) % 24).padStart(2, "0")}:${String(toMinutes(clock) % 60).padStart(2, "0")}`;
-  const standard = standardPolicy
-    ? {
-        mi: standardClock(standardPolicy.morningStart),
-        mo: standardPolicy.breakPaid ? "" : standardClock(standardPolicy.morningEnd),
-        ai: standardPolicy.breakPaid ? "" : standardClock(standardPolicy.afternoonStart),
-        fo: standardClock(standardPolicy.regularEnd),
-        oi: "",
-        oo: "",
-      }
-    : null;
+  const standardTimes = (schedule: Policy) => ({
+    mi: standardClock(schedule.morningStart),
+    mo: schedule.breakPaid ? "" : standardClock(schedule.morningEnd),
+    ai: schedule.breakPaid ? "" : standardClock(schedule.afternoonStart),
+    fo: standardClock(schedule.regularEnd),
+    oi: "",
+    oo: "",
+  });
 
   return (
     <div className="page-flow mx-auto max-w-7xl">
@@ -704,12 +730,33 @@ export function ManualAttendance({ site }: { site: Site }) {
                   setChecked([]);
                 }}
               />
-              {standard && !current && (
+              {policy && !current && (
                 <Button
                   className="w-fit"
                   variant="outline"
                   onClick={() => {
-                    setDefaults({ ...defaults, mode: "times", times: standard });
+                    const mode = "times" as const;
+                    const shift = defaultShift;
+                    setDefaults({
+                      ...defaults,
+                      shift,
+                      mode,
+                      times: standardTimes(shiftPolicy(policy, shift)),
+                    });
+                    setEdits((before) => {
+                      const next = { ...before };
+                      for (const id of selected) {
+                        const worker = workPolicyOn(query.data?.calendar.workPolicies, id, date);
+                        if (worker?.method !== "fixed" || before[id]) continue;
+                        next[id] = {
+                          ...defaults,
+                          shift,
+                          mode,
+                          times: standardTimes(employeeShiftPolicy(policy, shift, worker)),
+                        };
+                      }
+                      return next;
+                    });
                     setChecked([]);
                   }}
                 >
@@ -924,6 +971,10 @@ export function ManualAttendance({ site }: { site: Site }) {
                   <AttendanceFields
                     value={edits[editingPerson.id] ?? defaults}
                     id={editingPerson.id}
+                    recorded={
+                      workPolicyOn(query.data?.calendar.workPolicies, editingPerson.id, date)
+                        ?.method === "recorded"
+                    }
                     current={current}
                     change={(next) => updateDraft(editingPerson.id, next)}
                   />

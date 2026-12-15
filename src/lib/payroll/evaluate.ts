@@ -6,7 +6,8 @@ import {
   type SalaryVersion,
   type PayrollPolicy,
 } from "./calculation";
-import { nextWorkDate, resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
+import { employeeShiftPolicy, type EmployeeWorkPolicy } from "@/lib/employee-work-policy";
+import { nextWorkDate, resolveShiftTimeline } from "@/lib/site-shifts";
 import { allocatePayrollExpense } from "./ledger";
 
 interface StructureSource {
@@ -31,6 +32,7 @@ interface DaySource {
   collision: boolean;
   shiftType?: ShiftType;
   explicitAbsenceOnly?: boolean;
+  workPolicy?: EmployeeWorkPolicy;
   payrollPolicy: PolicySource | null;
   attendancePolicy: unknown;
   workingDays: number[];
@@ -117,7 +119,11 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
   }));
   const days = evidence.days.map((day): PayrollDayInput => {
     const shiftType = day.historical?.shiftType ?? day.shiftType ?? "day";
-    const attendancePolicy = shiftPolicy(resolvePolicy(day.attendancePolicy), shiftType);
+    const attendancePolicy = employeeShiftPolicy(
+      resolvePolicy(day.attendancePolicy),
+      shiftType,
+      day.workPolicy,
+    );
     const context = dayContext({
       date: day.date,
       employeeId: evidence.employeeId,
@@ -167,6 +173,7 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       siteId: day.siteId,
       payrollPolicy: payrollPolicy(day.payrollPolicy),
       attendancePolicy,
+      ...(day.workPolicy ? { workPolicy: day.workPolicy } : {}),
       context: openNight ? { ...context, closed: "open" as const } : context,
       ...(day.leave.some((leave) => leave.type === "unpaid") ? { unpaidLeave: true } : {}),
       events: day.historical?.punches

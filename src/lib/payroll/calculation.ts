@@ -1,3 +1,4 @@
+import type { EmployeeWorkPolicy } from "@/lib/employee-work-policy";
 import type { HistoricalHours } from "./historical-types";
 import {
   NO_EVENTS,
@@ -55,11 +56,12 @@ export interface PayrollDayInput {
   siteId?: string;
   payrollPolicy?: PayrollPolicy;
   attendancePolicy: Policy;
+  workPolicy?: EmployeeWorkPolicy;
   context: DayContext;
   unpaidLeave?: boolean;
   absenceConfirmed?: boolean;
   historical?: HistoricalHours;
-  overtimeApproval?: { status: "approved" | "rejected"; minutes: number };
+  overtimeApproval?: { status: "approved" | "rejected"; minutes: number; reason?: string };
 }
 
 export interface PayrollAdjustment {
@@ -137,7 +139,12 @@ export function calculatePayroll(input: {
       const policy = day.payrollPolicy ?? input.policy;
       if (!policy.confirmed) issues.push("Payroll policy requires management confirmation.");
       const isNight = day.shiftType === "night" || day.historical?.shiftType === "night";
-      const normalRateOvertime = isNight || day.attendancePolicy.normalRateOvertime === true;
+      const work = day.workPolicy;
+      const fixed = work?.method === "fixed";
+      const recorded = work?.method === "recorded";
+      const manual = work?.overtime === "manual";
+      const normalRateOvertime =
+        !!work || isNight || day.attendancePolicy.normalRateOvertime === true;
       const rate = normalRateOvertime
         ? { kind: "multiplier" as const, basisPoints: 10_000 }
         : policy.overtime.rate;
@@ -180,10 +187,10 @@ export function calculatePayroll(input: {
         validTimes.some((value) => !quantity(value, 0, isNight ? 2_879 : 1_440)) ||
         validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||
         attendance.missing.length ||
-        attendance.exceedsMax ||
+        (!recorded && attendance.exceedsMax) ||
         (day.historical?.punches &&
           "oi" in day.historical.punches &&
-          actualMinutes > day.attendancePolicy.maxDailyMinutes) ||
+          actualMinutes > (recorded ? 1440 : day.attendancePolicy.maxDailyMinutes)) ||
         (context.leave === "full" && (validTimes.length || (historical && actualMinutes > 0)))
       ) {
         issues.push(`${date}: attendance requires review.`);
@@ -214,28 +221,40 @@ export function calculatePayroll(input: {
 
       const eligibleOvertimeMinutes = historical
         ? historical.overtimeMinutes
-        : Math.min(actualMinutes, attendance.overtime);
+        : recorded
+          ? 0
+          : Math.min(actualMinutes, attendance.overtime);
       const approval =
-        day.overtimeApproval ??
-        (historical?.overtimeReviewed
+        (work?.overtime === "automatic"
+          ? undefined
+          : manual && !day.overtimeApproval?.reason
+            ? undefined
+            : day.overtimeApproval) ??
+        (!manual && historical?.overtimeReviewed
           ? { status: "approved", minutes: historical.overtimeMinutes }
           : undefined);
       const shiftApproval = isNight || (historical?.source === "excel" && !!historical.shiftType);
-      const overtimeNeedsApproval =
-        shiftApproval ||
-        policy.overtime.approvalRequired ||
-        policy.overtime.eligibility === "approved_minutes";
+      const overtimeNeedsApproval = work
+        ? manual
+        : shiftApproval ||
+          policy.overtime.approvalRequired ||
+          policy.overtime.eligibility === "approved_minutes";
       const upper =
-        shiftApproval || policy.overtime.eligibility === "attendance_policy"
-          ? eligibleOvertimeMinutes
-          : actualMinutes;
+        manual && recorded && !historical
+          ? actualMinutes
+          : work || shiftApproval || policy.overtime.eligibility === "attendance_policy"
+            ? eligibleOvertimeMinutes
+            : actualMinutes;
       const approvedMinutes = approval?.status === "approved" ? approval.minutes : 0;
       if (!quantity(approvedMinutes, 0, upper))
         issues.push(`${date}: overtime approval exceeds eligible work.`);
       if (
-        (shiftApproval ||
-          policy.overtime.approvalRequired ||
-          (historical && policy.overtime.eligibility === "approved_minutes")) &&
+        (manual
+          ? !!historical
+          : !work &&
+            (shiftApproval ||
+              policy.overtime.approvalRequired ||
+              (historical && policy.overtime.eligibility === "approved_minutes"))) &&
         eligibleOvertimeMinutes > 0 &&
         !approval
       )
@@ -252,8 +271,15 @@ export function calculatePayroll(input: {
         (historical?.additionalMinutes ?? attendance.additional ?? 0) + eligibleOvertimeMinutes,
         payableOvertimeMinutes,
       );
-      const regularMinutes = actualMinutes - nonRegularMinutes;
-      const additionalMinutes = Math.max(0, nonRegularMinutes - eligibleOvertimeMinutes);
+      const regularMinutes =
+        fixed || recorded
+          ? (historical?.regularMinutes ??
+            (recorded ? actualMinutes - payableOvertimeMinutes : attendance.regular))
+          : actualMinutes - nonRegularMinutes;
+      const additionalMinutes =
+        fixed || recorded
+          ? (historical?.additionalMinutes ?? (recorded ? 0 : (attendance.additional ?? 0)))
+          : Math.max(0, nonRegularMinutes - eligibleOvertimeMinutes);
       const leaveUnits = context.leave === "full" ? 2 : context.leave === "half" ? 1 : 0;
       const workedUnits = status === "present" ? 2 : status === "half_day" ? 1 : 0;
       const leaveCredit =
@@ -261,12 +287,18 @@ export function calculatePayroll(input: {
       const holidayCredit =
         policy.payHolidays && context.holiday ? 2 - workedUnits - leaveCredit : 0;
       const payableDayUnits = workedUnits + leaveCredit + holidayCredit;
-      const regularPayableMinutes =
-        regularMinutes +
-        (policy.payAdditionalAtRegularRate
-          ? nonRegularMinutes -
-            Math.max(payableOvertimeMinutes, shiftApproval ? eligibleOvertimeMinutes : 0)
-          : 0);
+      const regularPayableMinutes = fixed
+        ? Math.min(regularMinutes, salary.standardDailyMinutes)
+        : recorded
+          ? regularMinutes + additionalMinutes
+          : regularMinutes +
+            (policy.payAdditionalAtRegularRate
+              ? nonRegularMinutes -
+                Math.max(
+                  payableOvertimeMinutes,
+                  shiftApproval || manual ? eligibleOvertimeMinutes : 0,
+                )
+              : 0);
       const creditMinutes = roundRatio(
         BigInt((leaveCredit + holidayCredit) * salary.standardDailyMinutes),
         2n,

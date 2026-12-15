@@ -1,3 +1,4 @@
+import { employeeShiftPolicy, workPolicyOn } from "@/lib/employee-work-policy";
 import {
   nextWorkDate,
   shiftClock,
@@ -429,6 +430,13 @@ function AttendanceView({ site }: { site: Site }) {
           shiftType={shift}
           event={event}
           policy={policy}
+          policyFor={(id) =>
+            employeeShiftPolicy(
+              workDate === priorDate ? previousPolicy : currentPolicy,
+              shift,
+              workPolicyOn(calendar.data?.workPolicies, id, workDate),
+            )
+          }
           date={workDate}
           nowMinutes={clock.minutes}
           opening={

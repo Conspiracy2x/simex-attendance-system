@@ -1,3 +1,4 @@
+import { EmployeeWorkSettings } from "@/components/site-office/employee-work-settings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Download, FileUp, MoreHorizontal, Plus, QrCode, Search } from "lucide-react";
@@ -107,6 +108,7 @@ export function EmployeesView({ site }: { site: Site }) {
   } | null>(null);
   const reviewAction = (action: ConfirmAction, people: Employee[]) =>
     setConfirming({ action, people });
+  const [workSettings, setWorkSettings] = useState<Employee[]>([]);
   const [profile, setProfile] = useState<Employee | null>(null);
   const [importing, setImporting] = useState(false);
   const teamName = useMemo(
@@ -349,6 +351,11 @@ export function EmployeesView({ site }: { site: Site }) {
             ) : (
               <p className="text-muted-foreground">No employees match these filters.</p>
             )}
+            {isAdmin && site.department !== "head_office" && selected.length > 0 && (
+              <Button variant="outline" onClick={() => setWorkSettings(selected)}>
+                Working arrangements ({selected.length})
+              </Button>
+            )}
             {selected.length > 0 && (
               <p className="font-medium" aria-live="polite">
                 {selected.length} selected
@@ -571,9 +578,24 @@ export function EmployeesView({ site }: { site: Site }) {
                 },
               }
             : {})}
+          {...(isAdmin && site.department !== "head_office" && profile.status !== "archived"
+            ? {
+                onWorkSettings: () => {
+                  setWorkSettings([profile]);
+                  setProfile(null);
+                },
+              }
+            : {})}
           onClose={() => setProfile(null)}
         />
       ) : null}
+      {workSettings.length > 0 && (
+        <EmployeeWorkSettings
+          site={site.id}
+          people={workSettings}
+          onClose={() => setWorkSettings([])}
+        />
+      )}
       {importing ? (
         <EmployeeImportDialog
           site={site}

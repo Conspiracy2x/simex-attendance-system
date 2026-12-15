@@ -56,3 +56,19 @@ Staff Type is the occupation. Designation is the position. Employment Type, Team
 - Night Shift now pays eight regular hours, including the midnight-to-1:00 AM break, and starts paying eligible overtime at **4:00 AM** at **1.0×**. Standard checkouts at 4:00, 5:00, 6:00, and 7:00 AM yield **0, 1, 2, and 3 overtime hours**, respectively. Use the regular check-in and final checkout for live and QR attendance. Manual and Excel records can leave paid-break punches and duration blank. If a paid break was punched, the portion inside the scheduled break is credited once.
 - Day and Night break pay are independent settings. Existing effective versions that don't specify break pay retain their unpaid interpretation. The migration installs calculation support without changing site policies, attendance rows, stored review facts or finalized payroll. For older unfinalized work, enable the policy for the appropriate date before importing and recalculate the affected draft before approval. Inspect previously reviewed import totals before making any separate correction.
 - Dynamic detection still uses each work date and site. An inactive Night Shift does not create attendance, wages or absence deductions.
+
+## Employee working arrangements
+
+In **Site Office → Employees**, open an employee profile and choose **Working arrangements**, or select up to 200 employees and use the same bulk action. Choose the effective work date, working-hours method and overtime method independently. A later version supersedes an earlier one at that site. No setting is assigned from Staff Type or Designation.
+
+| Arrangement | Working hours | Overtime |
+| --- | --- | --- |
+| Standard worker | **Standard Shift Hours**. Use the site's 8:00 PM–4:00 AM paid-break preset for Night Shift. | **Automatic Overtime** calculates from 4:00 AM and uses the employee's normal hourly rate. |
+| Fixed Night Shift | **Fixed Working Schedule**. Enable the Night option to start with 8:00 PM–5:00 AM and a paid midnight break. The agreed salary remains in force. | Set **Manually Approved Overtime Only**. The extra scheduled hour through 5:00 AM is regular time. Work outside the schedule needs an explicit reason and decision. |
+| Recorded hours | **Recorded Working Hours**. Use the reviewed regular, additional and overtime split. Live punches without such a split are recorded as regular time until a decision allocates overtime. | Set **Manually Approved Overtime Only** for security guards. Review the recorded overtime through **Site Office → Overtime**. |
+
+Manual and Excel entry check the actual shift and payable totals. Under **Use supplied working hours**, confirmed splits can use fewer payable minutes than the punch span, while exceeding that span needs review. The authorized historical-exception flow is still available. A shift choice belongs to one attendance record and work date. Employees with no arrangement keep the existing site and payroll rules.
+
+Use the **Overtime** screen to enter approved minutes and a reason for a manual overtime decision. The system verifies the minutes against saved attendance, records the actor and reason, and blocks changes that would affect finalized payroll. The existing live GPS and photo verification still applies. Live and QR keep the site's shared capture session controls and check each worker's effective time window at submission.
+
+This migration creates policy storage and approval validation only. It assigns no employee policies and changes no salary structures, saved attendance hours or finalized payroll. Review affected drafts after setting policies.

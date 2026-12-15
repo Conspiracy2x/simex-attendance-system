@@ -1,4 +1,5 @@
-import { detectRecordedShift, resolveShiftTimeline, shiftPolicy } from "../site-shifts";
+import { employeeShiftPolicy, type EmployeeWorkPolicy } from "../employee-work-policy";
+import { detectRecordedShift, resolveShiftTimeline } from "../site-shifts";
 import { DEFAULT_POLICY, type Policy } from "../attendance-rules";
 import { manualWorkMinutes } from "../manual-work-minutes";
 import { reportSheet } from "../report-workbook";
@@ -264,6 +265,7 @@ export function reviewAttendanceDrafts(
   today?: string,
   importMode?: HistoricalImportMode,
   policyOn: (date: string) => Policy = () => DEFAULT_POLICY,
+  workOn: (employeeId: string, date: string) => EmployeeWorkPolicy | undefined = () => undefined,
 ) {
   const index = (key: "code" | "name") => {
     const lookup = new Map<string, EmployeeMatch[]>();
@@ -312,9 +314,11 @@ export function reviewAttendanceDrafts(
           }
         : null;
     const policy = policyOn(date);
-    const detected = detectRecordedShift(policy, punches, explicitShift, proposedNight);
+    const work = person ? workOn(person.id, date) : undefined;
+    const effective = (shift: "day" | "night") => employeeShiftPolicy(policy, shift, work);
+    const detected = detectRecordedShift(policy, punches, explicitShift, proposedNight, effective);
     const shiftType = detected.shift;
-    const schedule = shiftType ? shiftPolicy(policy, shiftType) : null;
+    const schedule = shiftType ? effective(shiftType) : null;
     const spanPunches =
       schedule?.breakPaid &&
       punches?.mi != null &&
@@ -340,6 +344,12 @@ export function reviewAttendanceDrafts(
     const total = hasSplit ? splitTotal : (suppliedTotal ?? worked ?? 0);
     const status = statusValue(draft.status) || (total > 0 ? "present" : "");
     const issues: string[] = [];
+    const specialHours =
+      importMode === "use_hours" &&
+      (work?.method === "fixed" || work?.method === "recorded") &&
+      hasSplit;
+    if (specialHours && worked !== null && splitTotal > worked)
+      issues.push("Recorded payable hours exceed the attendance span.");
     const reviewedException =
       importMode === "use_hours" &&
       !!draft.exception &&
@@ -386,7 +396,10 @@ export function reviewAttendanceDrafts(
       issues.push("The break must leave some working time between the shift punches.");
     else if (
       !(draft.exception && importMode === "use_hours") &&
-      ((worked !== null && (hasSplit || suppliedTotal !== null) && worked !== total) ||
+      ((!specialHours &&
+        worked !== null &&
+        (hasSplit || suppliedTotal !== null) &&
+        worked !== total) ||
         (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal))
     )
       issues.push(
