@@ -11,6 +11,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { withPayroll } from "@/integrations/supabase/payroll-database";
 import { supabase } from "@/integrations/supabase/client";
 import { EVENT_LABELS } from "@/lib/attendance-rules";
 import {
@@ -153,7 +154,7 @@ export function SubmitQueueProvider({ userId, children }: { userId: string; chil
           await patch(job.id, { status: "failed", error: expiredAfterUpload });
           return;
         }
-        const { data, error } = await supabase.rpc("submit_attendance", {
+        const attendanceArgs = {
           _client_ref: job.id,
           _site_id: job.siteId,
           _team_id: job.teamId as string,
@@ -165,7 +166,14 @@ export function SubmitQueueProvider({ userId, children }: { userId: string; chil
           _accuracy: job.accuracy,
           _photo_paths: job.photos.map(pathOf),
           _gps_age_s: gpsAgeSeconds(job, Date.now()),
-        });
+        };
+        const { data, error } = job.shiftType
+          ? await withPayroll(supabase).rpc("submit_site_shift_attendance", {
+              ...attendanceArgs,
+              _shift_type: job.shiftType,
+              _work_date: job.date,
+            })
+          : await supabase.rpc("submit_attendance", attendanceArgs);
         if (error) throw error;
         const raw = data as unknown as SubmitResult & { recorded_at?: number };
         const result: SubmitResult = {

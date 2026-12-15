@@ -1,3 +1,4 @@
+import { nightScheduleValid } from "@/lib/site-shifts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
@@ -14,6 +15,7 @@ import {
   formatClockText,
   formatDate,
   resolvePolicy,
+  DEFAULT_NIGHT_SHIFT,
   toMinutes,
   type Policy,
 } from "@/lib/attendance-rules";
@@ -113,6 +115,10 @@ function SettingsView({ site }: { site: Site }) {
       ),
   });
   const save = async () => {
+    if (policy.nightShift && !nightScheduleValid(policy.nightShift))
+      return void toast.error(
+        "Use an evening start, an ordered break, and a morning end for Night Shift.",
+      );
     const order = TIMES.map((t) => toMinutes(policy[t.key]));
     if (order.some((m, i) => i > 0 && m < (order[i - 1] ?? 0)))
       return void toast.error("The times must be in order through the day.");
@@ -122,7 +128,7 @@ function SettingsView({ site }: { site: Site }) {
     setBusy(true);
     const { error } = await supabase
       .from("sites")
-      .update({ policy: policy as unknown as Exclude<Json, null> })
+      .update({ policy: { ...policy, normalRateOvertime: true } as unknown as Exclude<Json, null> })
       .eq("id", site.id);
     setBusy(false);
     if (error)
@@ -140,7 +146,7 @@ function SettingsView({ site }: { site: Site }) {
         description={`Working hours and overtime rules for ${site.name}. Times are in Bangladesh time (Asia/Dhaka).`}
       />
       <section className="rounded-lg border bg-card p-4">
-        <h2 className="mb-3 text-sm font-semibold">Daily schedule</h2>
+        <h2 className="mb-3 text-sm font-semibold">Day Shift schedule</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           {TIMES.map((t) => (
             <Field key={t.key} label={t.label} htmlFor={`set-${t.key}`}>
@@ -153,6 +159,37 @@ function SettingsView({ site }: { site: Site }) {
             </Field>
           ))}
         </div>
+      </section>
+      <section className="mt-4 rounded-lg border bg-card p-4">
+        <h2 className="mb-3 text-sm font-semibold">Night Shift schedule</h2>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {(
+            [
+              ["start", "Night Shift starts"],
+              ["breakStart", "Night break starts"],
+              ["breakEnd", "Night break ends"],
+              ["end", "Night Shift ends"],
+            ] as const
+          ).map(([key, label]) => (
+            <Field key={key} label={label} htmlFor={`night-${key}`}>
+              <TimeField
+                id={`night-${key}`}
+                label={label}
+                value={(policy.nightShift ?? DEFAULT_NIGHT_SHIFT)[key]}
+                onChange={(value) =>
+                  setPolicy((p) => ({
+                    ...p,
+                    nightShift: { ...(p.nightShift ?? DEFAULT_NIGHT_SHIFT), [key]: value },
+                  }))
+                }
+              />
+            </Field>
+          ))}
+        </div>
+        <p className="mt-3 text-sm text-muted-foreground">
+          Overtime starts at the Night Shift end time. Saving these shift rules uses the normal
+          hourly rate for overtime in both shifts.
+        </p>
       </section>
       <section className="mt-4 rounded-lg border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold">Overtime</h2>
@@ -182,6 +219,14 @@ function SettingsView({ site }: { site: Site }) {
             </option>
           </select>
         </Field>
+        <label className="mt-3 flex min-h-10 items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={policy.workedBreakOvertime ?? false}
+            onChange={(e) => setPolicy((p) => ({ ...p, workedBreakOvertime: e.target.checked }))}
+          />
+          Count recorded work during scheduled breaks as eligible overtime
+        </label>
       </section>
       <section className="mt-4 rounded-lg border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold">Other rules</h2>

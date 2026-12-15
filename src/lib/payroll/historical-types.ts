@@ -1,4 +1,4 @@
-import type { DayEvents } from "@/lib/attendance-rules";
+import type { DayEvents, ShiftType } from "@/lib/attendance-rules";
 
 export const HISTORICAL_STATUSES = [
   "present",
@@ -23,6 +23,10 @@ export type HistoricalHours = {
   additionalMinutes: number;
   overtimeMinutes: number;
   status: (typeof HISTORICAL_STATUSES)[number];
+  shiftType?: ShiftType | null | undefined;
+  breakMinutes?: number | null | undefined;
+  exceptionReason?: string;
+  exceptionConfirmed?: true;
   overtimeReviewed?: boolean;
   source?: "manual" | "excel" | "head_office" | "head_office_excel";
   office?: OfficeWork | null;
@@ -43,6 +47,8 @@ export type HistoricalAttendanceRow = HistoricalHours & {
   reference: string | null;
 };
 
+export type HistoricalImportMode = "calculate" | "use_hours";
+
 export type HistoricalWorkbookRow = Omit<
   HistoricalAttendanceRow,
   "regularMinutes" | "additionalMinutes" | "overtimeMinutes"
@@ -50,8 +56,8 @@ export type HistoricalWorkbookRow = Omit<
   regularMinutes: number | null;
   additionalMinutes: number | null;
   overtimeMinutes: number | null;
-  breakMinutes?: number;
   totalMinutes?: number;
+  importMode?: HistoricalImportMode;
 };
 
 export type HistoricalWorkbookCheck = {

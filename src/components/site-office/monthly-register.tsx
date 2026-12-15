@@ -7,7 +7,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 import {
   datesBetween,
-  formatClock,
+  SHIFT_LABELS,
+  formatShiftClock,
   formatDate,
   formatDuration,
   STATUS_TEXT,
@@ -151,6 +152,8 @@ export function MonthlyRegister({
           earnings,
           status,
           snapshot,
+          shiftType:
+            (view === "Salary" || savedBasis ? snapshot?.shiftType : entry?.shiftType) ?? null,
           savedBasis,
           currentMinutes,
         };
@@ -329,12 +332,18 @@ export function MonthlyRegister({
                               )}
                               <span className="block text-[11px] text-muted-foreground">
                                 {cell.status}
+                                {cell.shiftType && ` · ${SHIFT_LABELS[cell.shiftType]}`}
                               </span>
                             </span>
                           )}
                           {salaryVisible && cell.earnings !== null && (
                             <span className={attendanceVisible ? "text-muted-foreground" : ""}>
                               {payrollMoney(cell.earnings)}
+                              {!attendanceVisible && cell.shiftType && (
+                                <span className="block text-[11px] text-muted-foreground">
+                                  {SHIFT_LABELS[cell.shiftType]}
+                                </span>
+                              )}
                             </span>
                           )}
                         </button>
@@ -474,12 +483,20 @@ export function MonthlyRegister({
                         <span className="grid text-right">
                           {cell.minutes !== null && <span>{hours(cell.minutes)}</span>}
                           {cell.status && (
-                            <span className="text-xs text-muted-foreground">{cell.status}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {cell.status}
+                              {cell.shiftType && ` · ${SHIFT_LABELS[cell.shiftType]}`}
+                            </span>
                           )}
                         </span>
                       )}
                       {salaryVisible && cell.earnings !== null && (
-                        <span>{payrollMoney(cell.earnings)}</span>
+                        <span>
+                          {payrollMoney(cell.earnings)}
+                          {!attendanceVisible &&
+                            cell.shiftType &&
+                            ` · ${SHIFT_LABELS[cell.shiftType]}`}
+                        </span>
                       )}
                     </button>
                   </li>
@@ -501,6 +518,7 @@ export function MonthlyRegister({
             <DialogDescription>
               {formatDate(day.date)} · {selected.worker.employee_code}
             </DialogDescription>
+            {day.shiftType && <p className="text-sm font-medium">{SHIFT_LABELS[day.shiftType]}</p>}
             <p className="text-sm text-muted-foreground">
               Current employee details{" "}
               {[selected.staffType, selected.worker.designation].filter(Boolean).join(" · ")}
@@ -566,6 +584,12 @@ export function MonthlyRegister({
                         <dt>Current overtime</dt>
                         <dd>{hours(day.entry.overtime)}</dd>
                       </div>
+                      {day.entry.breakMinutes != null && (
+                        <div>
+                          <dt>Actual break</dt>
+                          <dd>{formatDuration(day.entry.breakMinutes)}</dd>
+                        </div>
+                      )}
                       {day.entry.source && (
                         <div>
                           <dt>Current attendance source</dt>
@@ -577,7 +601,7 @@ export function MonthlyRegister({
                         .map(([label, value]) => (
                           <div key={label}>
                             <dt>{label}</dt>
-                            <dd>{formatClock(value)}</dd>
+                            <dd>{formatShiftClock(value)}</dd>
                           </div>
                         ))}
                       {day.entry.remarks && (

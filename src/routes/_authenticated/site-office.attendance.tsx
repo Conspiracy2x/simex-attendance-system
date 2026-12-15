@@ -1,3 +1,4 @@
+import { nextWorkDate, shiftClock, shiftClosingMinute, shiftPolicy } from "@/lib/site-shifts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
@@ -64,12 +65,14 @@ import {
   opensAt,
   resolvePolicy,
   sessionInfo,
+  rulesForDate,
   type DayEvents,
   type EventType,
 } from "@/lib/attendance-rules";
 import {
   fetchBatches,
   fetchDays,
+  fetchCalendar,
   friendlyError,
   indexDays,
   dayKey,
@@ -162,12 +165,28 @@ function AttendanceView({ site }: { site: Site }) {
       unrecorded: roster.filter(({ s }) => s.status === "pending").length,
     };
   }, [daily.board]);
-  const policy = useMemo(() => resolvePolicy(site.policy), [site.policy]);
+  const [shift, setShift] = useState<"day" | "night">("day");
+  const [lockedDate, setLockedDate] = useState<string | null>(null);
+  const priorDate = nextWorkDate(now.date, -1);
+  const calendar = useQuery({
+    queryKey: ["site-office", "shift-clock-policy", site.id, priorDate, now.date],
+    queryFn: () => fetchCalendar(site.id, priorDate, now.date),
+    enabled: shift === "night",
+  });
+  const currentPolicy = calendar.data
+    ? rulesForDate(calendar.data.versions, now.date).policy
+    : resolvePolicy(site.policy);
+  const previousPolicy = calendar.data
+    ? rulesForDate(calendar.data.versions, priorDate).policy
+    : currentPolicy;
+  const clock = shiftClock(now.date, now.minutes, shiftPolicy(previousPolicy, shift), shift);
+  const policy = shiftPolicy(clock.date === priorDate ? previousPolicy : currentPolicy, shift);
+  const workDate = lockedDate ?? clock.date;
   const employees = useEmployees(site.id);
   const teams = useTeams(site.id);
   const days = useQuery({
-    queryKey: soKeys.days(site.id, now.date, now.date),
-    queryFn: () => fetchDays(now.date, now.date, site.id),
+    queryKey: soKeys.days(site.id, workDate, workDate),
+    queryFn: () => fetchDays(workDate, workDate, site.id),
     refetchInterval: 30000,
   });
   const gate = useLocationGate(site);
@@ -175,13 +194,16 @@ function AttendanceView({ site }: { site: Site }) {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   // The session follows the clock. `override` is the manager's exceptional choice and
   // `locked` pins the event of a capture in progress so a session change cannot alter it.
-  const session = useMemo(() => sessionInfo(now.minutes, policy), [now.minutes, policy]);
+  const session = useMemo(() => sessionInfo(clock.minutes, policy), [clock.minutes, policy]);
   const [override, setOverride] = useState<EventType | null>(null);
   const [locked, setLocked] = useState<EventType | null>(null);
   const [exceptional, setExceptional] = useState(false);
   const event = locked ?? override ?? session.event;
   const opening = opensAt(event, policy);
-  const notOpen = opening !== null && now.minutes < opening;
+  const notOpen =
+    (opening !== null && clock.minutes < opening) ||
+    (shift === "night" && (!calendar.isSuccess || clock.minutes >= shiftClosingMinute(policy))) ||
+    (lockedDate !== null && lockedDate !== clock.date);
   const [mode, setMode] = useState<Mode>("team");
   const [teamId, setTeamId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -193,8 +215,8 @@ function AttendanceView({ site }: { site: Site }) {
 
   const today = useMemo(() => indexDays(days.data ?? []), [days.data]);
   const eventsOf = useCallback(
-    (id: string): DayEvents => today.get(dayKey(id, now.date)) ?? NO_EVENTS,
-    [today, now.date],
+    (id: string): DayEvents => today.get(dayKey(id, workDate)) ?? NO_EVENTS,
+    [today, workDate],
   );
   const active = useMemo(
     () =>
@@ -206,15 +228,18 @@ function AttendanceView({ site }: { site: Site }) {
   // Workers already on their way to the server for this event are not offered again.
   const inFlight = useMemo(() => {
     const ids = new Set<string>();
+    for (const row of today.values()) {
+      if ((row.shiftType ?? "day") !== shift) ids.add(row.employeeId);
+    }
     for (const j of queue.jobs) {
-      if (j.siteId !== site.id || j.date !== now.date || j.event !== event) continue;
+      if (j.siteId !== site.id || j.date !== workDate || j.event !== event) continue;
       // A QR scan the server refused can simply be scanned again.
       if (j.mode === "qr" && j.status === "failed") continue;
       const skipped = new Set(j.result?.skipped.map((x) => x.employee_id) ?? []);
       for (const id of j.employeeIds) if (!skipped.has(id)) ids.add(id);
     }
     return ids;
-  }, [queue.jobs, site.id, now.date, event]);
+  }, [queue.jobs, site.id, workDate, event, shift, today]);
   const canRecord = useCallback(
     (e: Employee) => !inFlight.has(e.id) && eligibleFor(event, eventsOf(e.id)),
     [event, eventsOf, inFlight],
@@ -250,6 +275,7 @@ function AttendanceView({ site }: { site: Site }) {
     setSelected(new Set());
     setSearch("");
     setLocked(null);
+    setLockedDate(null);
     setOverride(null);
     setExceptional(false);
     setTeamId(null);
@@ -259,6 +285,7 @@ function AttendanceView({ site }: { site: Site }) {
 
   const begin = (ids: string[]) => {
     setLocked(event);
+    setLockedDate(clock.date);
     setSelected(new Set(ids));
     setStep(2);
   };
@@ -283,6 +310,7 @@ function AttendanceView({ site }: { site: Site }) {
   const back = () => {
     if (step === 2) {
       setLocked(null);
+      setLockedDate(null);
       setSelected(new Set());
       setTeamId(null);
       setStep(1);
@@ -305,7 +333,8 @@ function AttendanceView({ site }: { site: Site }) {
     const saved = await queue.enqueue({
       id: clientRef,
       siteId: site.id,
-      date: now.date,
+      date: workDate,
+      ...(shift === "night" ? { shiftType: shift } : {}),
       teamId: mode === "team" ? teamId : null,
       mode,
       event,
@@ -358,11 +387,12 @@ function AttendanceView({ site }: { site: Site }) {
       <div className="mx-auto max-w-3xl">
         <QrAttendance
           site={site}
+          shiftType={shift}
           event={event}
           policy={policy}
-          date={now.date}
-          nowMinutes={now.minutes}
-          opening={notOpen ? opening : null}
+          date={workDate}
+          nowMinutes={clock.minutes}
+          opening={notOpen ? (opening ?? (shift === "night" ? 1440 : null)) : null}
           online={online}
           employees={employees.data}
           eventsOf={eventsOf}
@@ -467,6 +497,25 @@ function AttendanceView({ site }: { site: Site }) {
         <div className="page-flow">
           <div className="grid min-w-0 gap-3 md:grid-cols-2">
             <section aria-live="polite" className="min-w-0 rounded-xl border bg-card px-4 py-4">
+              <Field label="Shift type" htmlFor="live-shift" className="mb-3">
+                <select
+                  id="live-shift"
+                  className={inputClass}
+                  value={shift}
+                  onChange={(e) => {
+                    setShift(e.target.value === "night" ? "night" : "day");
+                    setOverride(null);
+                  }}
+                >
+                  <option value="day">Day Shift</option>
+                  <option value="night">Night Shift</option>
+                </select>
+              </Field>
+              {shift === "night" && (
+                <p className="mb-2 text-sm text-muted-foreground">
+                  Work date {formatDate(workDate)}. Times after midnight belong to this shift.
+                </p>
+              )}
               <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
                 <div className="min-w-0">
                   <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">

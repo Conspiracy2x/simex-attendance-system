@@ -1,11 +1,12 @@
 import type { HistoricalHours } from "./historical-types";
-import { dayContext, minutesOnDate, resolvePolicy } from "@/lib/attendance-rules";
+import { dayContext, minutesOnDate, resolvePolicy, type ShiftType } from "@/lib/attendance-rules";
 import {
   calculatePayroll,
   type PayrollDayInput,
   type SalaryVersion,
   type PayrollPolicy,
 } from "./calculation";
+import { nextWorkDate, resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
 import { allocatePayrollExpense } from "./ledger";
 
 interface StructureSource {
@@ -28,6 +29,7 @@ interface DaySource {
   date: string;
   siteId: string;
   collision: boolean;
+  shiftType?: ShiftType;
   payrollPolicy: PolicySource | null;
   attendancePolicy: unknown;
   workingDays: number[];
@@ -113,7 +115,8 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
     allowances: version.allowances.map((item) => ({ ...item, amount: BigInt(item.amount) })),
   }));
   const days = evidence.days.map((day): PayrollDayInput => {
-    const attendancePolicy = resolvePolicy(day.attendancePolicy);
+    const shiftType = day.historical?.shiftType ?? day.shiftType ?? "day";
+    const attendancePolicy = shiftPolicy(resolvePolicy(day.attendancePolicy), shiftType);
     const context = dayContext({
       date: day.date,
       employeeId: evidence.employeeId,
@@ -144,19 +147,27 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       const raw = day.events[key];
       return raw ? minutesOnDate(Date.parse(raw) / 1000, day.date) : null;
     };
+    const openNight =
+      shiftType === "night" &&
+      day.date >= nextWorkDate(evidence.today, -1) &&
+      !day.historical &&
+      !day.events.final_out;
     return {
       date: day.date,
+      shiftType,
       siteId: day.siteId,
       payrollPolicy: payrollPolicy(day.payrollPolicy),
       attendancePolicy,
-      context,
+      context: openNight ? { ...context, closed: "open" as const } : context,
       ...(day.leave.some((leave) => leave.type === "unpaid") ? { unpaidLeave: true } : {}),
-      events: day.historical?.punches ?? {
-        mi: time("morning_in"),
-        mo: time("morning_out"),
-        ai: time("afternoon_in"),
-        fo: time("final_out"),
-      },
+      events: day.historical?.punches
+        ? resolveShiftTimeline(day.historical.punches, shiftType)
+        : {
+            mi: time("morning_in"),
+            mo: time("morning_out"),
+            ai: time("afternoon_in"),
+            fo: time("final_out"),
+          },
       ...(day.overtime ? { overtimeApproval: day.overtime } : {}),
       ...(day.historical ? { historical: day.historical } : {}),
     };

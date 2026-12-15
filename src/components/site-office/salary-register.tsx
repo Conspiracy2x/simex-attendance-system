@@ -39,6 +39,7 @@ export type SalaryRegisterWorker = {
   full_name: string;
   employee_code: string;
   designation: string;
+  staff_type?: string | null;
   team_id: string | null;
   status: string | null;
   category: string | null;
@@ -380,6 +381,7 @@ export function SalaryRegister({
                       </Button>
                       <span className="block text-xs font-normal text-muted-foreground">
                         {worker.employee_code}
+                        {worker.staff_type && ` · ${worker.staff_type}`}
                         {worker.designation && ` · ${worker.designation}`}
                       </span>
                     </th>
@@ -408,7 +410,9 @@ export function SalaryRegister({
                     {worker.full_name}
                   </Button>
                   <p className="break-words text-xs text-muted-foreground">
-                    {worker.employee_code} · {worker.designation}
+                    {[worker.employee_code, worker.staff_type, worker.designation]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                 </div>
                 <dl className="grid grid-cols-2 gap-2 text-sm">

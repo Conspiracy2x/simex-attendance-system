@@ -13,6 +13,7 @@ import { usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
 import {
   HISTORICAL_STATUSES,
   type HistoricalWorkbookRow,
+  type HistoricalImportMode,
   type HistoricalWorkbookCheck,
 } from "@/lib/payroll/historical-types";
 import {
@@ -129,6 +130,7 @@ function HistoryPeriod({ site, today }: { site: string; today: string }) {
           key={month}
           site={site}
           month={month}
+          canApprove={access.data?.capabilities.includes("approve") ?? false}
           canGenerate={access.data?.capabilities.includes("generate") ?? false}
           today={today}
         />
@@ -141,11 +143,13 @@ function HistoryReview({
   site,
   month,
   canGenerate,
+  canApprove,
   today,
 }: {
   site: string;
   month: string;
   canGenerate: boolean;
+  canApprove: boolean;
   today: string;
 }) {
   const cache = useQueryClient();
@@ -171,6 +175,9 @@ function HistoryReview({
   const [checked, setChecked] = useState(false);
   const [skip, setSkip] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [exceptionsConfirmed, setExceptionsConfirmed] = useState(false);
+  const [importMode, setImportMode] = useState<HistoricalImportMode>("use_hours");
+  const [bulkException, setBulkException] = useState("");
   const [employee, setEmployee] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
   const [estimateNote, setEstimateNote] = useState("");
@@ -190,8 +197,8 @@ function HistoryReview({
     queryFn: () => historyRequest<SavedHistory[]>(site, month, "saved"),
   });
   const rows = useMemo(
-    () => reviewAttendanceDrafts(drafts, roster.data ?? [], month, today),
-    [drafts, roster.data, month, today],
+    () => reviewAttendanceDrafts(drafts, roster.data ?? [], month, today, importMode),
+    [drafts, roster.data, month, today, importMode],
   );
   const counts = new Map<string, number>();
   const references = new Map<string, Set<string>>();
@@ -209,6 +216,9 @@ function HistoryReview({
     const { row, person, draft, issues } = entry;
     const localProblem =
       issues.join(" ") ||
+      (row?.exceptionReason && (!canApprove || !exceptionsConfirmed)
+        ? "A payroll reviewer must confirm this policy exception before it can be checked."
+        : "") ||
       (!person
         ? draft.code
           ? "Employee ID did not match this site."
@@ -223,6 +233,15 @@ function HistoryReview({
       "";
     return {
       ...entry,
+      row: row
+        ? {
+            ...row,
+            shiftType: entry.shiftType as "day" | "night",
+            ...(row.exceptionReason && exceptionsConfirmed
+              ? { exceptionConfirmed: true as const }
+              : {}),
+          }
+        : null,
       localProblem,
       duplicate:
         (!!row && (counts.get(`${row.employeeId}:${row.date}`) ?? 0) > 1) ||
@@ -338,6 +357,7 @@ function HistoryReview({
     if (!next.length)
       throw new Error("There are no attendance rows in that worksheet for this selection.");
     setDrafts(next);
+    setExceptionsConfirmed(false);
     setOutcome(null);
     setSearch("");
     setExcluded(new Set());
@@ -660,6 +680,70 @@ function HistoryReview({
               ],
             ]}
           />
+          <label className="grid max-w-sm gap-1 text-sm">
+            Import mode
+            <select
+              className={inputClass}
+              value={importMode}
+              disabled={busy || !!editing}
+              onChange={(e) => {
+                setImportMode(e.target.value === "calculate" ? "calculate" : "use_hours");
+                setExceptionsConfirmed(false);
+                invalidateReview();
+              }}
+            >
+              <option value="calculate">Calculate from shift times</option>
+              <option value="use_hours">Use supplied working hours</option>
+            </select>
+          </label>
+          <p className="text-sm text-muted-foreground">
+            Rows with only one source use that source. If both are present, differences are flagged
+            for review.
+          </p>
+          {canApprove &&
+            importMode === "use_hours" &&
+            (() => {
+              const eligible = entries.filter(
+                ({ draft, person, problem }) =>
+                  person &&
+                  !excluded.has(draft.key) &&
+                  !draft.exception &&
+                  /do not match|exceed(s)? (this|the)|differ from|disagree/i.test(problem),
+              );
+              return (
+                eligible.length > 0 && (
+                  <div className="grid gap-2 rounded-md border p-2">
+                    <label className="grid gap-1 text-sm">
+                      Audit reason for {eligible.length} selected policy exceptions
+                      <input
+                        className={inputClass}
+                        maxLength={500}
+                        value={bulkException}
+                        onChange={(e) => setBulkException(e.target.value)}
+                      />
+                    </label>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-fit"
+                      disabled={busy || !!editing || bulkException.trim().length < 5}
+                      onClick={() => {
+                        const keys = new Set(eligible.map(({ draft }) => draft.key));
+                        setDrafts((rows) =>
+                          rows.map((row) =>
+                            keys.has(row.key) ? { ...row, exception: bulkException.trim() } : row,
+                          ),
+                        );
+                        invalidateReview();
+                        setExceptionsConfirmed(true);
+                      }}
+                    >
+                      Confirm {eligible.length} reviewed exceptions
+                    </Button>
+                  </div>
+                )
+              );
+            })()}
           <ImportIssues
             issues={entries
               .filter(({ draft }) => !excluded.has(draft.key))
@@ -736,6 +820,7 @@ function HistoryReview({
                   before.map((row) => (row.key === editing.key ? editing : row)),
                 );
                 setEditing(undefined);
+                setExceptionsConfirmed(false);
                 invalidateReview();
               }}
             >
@@ -743,7 +828,20 @@ function HistoryReview({
               {(Object.keys(HISTORY_FIELDS) as (keyof HistoryMapping)[]).map((key) => (
                 <label className="grid gap-1 text-sm" key={key}>
                   {HISTORY_FIELDS[key]}
-                  {key === "status" ? (
+                  {key === "shift" ? (
+                    <select
+                      className={inputClass}
+                      value={editing.shift}
+                      onChange={(event) => setEditing({ ...editing, shift: event.target.value })}
+                    >
+                      <option value="">Use worksheet hint</option>
+                      {editing.shift && !["day", "night"].includes(editing.shift) && (
+                        <option value={editing.shift}>{editing.shift}</option>
+                      )}
+                      <option value="day">Day Shift</option>
+                      <option value="night">Night Shift</option>
+                    </select>
+                  ) : key === "status" ? (
                     <select
                       className={inputClass}
                       value={editing.status}
@@ -778,7 +876,7 @@ function HistoryReview({
           <ul className="divide-y rounded-md border">
             {displayed
               .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map(({ draft, person, problem, overnight }) => (
+              .map(({ draft, person, problem, overnight, shiftType, proposedNight }) => (
                 <li key={draft.key} className="grid gap-2 p-2 sm:grid-cols-[minmax(0,1fr)_auto]">
                   <div className="min-w-0 break-words text-sm">
                     <p className="font-medium">
@@ -786,7 +884,8 @@ function HistoryReview({
                       {draft.date || "Missing date"}
                     </p>
                     <p className="text-muted-foreground">
-                      Row {draft.line}
+                      Row {draft.line} · {shiftType === "night" ? "Night Shift" : "Day Shift"}
+                      {proposedNight && " (suggested from remarks)"}
                       {draft.regular && ` · Regular ${draft.regular} h`}
                       {draft.additional && ` · Additional ${draft.additional} h`}
                       {draft.overtime && ` · Overtime ${draft.overtime} h`}
@@ -880,6 +979,19 @@ function HistoryReview({
               />{" "}
               I reviewed the historical hours and employee matches
             </label>
+            {canApprove && drafts.some((row) => row.exception) && (
+              <label className="flex min-h-10 items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={exceptionsConfirmed}
+                  onChange={(event) => {
+                    setExceptionsConfirmed(event.target.checked);
+                    invalidateReview();
+                  }}
+                />
+                Confirm the listed historical policy exceptions and their audit reasons
+              </label>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="outline"

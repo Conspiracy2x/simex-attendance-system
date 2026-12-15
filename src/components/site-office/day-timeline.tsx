@@ -15,6 +15,7 @@ import {
   formatDate,
   formatDuration,
   formatInstant,
+  SHIFT_LABELS,
   type EventType,
 } from "@/lib/attendance-rules";
 import type { DayFacts, Summary } from "@/lib/day-breakdown";
@@ -84,6 +85,7 @@ export function DayTimeline({
           <Pill tone={summary.status === "present" ? "good" : "neutral"}>
             {STATUS_TEXT[summary.status]}
           </Pill>
+          {summary.shiftType && <Pill>{SHIFT_LABELS[summary.shiftType]}</Pill>}
           {imported && <Pill>Historical Excel import</Pill>}
           {facts.working ? <Pill tone="brand">Working now</Pill> : null}
           {facts.onBreak ? <Pill>On break</Pill> : null}
@@ -123,7 +125,7 @@ export function DayTimeline({
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
                   <p className="min-w-0 font-medium text-foreground">{label(r.event)}</p>
                   <p className="font-semibold tabular-nums text-foreground">
-                    {formatInstant(r.recordedAt)}
+                    {formatInstant(r.recordedAt, summary.shiftType === "night")}
                   </p>
                 </div>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
@@ -182,9 +184,14 @@ export function DayTimeline({
                   <Pill tone={decisionTone(c.status)}>{c.status}</Pill>
                 </div>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  {c.remove ? "Remove the record" : `Set to ${formatInstant(c.proposed_time)}`} (was{" "}
-                  {c.original_time ? formatInstant(c.original_time) : "nothing recorded"}) ·
-                  requested by {who(c.requested_by)}
+                  {c.remove
+                    ? "Remove the record"
+                    : `Set to ${formatInstant(c.proposed_time, summary.shiftType === "night")}`}{" "}
+                  (was{" "}
+                  {c.original_time
+                    ? formatInstant(c.original_time, summary.shiftType === "night")
+                    : "nothing recorded"}
+                  ) · requested by {who(c.requested_by)}
                   {c.reviewed_by ? ` · decided by ${who(c.reviewed_by)}` : ""}
                 </p>
                 <p className="text-xs leading-5 text-muted-foreground">Reason: {c.reason}</p>

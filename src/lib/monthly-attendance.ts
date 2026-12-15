@@ -93,6 +93,8 @@ export async function loadMonthlyAttendance(
     list.push({
       date: row.date,
       status: summary.status,
+      shiftType: summary.shiftType ?? null,
+      breakMinutes: summary.breakMinutes,
       regular: summary.regular,
       additional:
         summary.additional ?? Math.max(summary.worked - summary.overtime - summary.regular, 0),

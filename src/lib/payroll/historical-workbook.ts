@@ -1,13 +1,19 @@
 import { reportSheet } from "../report-workbook";
 import { workbookShiftSpan } from "@/lib/reviewed-attendance";
 import type { EmployeeMatch, WorkbookCell } from "./import-preview";
-import { HISTORICAL_STATUSES, type HistoricalWorkbookRow } from "./historical-types";
+import {
+  HISTORICAL_STATUSES,
+  type HistoricalWorkbookRow,
+  type HistoricalImportMode,
+} from "./historical-types";
 import { parseMoney } from "./money";
 
 export const HISTORY_FIELDS = {
   code: "Employee ID",
   name: "Employee Name",
-  date: "Date",
+  date: "Work Date",
+  shift: "Shift Type",
+  exception: "Policy Exception Reason",
   mi: "First Shift In",
   mo: "First Shift Out",
   ai: "Second Shift In",
@@ -34,7 +40,17 @@ const aliases: Record<Column, string[]> = {
   code: ["employee id", "employee code", "worker id", "staff id", "code"],
   name: ["employee name", "name", "worker name", "full name"],
   date: ["date", "work date", "attendance date"],
-  mi: ["first shift in", "morning in", "first shift check in", "check in", "shift start"],
+  shift: ["shift type", "shift", "work shift"],
+  exception: ["policy exception reason", "exception reason"],
+  mi: [
+    "first shift in",
+    "morning in",
+    "first shift check in",
+    "check in",
+    "shift start",
+    "actual start",
+    "actual start time",
+  ],
   mo: [
     "first shift out",
     "morning out",
@@ -43,6 +59,8 @@ const aliases: Record<Column, string[]> = {
     "checkout",
     "check out",
     "shift end",
+    "actual end",
+    "actual end time",
   ],
   ai: ["second shift in", "afternoon in", "second shift check in"],
   fo: ["second shift out", "final out", "second shift checkout", "second shift check out"],
@@ -241,6 +259,7 @@ export function reviewAttendanceDrafts(
   roster: EmployeeMatch[],
   month: string,
   today?: string,
+  importMode?: HistoricalImportMode,
 ) {
   const index = (key: "code" | "name") => {
     const lookup = new Map<string, EmployeeMatch[]>();
@@ -258,6 +277,12 @@ export function reviewAttendanceDrafts(
       : names.get(historyKey(draft.name));
     const person = matches?.length === 1 ? matches[0] : undefined;
     const date = historyDate(draft.date);
+    const shiftValue = historyKey(draft.shift || "");
+    const proposedNight = !shiftValue && /\bnight[ -]?shift\b/i.test(draft.remarks);
+    const shiftType =
+      proposedNight || ["night", "night shift", "night-shift"].includes(shiftValue)
+        ? "night"
+        : "day";
     const duration = (value: string) => (value ? historyHours(value) : null);
     const regular = duration(draft.regular);
     const additional = duration(draft.additional);
@@ -286,6 +311,13 @@ export function reviewAttendanceDrafts(
     const total = hasSplit ? splitTotal : (suppliedTotal ?? worked ?? 0);
     const status = statusValue(draft.status) || (total > 0 ? "present" : "");
     const issues: string[] = [];
+    if (
+      shiftValue &&
+      !["day", "day shift", "day-shift", "night", "night shift", "night-shift"].includes(shiftValue)
+    )
+      issues.push("Choose Day Shift or Night Shift.");
+    if (draft.exception && (draft.exception.length < 5 || draft.exception.length > 500))
+      issues.push("Enter a policy exception reason of 5 to 500 characters.");
     if (today && date && date >= today)
       issues.push("Import only completed dates before today in Bangladesh.");
     else if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
@@ -311,8 +343,9 @@ export function reviewAttendanceDrafts(
     else if (worked !== null && worked <= 0)
       issues.push("The break must leave some working time between the shift punches.");
     else if (
-      (worked !== null && (hasSplit || suppliedTotal !== null) && worked !== total) ||
-      (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal)
+      !(draft.exception && importMode === "use_hours") &&
+      ((worked !== null && (hasSplit || suppliedTotal !== null) && worked !== total) ||
+        (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal))
     )
       issues.push(
         "The working hours do not match the shift times and break, or the supplied totals disagree. Review the row.",
@@ -341,19 +374,24 @@ export function reviewAttendanceDrafts(
       draft,
       person,
       overnight: span?.overnight ?? false,
+      shiftType,
+      proposedNight,
       issues,
       row:
         person && !issues.length
           ? {
               employeeId: person.id,
+              ...(draft.shift || proposedNight ? { shiftType: shiftType as "day" | "night" } : {}),
+              ...(draft.exception ? { exceptionReason: draft.exception } : {}),
               date,
+              ...(importMode ? { importMode } : {}),
               regularMinutes: punches ? regular : (regular ?? (hasSplit ? 0 : total)),
               additionalMinutes: punches ? additional : (additional ?? 0),
               overtimeMinutes: punches ? overtime : (overtime ?? 0),
               status: status as HistoricalWorkbookRow["status"],
               reference,
               ...(punches ? { punches } : {}),
-              ...(suppliedBreak !== null && punches ? { breakMinutes: suppliedBreak } : {}),
+              ...(suppliedBreak !== null ? { breakMinutes: suppliedBreak } : {}),
               ...(suppliedTotal !== null ? { totalMinutes: suppliedTotal } : {}),
               ...(draft.remarks ? { remarks: draft.remarks } : {}),
             }
@@ -373,10 +411,16 @@ export async function downloadAttendanceTemplate() {
       data: [
         ["Use one row per employee and day. Enter the employee ID where available."],
         [
-          "Enter dates as YYYY-MM-DD. Use shift times, work hours, or both. An earlier checkout is on the following day.",
+          "Use the shift start date and choose Day Shift or Night Shift. Night Shift remarks propose a shift for review.",
         ],
         [
           "If entering both, the hours must match the shift span less unpaid breaks. Enter total break in minutes. A gap between shifts counts towards the break.",
+        ],
+        [
+          "Supply actual start and end, reported hours, or both. Night Shift clocks after midnight belong to the next calendar day.",
+        ],
+        [
+          "A policy exception requires an authorized reviewer and a reason. The import leaves overtime approval to payroll.",
         ],
         ["Optional statuses: Present, Half day, Absent, Leave, Holiday, Rest day."],
         [

@@ -16,7 +16,8 @@ import {
   STATUS_CODE,
   STATUS_TEXT,
   datesBetween,
-  formatClock,
+  formatShiftClock,
+  SHIFT_LABELS,
   formatDuration,
   formatInstant,
   rulesForDate,
@@ -153,6 +154,7 @@ function ReportsView({ site }: { site: Site }) {
             "Staff Type",
             "Designation",
             "Team",
+            "Shift Type",
             "Morning in",
             "Morning out",
             "Afternoon in",
@@ -184,10 +186,11 @@ function ReportsView({ site }: { site: Site }) {
                 l.e.staff_type ?? "",
                 l.e.designation,
                 teamName(l.e.team_id),
-                formatClock(l.s.events.mi),
-                formatClock(l.s.events.mo),
-                formatClock(l.s.events.ai),
-                formatClock(l.s.events.fo),
+                l.s.shiftType ? SHIFT_LABELS[l.s.shiftType] : "",
+                formatShiftClock(l.s.events.mi),
+                formatShiftClock(l.s.events.mo),
+                formatShiftClock(l.s.events.ai),
+                formatShiftClock(l.s.events.fo),
                 STATUS_TEXT[l.s.status],
                 l.s.lateMorning,
                 l.s.lateAfternoon,
@@ -217,9 +220,9 @@ function ReportsView({ site }: { site: Site }) {
             .filter((l) => l.s.lateMorning > 0 || l.s.lateAfternoon > 0)
             .map((l) => [
               ...base(l),
-              formatClock(l.s.events.mi),
+              formatShiftClock(l.s.events.mi),
               l.s.lateMorning,
-              formatClock(l.s.events.ai),
+              formatShiftClock(l.s.events.ai),
               l.s.lateAfternoon,
             ]),
         };
@@ -232,7 +235,7 @@ function ReportsView({ site }: { site: Site }) {
             .filter((l) => l.s.earlyDeparture > 0)
             .map((l) => [
               ...base(l),
-              formatClock(l.s.events.fo ?? l.s.events.mo),
+              formatShiftClock(l.s.events.fo ?? l.s.events.mo),
               l.s.earlyDeparture,
             ]),
         };
@@ -277,9 +280,9 @@ function ReportsView({ site }: { site: Site }) {
             .filter((l) => l.s.overtime > 0)
             .map((l) => [
               ...base(l),
-              formatClock(l.s.events.fo),
-              formatClock(l.s.overtimeStart ?? null),
-              formatClock(l.s.overtimeEnd ?? null),
+              formatShiftClock(l.s.events.fo),
+              formatShiftClock(l.s.overtimeStart ?? null),
+              formatShiftClock(l.s.overtimeEnd ?? null),
               l.s.overtime,
             ]),
         };

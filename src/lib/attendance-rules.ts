@@ -16,6 +16,17 @@ export const EVENT_LABELS: Record<EventType, string> = {
   final_out: "Final check-out",
 };
 
+export type ShiftType = "day" | "night";
+export const SHIFT_LABELS = { day: "Day Shift", night: "Night Shift" } as const;
+
+export const DEFAULT_NIGHT_SHIFT = {
+  start: "20:00",
+  breakStart: "00:00",
+  breakEnd: "01:00",
+  end: "05:00",
+};
+export type NightShiftSchedule = typeof DEFAULT_NIGHT_SHIFT;
+
 export type OvertimeMethod = "after_threshold" | "from_regular_end";
 export interface Policy {
   morningOpen: string;
@@ -30,6 +41,9 @@ export interface Policy {
   maxDailyMinutes: number;
   photoWindowMin: number;
   teamMaxSize: number;
+  nightShift?: NightShiftSchedule;
+  normalRateOvertime?: boolean;
+  workedBreakOvertime?: boolean;
 }
 export const DEFAULT_POLICY: Policy = {
   morningOpen: "06:30",
@@ -72,6 +86,19 @@ export function resolvePolicy(raw: unknown): Policy {
   }
   if (src["overtimeMethod"] === "from_regular_end" || src["overtimeMethod"] === "after_threshold")
     out.overtimeMethod = src["overtimeMethod"];
+  if (src["normalRateOvertime"] === true) out.normalRateOvertime = true;
+  if (src["workedBreakOvertime"] === true) out.workedBreakOvertime = true;
+  const night = src["nightShift"];
+  if (night && typeof night === "object") {
+    const values = night as Record<string, unknown>;
+    const schedule = { ...DEFAULT_NIGHT_SHIFT };
+    for (const key of Object.keys(schedule) as (keyof NightShiftSchedule)[]) {
+      const value = values[key];
+      if (typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value))
+        schedule[key] = value;
+    }
+    out.nightShift = schedule;
+  }
   return out;
 }
 
@@ -86,6 +113,8 @@ export function formatClock(minutes: number | null): string {
   const h = Math.floor(m / 60);
   return `${h % 12 === 0 ? 12 : h % 12}:${String(m % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
 }
+export const formatShiftClock = (minutes: number | null) =>
+  minutes !== null && minutes >= 1440 ? `${formatClock(minutes)} (next day)` : formatClock(minutes);
 /** A stored "HH:MM" schedule time as a 12-hour clock. */
 export function formatClockText(clock: string): string {
   return formatClock(toMinutes(clock));
@@ -370,6 +399,7 @@ export interface DaySummary {
   earlyDeparture: number;
   worked: number;
   regular: number;
+  additional?: number;
   overtime: number;
   overtimeEligible: boolean;
   breakMinutes: number | null;
@@ -385,13 +415,39 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
   const morningTouched = mi !== null || mo !== null;
   const afternoonTouched =
     ai !== null || (fo !== null && (ai !== null || mo !== null || mi === null));
-  const worked =
-    (morningDone ? Math.max(0, mo - mi) : 0) + (afternoonDone ? Math.max(0, fo - ai) : 0);
-  const overtime = overtimeMinutes(fo, policy);
+  const continuous =
+    policy.workedBreakOvertime && mi !== null && fo !== null && mo === null && ai === null;
+  const worked = continuous
+    ? Math.max(0, fo - mi)
+    : (morningDone ? Math.max(0, mo - mi) : 0) + (afternoonDone ? Math.max(0, fo - ai) : 0);
+  const overtime = Math.min(
+    worked,
+    overtimeMinutes(fo, policy) +
+      (policy.workedBreakOvertime
+        ? (continuous
+            ? ([[mi, fo]] as const)
+            : ([
+                [mi, mo],
+                [ai, fo],
+              ] as const)
+          ).reduce(
+            (minutes, [start, end]) =>
+              minutes +
+              (start === null || end === null
+                ? 0
+                : Math.max(
+                    0,
+                    Math.min(end, toMinutes(policy.afternoonStart)) -
+                      Math.max(start, toMinutes(policy.morningEnd)),
+                  )),
+            0,
+          )
+        : 0),
+  );
   const missing: EventType[] = [];
-  if (mi !== null && fo !== null && mo === null && ai === null)
-    missing.push("morning_out", "afternoon_in");
-  else {
+  if (mi !== null && fo !== null && mo === null && ai === null) {
+    if (!continuous) missing.push("morning_out", "afternoon_in");
+  } else {
     if (morningTouched && mi === null) missing.push("morning_in");
     if (morningTouched && mo === null) missing.push("morning_out");
     if (afternoonTouched && ai === null) missing.push("afternoon_in");
@@ -403,13 +459,38 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
     else if (ctx.holiday) status = "holiday";
     else if (!ctx.workingDay) status = "rest_day";
     else status = ctx.closed === "open" ? "pending" : "absent";
-  } else if (morningDone && afternoonDone) status = "present";
+  } else if (continuous || (morningDone && afternoonDone)) status = "present";
   else if (ctx.closed !== "past") status = "in_progress";
   else if (missing.length === 0 && (morningDone || afternoonDone)) status = "half_day";
   else status = "incomplete";
   let early = 0;
   if (fo !== null) early += Math.max(0, toMinutes(policy.regularEnd) - fo);
   else if (mo !== null && ai === null) early += Math.max(0, toMinutes(policy.morningEnd) - mo);
+  const nightRegular =
+    toMinutes(policy.regularEnd) >= 1440
+      ? (continuous
+          ? ([[mi, fo]] as const)
+          : ([
+              [mi, mo],
+              [ai, fo],
+            ] as const)
+        ).reduce((minutes, [start, end]) => {
+          if (start === null || end === null) return minutes;
+          return (
+            minutes +
+            Math.max(
+              0,
+              Math.min(end, toMinutes(policy.morningEnd)) -
+                Math.max(start, toMinutes(policy.morningStart)),
+            ) +
+            Math.max(
+              0,
+              Math.min(end, toMinutes(policy.regularEnd)) -
+                Math.max(start, toMinutes(policy.afternoonStart)),
+            )
+          );
+        }, 0)
+      : null;
   return {
     status,
     lateMorning:
@@ -418,10 +499,11 @@ export function summarizeDay(ev: DayEvents, policy: Policy, ctx: DayContext): Da
       ai === null ? 0 : Math.max(0, ai - toMinutes(policy.afternoonStart) - policy.graceMin),
     earlyDeparture: early,
     worked,
-    regular: Math.max(0, worked - overtime),
+    regular: nightRegular ?? Math.max(0, worked - overtime),
+    ...(nightRegular !== null ? { additional: Math.max(0, worked - nightRegular - overtime) } : {}),
     overtime,
     overtimeEligible: overtime > 0,
-    breakMinutes: mo !== null && ai !== null ? Math.max(0, ai - mo) : null,
+    breakMinutes: continuous ? 0 : mo !== null && ai !== null ? Math.max(0, ai - mo) : null,
     missing: ctx.closed === "past" ? missing : [],
     exceedsMax: worked > policy.maxDailyMinutes,
   };

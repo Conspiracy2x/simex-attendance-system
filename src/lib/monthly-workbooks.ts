@@ -1,4 +1,4 @@
-import { datesBetween } from "./attendance-rules";
+import { datesBetween, SHIFT_LABELS, type ShiftType } from "./attendance-rules";
 import { formatMoney } from "./payroll/money";
 import { monthRange } from "./site-office";
 
@@ -6,6 +6,8 @@ type ExportSite = { name: string; department?: string };
 type Value = string | number | null | { minutes: number; status: "half_day" };
 export type AttendanceDay = {
   date: string;
+  shiftType?: ShiftType | null;
+  breakMinutes?: number | null;
   status: string;
   regular: number;
   additional: number;
@@ -52,6 +54,7 @@ export type SalaryRecord = {
     dailyEarnings?: (string | null)[];
     days?: {
       date: string;
+      shiftType?: ShiftType | null;
       actualMinutes?: number | null;
       siteId?: string | null;
       regularMinutes?: number | null;
@@ -125,6 +128,13 @@ export function recordedWorkMinutes(day: AttendanceDay | undefined) {
     : day.regular + day.additional + day.overtime;
 }
 
+function shiftDates(days: readonly { date: string; shiftType?: ShiftType | null }[]) {
+  const entries = days.flatMap((day) =>
+    day.shiftType ? [`${day.date.slice(-2)} ${SHIFT_LABELS[day.shiftType]}`] : [],
+  );
+  return entries.length ? entries.join(", ") : null;
+}
+
 export function attendanceWorkbook(
   site: ExportSite,
   month: string,
@@ -132,6 +142,7 @@ export function attendanceWorkbook(
   people: AttendanceWorker[],
 ) {
   const dates = daysOf(month);
+  const includeShifts = people.some((worker) => worker.days.some((day) => day.shiftType));
   const matrix = people.map((person) => {
     const byDay = new Map(person.days.map((day) => [day.date, day]));
     const days = dates.flatMap((date) => (byDay.has(date) ? [byDay.get(date)!] : []));
@@ -181,7 +192,14 @@ export function attendanceWorkbook(
       generated,
       "Staff type and designation are current employee details. A = absent, L = leave, HD = holiday, R = rest day.",
     ),
-    headers: [...common, "Team", ...dates, ...summary, "Current Staff Type"],
+    headers: [
+      ...common,
+      "Team",
+      ...dates,
+      ...summary,
+      "Current Staff Type",
+      ...(includeShifts ? ["Shift Type by work day"] : []),
+    ],
     types: [undefined, "text" as const, undefined, undefined, undefined, ...durations],
     freezeColumns: 3,
     filter: true,
@@ -194,6 +212,7 @@ export function attendanceWorkbook(
       ...cells,
       ...totals,
       person.staffType ?? null,
+      ...(includeShifts ? [shiftDates(person.days)] : []),
     ]),
     totals: [
       "Known totals",
@@ -204,6 +223,7 @@ export function attendanceWorkbook(
       ...dates.map((_, i) => sum(matrix.map(({ minutes }) => minutes[i] ?? null))),
       ...summary.map((_, i) => sum(matrix.map(({ totals }) => totals[i] ?? null))),
       null,
+      ...(includeShifts ? [null] : []),
     ],
   };
 }
@@ -215,6 +235,9 @@ export function salaryWorkbook(
   records: SalaryRecord[],
 ) {
   const dates = daysOf(month);
+  const includeShifts = records.some((record) =>
+    record.calculation.days?.some((day) => day.shiftType),
+  );
   const headers = [
     ...common,
     "Category",
@@ -241,6 +264,7 @@ export function salaryWorkbook(
     "Outstanding (BDT)",
     "Daily reconciliation",
     "Current Staff Type",
+    ...(includeShifts ? ["Shift Type by work day"] : []),
   ];
   const rows = records.map((r, index) => {
     const c = r.calculation;
@@ -338,6 +362,7 @@ export function salaryWorkbook(
           ? "Review daily earnings"
           : "Matches basic and overtime",
       r.staff_type ?? null,
+      ...(includeShifts ? [shiftDates(c.days ?? [])] : []),
     ];
   });
   const firstDate = headers.indexOf(dates[0]!);
@@ -380,7 +405,7 @@ export function salaryWorkbook(
         i === 0
           ? label
           : (i >= firstDate && i < firstDate + dates.length) ||
-              (i >= firstAmount && i < headers.length - 2)
+              (i >= firstAmount && i < headers.length - (includeShifts ? 3 : 2))
             ? sumMoney(group.map((row) => (typeof row[i] === "string" ? (row[i] as string) : null)))
             : i >= firstSummary && i < firstAmount
               ? sum(group.map((row) => (typeof row[i] === "number" ? (row[i] as number) : null)))

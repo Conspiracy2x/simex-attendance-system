@@ -1,3 +1,4 @@
+import { resolveShiftTimeline, shiftPolicy } from "@/lib/site-shifts";
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
@@ -51,6 +52,8 @@ const SHIFT_FIELDS = ["mi", "mo", "ai", "fo"] as const;
 
 type FormState = {
   mode: "times" | "hours" | "absent" | "leave";
+  shift: "day" | "night";
+  breakMinutes: string;
   times: Record<keyof ManualPunches, string>;
   regular: string;
   additional: string;
@@ -60,6 +63,8 @@ type FormState = {
 };
 const empty: FormState = {
   mode: "hours",
+  shift: "day",
+  breakMinutes: "",
   times: { mi: "", mo: "", ai: "", fo: "", oi: "", oo: "" },
   regular: "",
   additional: "",
@@ -90,7 +95,11 @@ function draftRow(
           oo: minute(times.oo),
         }
       : null;
-  const minutes = punches ? manualWorkMinutes(punches, policy) : null;
+  const schedule = shiftPolicy(policy, value.shift);
+  const actualBreak = value.breakMinutes.trim() ? Number(value.breakMinutes.trim()) : null;
+  const minutes = punches
+    ? manualWorkMinutes(resolveShiftTimeline(punches, value.shift), schedule, actualBreak)
+    : null;
   const hours = (text: string) => (text.trim() ? historyHours(text.trim()) : 0);
   const regularMinutes = minutes?.regularMinutes ?? (mode === "hours" ? hours(value.regular) : 0);
   const additionalMinutes =
@@ -100,6 +109,8 @@ function draftRow(
   const total = regularMinutes + additionalMinutes + overtimeMinutes;
   if (
     (punches && minutes === null) ||
+    (actualBreak !== null &&
+      (!Number.isInteger(actualBreak) || actualBreak < 0 || actualBreak >= 1440)) ||
     !Number.isFinite(total) ||
     total > 1440 ||
     (mode === "hours" && total <= 0)
@@ -109,13 +120,24 @@ function draftRow(
   return {
     employeeId,
     date,
+    shiftType: value.shift,
+    ...(actualBreak !== null && (mode === "times" || mode === "hours")
+      ? { breakMinutes: actualBreak }
+      : {}),
     regularMinutes,
     additionalMinutes,
     overtimeMinutes,
     status:
       mode === "absent" || mode === "leave"
         ? mode
-        : half || (punches && (punches.mi === null || punches.ai === null))
+        : half ||
+            (punches &&
+              (punches.mi === null || punches.ai === null) &&
+              total <
+                toMinutes(schedule.morningEnd) -
+                  toMinutes(schedule.morningStart) +
+                  toMinutes(schedule.regularEnd) -
+                  toMinutes(schedule.afternoonStart))
           ? "half_day"
           : "present",
     reference: null,
@@ -184,6 +206,38 @@ function AttendanceFields({
 }) {
   return (
     <div className="grid gap-3">
+      <label className="grid max-w-xs gap-1 text-sm">
+        Shift type
+        <select
+          className={inputClass}
+          id={`${id}-shift`}
+          aria-label="Shift type"
+          value={value.shift}
+          onChange={(event) =>
+            change({ ...value, shift: event.target.value === "night" ? "night" : "day" })
+          }
+        >
+          <option value="day">Day Shift</option>
+          <option value="night">Night Shift</option>
+        </select>
+      </label>
+      {value.shift === "night" && (
+        <p className="text-sm text-muted-foreground">
+          Select the date the shift starts. Morning checkout is on the following day.
+        </p>
+      )}
+      {(value.mode === "times" || value.mode === "hours") && (
+        <label className="grid max-w-xs gap-1 text-sm">
+          Actual break (minutes)
+          <input
+            className={inputClass}
+            inputMode="numeric"
+            placeholder="Leave blank if unknown"
+            value={value.breakMinutes}
+            onChange={(event) => change({ ...value, breakMinutes: event.target.value })}
+          />
+        </label>
+      )}
       <label className="grid max-w-xs gap-1 text-sm">
         Attendance type
         <select
@@ -334,7 +388,9 @@ export function ManualAttendance({ site }: { site: Site }) {
     const status = summaries.get(person.id)?.status ?? "unrecorded";
     return (
       (!team || person.teamId === team) &&
-      `${person.name} ${person.code}`.toLowerCase().includes(search.trim().toLowerCase()) &&
+      `${person.name} ${person.code} ${person.staffType ?? ""} ${person.designation ?? ""}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()) &&
       (filter === "all" ||
         (filter === "late"
           ? Boolean(
@@ -490,12 +546,15 @@ export function ManualAttendance({ site }: { site: Site }) {
         )}
       </div>
     );
-  const standard = policy
+  const standardPolicy = policy ? shiftPolicy(policy, defaults.shift) : null;
+  const standardClock = (clock: string) =>
+    `${String(Math.floor(toMinutes(clock) / 60) % 24).padStart(2, "0")}:${String(toMinutes(clock) % 60).padStart(2, "0")}`;
+  const standard = standardPolicy
     ? {
-        mi: policy.morningStart,
-        mo: policy.morningEnd,
-        ai: policy.afternoonStart,
-        fo: policy.regularEnd,
+        mi: standardClock(standardPolicy.morningStart),
+        mo: standardClock(standardPolicy.morningEnd),
+        ai: standardClock(standardPolicy.afternoonStart),
+        fo: standardClock(standardPolicy.regularEnd),
         oi: "",
         oo: "",
       }
@@ -715,7 +774,9 @@ export function ManualAttendance({ site }: { site: Site }) {
                       }}
                     />
                     <span className="min-w-0 break-words text-sm">
-                      {person.name} · {person.code}
+                      {[person.name, person.code, person.staffType, person.designation]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
                   </label>
                   <span className="register-cell break-words text-xs">

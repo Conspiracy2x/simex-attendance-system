@@ -444,6 +444,34 @@ export function EmployeeImportDialog({
             />
           </div>
         </details>
+        {drafts?.some((row) => row.legacyDepartment && !row.values["Staff Type"]) && (
+          <div className="my-2 flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm">
+            <p>
+              Legacy Department values are separate. Review them before using them as Staff Type.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !!editing}
+              onClick={() => {
+                setDrafts(
+                  (rows) =>
+                    rows?.map((row) =>
+                      row.legacyDepartment && !row.values["Staff Type"]
+                        ? {
+                            ...row,
+                            values: { ...row.values, "Staff Type": row.legacyDepartment },
+                          }
+                        : row,
+                    ) ?? null,
+                );
+                setConfirmedTeams(false);
+              }}
+            >
+              Map legacy Department to blank Staff Type
+            </Button>
+          </div>
+        )}
         <ImportFile
           title="Employee spreadsheet"
           description="Select an Excel or CSV file for this work location."

@@ -382,7 +382,6 @@ export type Database = {
         Row: {
           created_at: string
           created_by: string | null
-          department: string
           designation: string
           employee_code: string
           employment_type: string
@@ -402,7 +401,6 @@ export type Database = {
         Insert: {
           created_at?: string
           created_by?: string | null
-          department?: string
           designation?: string
           employee_code: string
           employment_type?: string
@@ -421,7 +419,6 @@ export type Database = {
         Update: {
           created_at?: string
           created_by?: string | null
-          department?: string
           designation?: string
           employee_code?: string
           employment_type?: string

@@ -1,5 +1,6 @@
 import type { CapturedPhoto } from "@/components/site-office/camera-capture";
 import { dhakaNow, type EventType } from "./attendance-rules";
+import { nextWorkDate } from "./site-shifts";
 import { GPS_FRESH_MS } from "./geo";
 
 export interface SubmitResult {
@@ -9,6 +10,7 @@ export interface SubmitResult {
   recordedAt?: number;
 }
 export interface SubmitJobInput {
+  shiftType?: "day" | "night";
   id: string;
   siteId: string;
   date: string;
@@ -34,7 +36,8 @@ export interface SubmitJob extends SubmitJobInput {
 
 /** Never replace old evidence with a new timestamp when a device reconnects. */
 export function queueEvidenceError(job: SubmitJobInput, now: number): string | null {
-  if (job.date !== dhakaNow(new Date(now)).date)
+  const today = dhakaNow(new Date(now)).date;
+  if (job.date !== today && !(job.shiftType === "night" && job.date === nextWorkDate(today, -1)))
     return "This capture belongs to an earlier day. Record it again or request an attendance correction.";
   if (
     !Number.isFinite(job.gpsTakenAt) ||
