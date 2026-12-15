@@ -74,7 +74,21 @@ export function shiftClock(date: string, minutes: number, policy: Policy, shift:
 }
 
 export function resolveShiftTimeline<T extends DayEvents>(punches: T, shift: ShiftType): T {
-  if (shift === "day") return punches;
+  if (shift === "day") {
+    // Only the final checkout can roll over. Earlier punch reversals still need review.
+    const overtime = punches as T & { oi?: number | null; oo?: number | null };
+    const end = overtime.oo != null ? "oo" : punches.fo != null ? "fo" : "mo";
+    const checkout = overtime[end];
+    const checkIn =
+      end === "oo" ? overtime.oi : end === "fo" ? (punches.ai ?? punches.mi) : punches.mi;
+    return checkout != null &&
+      checkIn != null &&
+      checkout >= 0 &&
+      checkout < checkIn &&
+      checkIn < 1440
+      ? { ...punches, [end]: checkout + 1440 }
+      : punches;
+  }
   const cutoff = 720; // Night policies start after midday and end before midday.
   return Object.fromEntries(
     Object.entries(punches).map(([key, minute]) => [
@@ -106,14 +120,20 @@ export function detectRecordedShift(
   const hasTimes = rawPairs.some(([start, end]) => start !== null || end !== null);
   const matches = (shift: ShiftType) => {
     const schedule = scheduleFor(shift);
+    const timed = punches ? resolveShiftTimeline(punches, shift) : null;
     const pairs =
-      schedule.breakPaid &&
-      punches?.mi != null &&
-      punches.fo != null &&
-      punches.mo === null &&
-      punches.ai === null
-        ? ([[punches.mi, punches.fo]] as const)
-        : rawPairs;
+      timed?.mi != null &&
+      timed.fo != null &&
+      timed.mo === null &&
+      timed.ai === null &&
+      (schedule.breakPaid || (shift === "day" && timed.fo >= 1440))
+        ? ([[timed.mi, timed.fo]] as const)
+        : timed
+          ? ([
+              [timed.mi, timed.mo],
+              [timed.ai, timed.fo],
+            ] as const)
+          : rawPairs;
     const periods = [
       [toMinutes(schedule.morningStart), toMinutes(schedule.morningEnd)],
       [toMinutes(schedule.afternoonStart), toMinutes(schedule.regularEnd)],
@@ -123,9 +143,8 @@ export function detectRecordedShift(
     for (const [a, b] of pairs) {
       if (a === null && b === null) continue;
       if (a === null || b === null || ![a, b].every(Number.isInteger)) return false;
-      const overnight = shift === "night";
-      const start = overnight && a < 720 ? a + 1440 : a;
-      const end = overnight && b < 720 ? b + 1440 : b;
+      const start = a;
+      const end = b;
       if (start < previousEnd || end <= start) return false;
       previousEnd = end;
       for (const [from, to] of periods)

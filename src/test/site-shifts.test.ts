@@ -481,3 +481,96 @@ describe("effective-dated paid breaks", () => {
     expect(result.days[0]).toMatchObject({ regularEarnings: 80_000n, overtimeEarnings: 30_000n });
   });
 });
+
+describe("extended Day Shift import validation", () => {
+  const roster = [{ id: "person", code: "TEST", name: "Synthetic employee" }];
+  const keys = [
+    "Employee ID",
+    "Work Date",
+    "Shift Type",
+    "First Shift In",
+    "First Shift Out",
+    "Second Shift In",
+    "Second Shift Out",
+    "Regular Hours",
+    "Additional Hours",
+    "Overtime Hours",
+    "Total Hours",
+  ];
+  const cell = (rows: (string | number | null)[][]) =>
+    rows.map((row) => row.map((value) => ({ value })));
+  function draftRows(keyRow: string[], row: (string | number | null)[]) {
+    const grid = cell([keyRow, row]);
+    return readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-12", "daily", "");
+  }
+  it("keeps 7 AM–midnight on Dec 12 as Day Shift with 8 regular and 7 overtime hours", () => {
+    const drafts = draftRows(keys, [
+      "TEST",
+      "2026-12-12",
+      "",
+      "7:00 AM",
+      "12:00 PM",
+      "2:00 PM",
+      "12:00 AM",
+      8,
+      0,
+      7,
+      15,
+    ]);
+    const [row] = reviewAttendanceDrafts(drafts, roster, "2026-12", "2026-12-15", "use_hours");
+    expect(row).toMatchObject({
+      issues: [],
+      overnight: true,
+      shiftType: "day",
+      breakSuggestion: 120,
+    });
+    expect(row?.row).toMatchObject({
+      date: "2026-12-12",
+      shiftType: "day",
+      regularMinutes: 480,
+      overtimeMinutes: 420,
+      totalMinutes: 900,
+      punches: { mi: 420, mo: 720, ai: 840, fo: 0 },
+    });
+  });
+
+  it("suggests a 120-minute break without inserting it and clears the mismatch after confirmation", () => {
+    const headers = [
+      "Employee ID",
+      "Work Date",
+      "Shift Type",
+      "Actual start",
+      "Actual end",
+      "Total Hours",
+    ];
+    const drafts = draftRows(headers, ["TEST", "2026-12-12", "Day", "7:00 AM", "12:00 AM", 15]);
+    const [before] = reviewAttendanceDrafts(drafts, roster, "2026-12", "2026-12-15", "use_hours");
+    expect(before).toMatchObject({ breakSuggestion: 120, row: null });
+    const [after] = reviewAttendanceDrafts(
+      [{ ...drafts[0]!, breaks: "120", exception: "Reviewed the time sheet" }],
+      roster,
+      "2026-12",
+      "2026-12-15",
+      "use_hours",
+    );
+    expect(after).toMatchObject({ issues: [], row: { shiftType: "day", breakMinutes: 120 } });
+    const [zero] = reviewAttendanceDrafts(
+      draftRows(headers, ["TEST", "2026-12-12", "Day", "7:00 AM", "5:00 PM", 10]),
+      roster,
+      "2026-12",
+      "2026-12-15",
+      "use_hours",
+    );
+    expect(zero?.breakSuggestion).toBe(0);
+    const [paid] = reviewAttendanceDrafts(
+      draftRows(headers, ["TEST", "2026-12-12", "Night", "8:00 PM", "4:00 AM", 8]),
+      roster,
+      "2026-12",
+      "2026-12-15",
+      "use_hours",
+      () => ({ ...DEFAULT_POLICY, nightBreakPaid: true }),
+    );
+    expect(paid).toMatchObject({ breakSuggestion: null, issues: [] });
+    expect(paid?.row).not.toHaveProperty("breakMinutes");
+  });
+});

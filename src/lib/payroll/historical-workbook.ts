@@ -320,7 +320,11 @@ export function reviewAttendanceDrafts(
     const shiftType = detected.shift;
     const schedule = shiftType ? effective(shiftType) : null;
     const spanPunches =
-      schedule?.breakPaid &&
+      (schedule?.breakPaid ||
+        (shiftType === "day" &&
+          punches?.mi != null &&
+          punches.fo != null &&
+          punches.fo < punches.mi)) &&
       punches?.mi != null &&
       punches.fo != null &&
       punches.mo === null &&
@@ -334,6 +338,7 @@ export function reviewAttendanceDrafts(
             { ...resolveShiftTimeline(punches, shiftType), oi: null, oo: null },
             schedule,
             suppliedBreak,
+            true,
           )
         : null;
     const worked = paid
@@ -342,6 +347,22 @@ export function reviewAttendanceDrafts(
         ? span.elapsed - Math.max(span.gap, suppliedBreak ?? 0)
         : null;
     const total = hasSplit ? splitTotal : (suppliedTotal ?? worked ?? 0);
+    const enoughHours =
+      suppliedTotal !== null || (regular !== null && (additional !== null || overtime !== null));
+    const implied =
+      span && enoughHours && Number.isInteger(total) && total > 0 ? span.elapsed - total : null;
+    const breakSuggestion =
+      importMode === "use_hours" &&
+      schedule &&
+      !schedule.breakPaid &&
+      suppliedBreak === null &&
+      span &&
+      implied !== null &&
+      implied >= span.gap &&
+      implied < 1440 &&
+      (!hasSplit || suppliedTotal === null || suppliedTotal === splitTotal)
+        ? implied
+        : null;
     const status = statusValue(draft.status) || (total > 0 ? "present" : "");
     const issues: string[] = [];
     const specialHours =
@@ -349,19 +370,10 @@ export function reviewAttendanceDrafts(
       (work?.method === "fixed" || work?.method === "recorded") &&
       hasSplit;
     if (specialHours && worked !== null && splitTotal > worked)
-      issues.push("Recorded payable hours exceed the attendance span.");
-    const reviewedException =
-      importMode === "use_hours" &&
-      !!draft.exception &&
-      !!explicitShift &&
-      !!span &&
-      (explicitShift === "night" || !span.overnight);
-    if (
-      importMode &&
-      detected.issue &&
-      !reviewedException &&
-      (punches || status === "present" || status === "half_day")
-    )
+      issues.push(
+        "Supplied payable hours exceed the attendance span and do not match the recorded times.",
+      );
+    if (importMode && detected.issue && (punches || status === "present" || status === "half_day"))
       issues.push(detected.issue);
     if (
       shiftValue &&
@@ -394,13 +406,17 @@ export function reviewAttendanceDrafts(
       );
     else if (worked !== null && worked <= 0)
       issues.push("The break must leave some working time between the shift punches.");
+    else if (worked !== null && (hasSplit || suppliedTotal !== null) && total > worked)
+      issues.push(
+        "Supplied payable hours exceed the attendance span and do not match the recorded times.",
+      );
     else if (
-      !(draft.exception && importMode === "use_hours") &&
-      ((!specialHours &&
+      (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal) ||
+      (!(draft.exception && importMode === "use_hours") &&
+        !specialHours &&
         worked !== null &&
         (hasSplit || suppliedTotal !== null) &&
-        worked !== total) ||
-        (hasSplit && suppliedTotal !== null && splitTotal !== suppliedTotal))
+        worked !== total)
     )
       issues.push(
         "The working hours do not match the shift times and break, or the supplied totals disagree. Review the row.",
@@ -431,6 +447,7 @@ export function reviewAttendanceDrafts(
       overnight: span?.overnight ?? false,
       shiftType,
       proposedNight,
+      breakSuggestion: detected.issue ? null : breakSuggestion,
       issues,
       row:
         person && !issues.length
