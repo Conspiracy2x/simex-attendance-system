@@ -9,9 +9,11 @@ import { Field, PageTitle, WithSite, inputClass } from "@/components/site-office
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
+import { withPayroll } from "@/integrations/supabase/payroll-database";
 import type { Json } from "@/integrations/supabase/types";
 import { canAdministerSites } from "@/lib/access";
 import {
+  dhakaNow,
   formatClockText,
   formatDate,
   resolvePolicy,
@@ -101,6 +103,8 @@ const NUMBERS: {
 function SettingsView({ site }: { site: Site }) {
   const queryClient = useQueryClient();
   const [policy, setPolicy] = useState<Policy>(() => resolvePolicy(site.policy));
+  const today = dhakaNow().date;
+  const [effective, setEffective] = useState(today);
   const [busy, setBusy] = useState(false);
   const versions = useQuery({
     queryKey: ["site-office", "policy-versions", site.id],
@@ -110,6 +114,7 @@ function SettingsView({ site }: { site: Site }) {
           .from("site_policy_versions")
           .select("*")
           .eq("site_id", site.id)
+          .order("effective_from", { ascending: false })
           .order("created_at", { ascending: false })
           .limit(20),
       ),
@@ -125,17 +130,21 @@ function SettingsView({ site }: { site: Site }) {
     for (const n of NUMBERS)
       if (!Number.isInteger(policy[n.key]) || policy[n.key] < n.min || policy[n.key] > n.max)
         return void toast.error(`${n.label} must be between ${n.min} and ${n.max}.`);
+    if (!effective || effective > today)
+      return void toast.error("Choose today or an earlier date.");
     setBusy(true);
-    const { error } = await supabase
-      .from("sites")
-      .update({ policy: { ...policy, normalRateOvertime: true } as unknown as Exclude<Json, null> })
-      .eq("id", site.id);
+    const { error } = await withPayroll(supabase).rpc("save_site_shift_policy", {
+      p_site: site.id,
+      p_effective: effective,
+      p_policy: {
+        ...policy,
+        nightShift: policy.nightShift ?? DEFAULT_NIGHT_SHIFT,
+      } as unknown as Json,
+    });
     setBusy(false);
     if (error)
       return void toast.error("The rules were not saved.", { description: friendlyError(error) });
-    toast.success(
-      "Attendance rules saved. They apply from today; earlier days keep the rules they had.",
-    );
+    toast.success(`Attendance rules saved from ${formatDate(effective)}.`);
     await queryClient.invalidateQueries({ queryKey: soKeys.all });
     await versions.refetch();
   };
@@ -145,6 +154,25 @@ function SettingsView({ site }: { site: Site }) {
         title="Attendance settings"
         description={`Working hours and overtime rules for ${site.name}. Times are in Bangladesh time (Asia/Dhaka).`}
       />
+      <Field
+        label="Effective from"
+        htmlFor="set-effective"
+        hint="Applies from this work date until the next saved version. Existing finalized payroll is preserved."
+      >
+        <Input
+          id="set-effective"
+          className="mb-4 max-w-xs"
+          type="date"
+          max={today}
+          value={effective}
+          onChange={(event) => {
+            const date = event.target.value;
+            setEffective(date);
+            const previous = versions.data?.find((version) => version.effective_from <= date);
+            setPolicy(resolvePolicy(date === today ? site.policy : (previous?.policy ?? {})));
+          }}
+        />
+      </Field>
       <section className="rounded-lg border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold">Day Shift schedule</h2>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -196,7 +224,7 @@ function SettingsView({ site }: { site: Site }) {
         <Field
           label="How overtime is counted"
           htmlFor="set-method"
-          hint={`A checkout at or before ${formatClockText(policy.overtimeThreshold)} never earns overtime. All recorded working minutes are kept either way. Payroll is not calculated here.`}
+          hint={`After-shift overtime applies only when checkout passes ${formatClockText(policy.overtimeThreshold)}. Worked-break eligibility is configured separately.`}
         >
           <select
             id="set-method"
@@ -269,6 +297,12 @@ function SettingsView({ site }: { site: Site }) {
               {p.overtimeMethod === "after_threshold"
                 ? `after ${formatClockText(p.overtimeThreshold)}`
                 : `from ${formatClockText(p.regularEnd)} past ${formatClockText(p.overtimeThreshold)}`}
+              <br />
+              Night Shift {formatClockText((p.nightShift ?? DEFAULT_NIGHT_SHIFT).start)} to{" "}
+              {formatClockText((p.nightShift ?? DEFAULT_NIGHT_SHIFT).end)} next day ·{" "}
+              {p.normalRateOvertime
+                ? "Both shifts use 1.0×"
+                : "Night uses 1.0×. Day uses its existing payroll rate."}
             </li>
           );
         })}

@@ -2303,3 +2303,104 @@ it("archives both legacy Department snapshots and retires only the employee colu
     ),
   ).toEqual(["Welder", "CM"]);
 });
+
+it("adds effective-dated shift rules and reviews saved Excel shifts without replacing evidence", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync(
+      "supabase/migrations/20261215100000_site_shift_verification_corrections.sql",
+      "utf8",
+    ),
+  );
+  const subject = "00000000-0000-4000-8000-000000002054";
+  const workDate = "2020-12-13";
+  const earlier = "2020-12-12";
+  const policy = {
+    morningOpen: "06:30",
+    morningStart: "07:00",
+    morningEnd: "12:00",
+    afternoonOpen: "13:30",
+    afternoonStart: "14:00",
+    regularEnd: "17:00",
+    overtimeThreshold: "17:30",
+    overtimeMethod: "after_threshold",
+    graceMin: 0,
+    maxDailyMinutes: 720,
+    photoWindowMin: 20,
+    teamMaxSize: 20,
+  };
+  const before = await query("select policy as value from public.sites where id=$1", [site]);
+  const savePolicy = () =>
+    query("select public.save_site_shift_policy($1,$2,$3) as value", [
+      site,
+      earlier,
+      JSON.stringify(policy),
+    ]);
+  const review = (day = workDate) =>
+    query<{ id: string; locked: boolean }[]>(
+      "select public.review_saved_attendance_shifts($1,$2) as value",
+      [site, day],
+    );
+  const assign = (shift: "day" | "night", ids: string[], day = workDate) =>
+    query("select public.review_saved_attendance_shifts($1,$2,$3,$4,$5) as value", [
+      site,
+      day,
+      ids,
+      shift,
+      "Verified against original workbook",
+    ]);
+  const evidence = { mi: 420, mo: 720, ai: 840, fo: 1020, workbookValidated: true };
+  await db.query(
+    `insert into payroll_private.historical_attendance(
+      site_id,employee_id,work_date,regular_minutes,additional_minutes,overtime_minutes,
+      attendance_status,overtime_reviewed,reviewed_by,source,punches)
+    values ($1,$2,$3,480,0,0,'present',false,$4,'excel',$5),
+      ($1,$2,$6,480,0,0,'present',false,$4,'excel',null)`,
+    [site, subject, workDate, developer, JSON.stringify(evidence), earlier],
+  );
+  await role(manager);
+  await expect(savePolicy()).rejects.toThrow(/settings access/);
+  await expect(review()).rejects.toThrow(/permission|access/i);
+
+  await role(developer);
+  await savePolicy();
+  expect(
+    await query(
+      "select policy->'normalRateOvertime' as value from public.site_policy_versions where site_id=$1 and effective_from=$2",
+      [site, earlier],
+    ),
+  ).toBe(true);
+  expect(await query("select policy as value from public.sites where id=$1", [site])).toEqual(
+    before,
+  );
+  const [saved] = await review();
+  expect(saved?.locked).toBe(false);
+  await expect(assign("night", [saved!.id])).rejects.toThrow(/saved times/);
+  await expect(assign("day", [saved!.id, "00000000-0000-4000-8000-000000099999"])).rejects.toThrow(
+    /outside this site/,
+  );
+  expect(await review()).toHaveLength(1);
+  expect(await assign("day", [saved!.id])).toEqual({ updated: 1 });
+  expect(await review()).toEqual([]);
+  await expect(assign("day", [saved!.id])).rejects.toThrow(/changed/);
+
+  await db.exec("reset role");
+  expect(
+    await query(
+      `select jsonb_build_array(shift_type,punches,regular_minutes,overtime_reviewed,
+    shift_started_at,shift_ended_at) as value from payroll_private.historical_attendance where id=$1`,
+      [saved!.id],
+    ),
+  ).toEqual(["day", evidence, 480, false, null, null]);
+  expect(
+    await query(
+      "select count(*)::int as value from public.audit_logs where action='historical_attendance_shift_assigned' and subject_id=$1",
+      [saved!.id],
+    ),
+  ).toBe(1);
+  expect(
+    await query(
+      "select has_function_privilege('anon','public.review_saved_attendance_shifts(uuid,date,uuid[],text,text)','execute') as value",
+    ),
+  ).toBe(false);
+});
