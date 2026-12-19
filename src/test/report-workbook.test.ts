@@ -150,3 +150,171 @@ describe("separate monthly workbooks", () => {
     });
   });
 });
+
+describe("combined attendance and salary workbook", () => {
+  it("reconciles saved earnings and attendance, including fixed staff, overnight work, transfers and blanks", async () => {
+    const { combinedWorkbook } = await import("@/lib/combined-workbook");
+    const site = { name: "Synthetic Head Office", department: "head_office" };
+    const period = "2024-02";
+    const generated = "2024-02-20";
+    const employees = ["fixed", "night", "transfer", "missing", "historical"].map((id, i) => ({
+      id,
+      employee_code: `00${i + 1}`,
+      full_name: id,
+      designation: "Synthetic",
+      staff_type: "Test staff",
+    }));
+    const attendance = employees.slice(0, 3).map((employee, i) => ({
+      id: employee.id,
+      code: employee.employee_code,
+      name: employee.full_name,
+      teamId: null,
+      days: [
+        {
+          date: "2024-02-01",
+          status: "present",
+          regular: i === 0 ? 420 : 480,
+          additional: 0,
+          overtime: i === 1 ? 60 : 0,
+          ...(i === 1 ? { shiftType: "night" as const } : {}),
+        },
+      ],
+    }));
+    const salary = (
+      i: number,
+      status: string,
+      calculation: Parameters<typeof salaryWorkbook>[3][number]["calculation"],
+    ) => ({
+      ...employees[i]!,
+      employee_id: employees[i]!.id,
+      status,
+      net: "13000",
+      paid: null,
+      calculation,
+    });
+    const salaries = [
+      salary(0, "approved", {
+        monthlyBasic: "3000000",
+        hourlyRate: "15000",
+        effectiveOvertimeRate: "15000",
+        regular: "15000",
+        overtime: "0",
+        allowances: "0",
+        gross: "15000",
+        advance: "1000",
+        deductions: "2000",
+        days: [
+          {
+            date: "2024-02-01",
+            status: "present",
+            attendanceSource: "excel",
+            actualMinutes: 420,
+            regularMinutes: 480,
+            additionalMinutes: 0,
+            eligibleOvertimeMinutes: 0,
+            payableMinutes: 480,
+            payableOvertimeMinutes: 0,
+            regularEarnings: "15000",
+            overtimeEarnings: "0",
+          },
+        ],
+      }),
+      salary(1, "draft", {
+        issues: ["Needs review"],
+        regular: "12000",
+        overtime: "2000",
+        deductions: "1000",
+        days: [
+          {
+            date: "2024-02-01",
+            status: "present",
+            shiftType: "night",
+            attendanceSource: "live",
+            actualMinutes: 540,
+            regularMinutes: 480,
+            additionalMinutes: 0,
+            eligibleOvertimeMinutes: 90,
+            payableMinutes: 540,
+            payableOvertimeMinutes: 60,
+            regularEarnings: "12000",
+            overtimeEarnings: "2000",
+          },
+        ],
+      }),
+      salary(4, "historical", {
+        dailyHours: [0, null],
+        dailyEarnings: ["0", null],
+        advance: "1000",
+        deductions: "2000",
+      }),
+    ];
+    const book = combinedWorkbook(site, period, generated, employees, attendance, salaries);
+    const index = (header: string) => book.headers.indexOf(header);
+    expect(book.headerGroups.filter(({ columns }) => columns === 2)).toHaveLength(29);
+    expect(book.title).toContain("Includes Drafts");
+    const [fixed, night, transfer, missing, historical] = book.rows;
+    expect(fixed?.[index("Actual Hours (min)")]).toBe(420);
+    expect(fixed?.[index("Total Payable Hours (min)")]).toBe(480);
+    expect(fixed?.[index("Other Deductions (BDT)")]).toBe("10.00");
+    expect(fixed?.[index("Payment Status")]).toBe("Unpaid");
+    expect(night?.[index("Payroll Status")]).toBe("Draft · needs review");
+    expect(night?.[index("Total Overtime Hours (min)")]).toBe(90);
+    expect(night?.[index("Payable Overtime Hours (min)")]).toBe(60);
+    expect(night?.[index("Other Deductions (BDT)")]).toBeNull();
+    expect(transfer?.[index("Actual Hours (min)")]).toBe(480);
+    expect(transfer?.[index("Net Payable (BDT)")]).toBeNull();
+    expect(missing?.[index("Actual Hours (min)")]).toBeNull();
+    expect(historical?.[index("Actual Hours (min)")]).toBe(0);
+    expect(historical?.[index("Daily Earnings (BDT)")]).toBe("0.00");
+    expect(historical?.[index("Daily Earnings (BDT)") + 2]).toBeNull();
+    expect(historical?.[index("Other Deductions (BDT)")]).toBe("20.00");
+    expect(book.totals[index("Total Payable Hours (min)")]).toBe(1020);
+    expect(book.totals[index("Net Payable (BDT)")]).toBe("390.00");
+    expect(book.totals[index("Hourly Rate (BDT)")]).toBeNull();
+
+    const attendanceOnly = attendanceWorkbook(site, period, generated, attendance);
+    expect(book.totals[index("Actual Hours (min)")]).toBe(
+      attendanceOnly.totals[attendanceOnly.headers.indexOf("2024-02-01")],
+    );
+    const salaryOnly = salaryWorkbook(site, period, generated, salaries);
+    expect(
+      salaryOnly.subtotalRows.map((row) => row[salaryOnly.headers.indexOf("2024-02-01")]),
+    ).toEqual(["150.00", "140.00", "0.00"]);
+    expect(book.totals[index("Daily Earnings (BDT)")]).toBe("290.00");
+    expect(reportSheet(book).stickyRowsCount).toBe(4);
+  });
+
+  it("carries all 125 matching employees and totals beyond a 24-hour display", async () => {
+    const { combinedWorkbook } = await import("@/lib/combined-workbook");
+    const employees = Array.from({ length: 125 }, (_, i) => ({
+      id: String(i),
+      employee_code: String(i).padStart(4, "0"),
+      full_name: `Worker ${i}`,
+      designation: "Synthetic",
+    }));
+    const site = { name: "Synthetic Site Office" };
+    const workbook = combinedWorkbook(
+      site,
+      "2025-02",
+      "2025-02-03",
+      employees,
+      employees.map((employee) => ({
+        id: employee.id,
+        code: employee.employee_code,
+        name: employee.full_name,
+        teamId: null,
+        days: [{ date: "2025-02-01", status: "present", regular: 480, additional: 0, overtime: 0 }],
+      })),
+      [],
+    );
+    expect(workbook.rows).toHaveLength(125);
+    expect(workbook.rows.at(-1)?.slice(0, 3)).toEqual([125, "0124", "Worker 124"]);
+    const hours = workbook.headers.indexOf("Actual Hours (min)");
+    expect(workbook.totals[hours]).toBe(60000);
+    expect(reportSheet(workbook).data.at(-1)?.[hours]).toMatchObject({
+      value: 60000 / 1440,
+      format: '[h]" hours"',
+      fontWeight: "bold",
+    });
+  });
+});

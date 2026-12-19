@@ -14,7 +14,7 @@ import {
   STATUS_TEXT,
 } from "@/lib/attendance-rules";
 import { loadMonthlyAttendance } from "@/lib/monthly-attendance";
-import { recordedWorkMinutes, savedDayEarnings, type SalaryRecord } from "@/lib/monthly-workbooks";
+import { combinedDayBasis, recordedWorkMinutes, type SalaryRecord } from "@/lib/monthly-workbooks";
 import { registerTotals } from "@/lib/register-totals";
 import { usePayrollScope } from "@/lib/payroll/api";
 import { payrollMoney } from "@/lib/payroll/presentation";
@@ -100,35 +100,12 @@ export function MonthlyRegister({
         const entry = actual.get(date);
         const snapshot = computed.get(date);
         const currentMinutes = recordedWorkMinutes(entry);
-        const earnings = savedDayEarnings(
-          saved?.status ?? null,
-          saved?.calculation ?? null,
-          snapshot,
-          index,
-        );
-        const importedHours = saved?.calculation?.dailyHours?.[index];
-        const importedMinutes =
-          saved?.status === "historical" &&
-          typeof importedHours === "number" &&
-          Number.isFinite(importedHours) &&
-          importedHours >= 0 &&
-          importedHours <= 24
-            ? Math.round(importedHours * 60)
-            : null;
-        const hasSnapshot =
-          saved?.status === "historical"
-            ? earnings !== null || importedMinutes !== null
-            : !!snapshot && (earnings !== null || snapshot.actualMinutes != null);
+        const {
+          earnings,
+          hasSnapshot,
+          minutes: savedMinutes,
+        } = combinedDayBasis(saved?.status ?? null, saved?.calculation ?? null, snapshot, index);
         const savedBasis = view === "Combined" && hasSnapshot;
-        const savedMinutes =
-          importedMinutes ??
-          (snapshot &&
-          (snapshot.actualMinutes ||
-            snapshot.attendanceSource ||
-            snapshot.approvedLeaveUnits ||
-            snapshot.holiday)
-            ? (snapshot.actualMinutes ?? null)
-            : null);
         const minutes = savedBasis ? savedMinutes : currentMinutes;
         const overtime = savedBasis
           ? savedMinutes === null

@@ -92,6 +92,9 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
         elif path == "payroll_review_register":
             if payload.get("p_summary"):
                 data = {"gross": "12500", "deductions": "100", "net": "12400"}
+            elif "combined_roster" in scope:
+                offset = payload.get("p_offset", 0)
+                data = {"workers": scope["combined_roster"][offset:offset + 100]}
             elif scope.get("monthly_register"):
                 data = {"workers": [{**w, "status": "historical", "category": "worker", "net": "12400",
                                     "paid": None, "structure": structure,
@@ -109,9 +112,14 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
             data = [{"employeeId": worker, "staffType": "Rigger" if worker == workers[0]["id"] else None,
                      "status": "historical", "payrollHere": True, "calculation": {"dailyEarnings": ["12500", None, "0"], "dailyHours": [530/60, None, 0]}
                      if worker == workers[0]["id"] else None} for worker in payload["p_workers"]]
+        elif "combined_roster" in scope and path == "monthly_salary_workbook":
+            after = payload.get("p_after", "")
+            data = [{"id": w["id"], "employee_id": w["id"], "status": w["status"], "net": "100",
+                     "calculation": {"dailyEarnings": ["100"], "dailyHours": [1]}}
+                    for w in scope["combined_roster"] if w["id"] > after][:100]
         elif scope.get("monthly_register") and path == "monthly_salary_workbook":
             data = [{**workers[0], "id": liabilities[0]["id"], "employee_id": workers[0]["id"], "staff_type": "Rigger", "status":"historical", "net":"12400","paid":None,
-                     "calculation":{"dailyEarnings":["12500",None,"0"],"gross":"12500","deductions":"100"}}]
+                     "calculation":{"dailyEarnings":["12500",None,"0"],"dailyHours":[530/60,None,0],"gross":"12500","deductions":"100"}}]
         elif scope.get("monthly_register") and path == "head_office_report":
             data = [{"id": workers[0]["id"], "code": workers[0]["employee_code"], "name": workers[0]["full_name"],
                      "date": month if payload["p_from"] <= month <= payload["p_to"] else today,
@@ -181,6 +189,8 @@ def setup(context, role="developer", detailed_profile=False, scope=None):
         elif path == "payroll_request":
             op = payload.get("operation")
             caps = ["view","structures","policies","reports","generate","approve","payments","import","export","adjustments","advances"] if role == "developer" else []
+            if "payroll_caps" in scope:
+                caps = scope["payroll_caps"]
             if op == "import" and "import_calls" in scope:
                 scope["import_calls"].append(("salary", payload))
             payroll_rows = [{**w,"status":liabilities[i]["status"] if i<2 else None,"category":"worker" if i<2 else None,
@@ -702,7 +712,22 @@ def check_monthly_register(browser):
             else:
                 assert sheet.cell(4, date + 1).number_format.startswith("[h]")
                 assert rows[3][date].total_seconds() == 530 * 60
-        assert page.get_by_role("button",name="Download Combined Excel").count() == 0
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Download Combined Excel", exact=True).click()
+        combined = load_workbook(BytesIO(Path(download.value.path()).read_bytes()))
+        assert combined.sheetnames == ["Combined Attendance & Salary"]
+        sheet = combined.active
+        assert sheet.freeze_panes == "D5" and sheet.print_title_rows == "$3:$4"
+        assert sheet.page_setup.orientation == "landscape"
+        assert str(sheet.merged_cells).find("I3:J3") >= 0 and sheet["I3"].value == month
+        assert sheet["I4"].font.bold and sheet["J5"].border.bottom.style == "thin"
+        assert sheet["J5"].number_format.startswith('"BDT "')
+        assert sheet["I5"].value.total_seconds() == 530 * 60 and sheet["J5"].value == 125
+        assert sheet["K5"].value is None and sheet["L5"].value is None
+        assert sheet["M5"].value.total_seconds() == 0 and sheet["N5"].value == 0
+        assert sheet["A9"].value is None and sheet["A8"].value == "Monthly grand total"
+        headings = [cell.value for cell in sheet[4]]
+        assert sheet.cell(8, headings.index("Net Payable (BDT)") + 1).value == 124
         page.goto(local + report, wait_until="domcontentloaded", timeout=90000)
         staff = (page.get_by_role("cell", name="Rigger", exact=True) if department=="site"
                  else page.get_by_text("Staff Type: Rigger", exact=True))
@@ -724,7 +749,40 @@ def check_monthly_register(browser):
         expect(page.get_by_role("columnheader", name="Staff Type")).to_be_visible()
         expect(page.get_by_role("columnheader", name="Designation")).to_be_visible()
         context.close()
-        print(f"{department} {width}px: all three views, daily details, separate workbooks and report CSV/Excel/print passed",flush=True)
+        print(f"{department} {width}px: all three views, daily details, three workbooks and report CSV/Excel/print passed",flush=True)
+
+
+def check_combined_roster(browser):
+    roster = [
+        {**workers[0], "id": prefix + str(2000 + i).zfill(12), "employee_code": f"{i:04d}",
+         "full_name": f"Pagination {'Keep' if i < 120 else 'Exclude'} {i:03d}", "status": "historical",
+         "category": "worker", "structure": structure, "net": "100", "paid": None}
+        for i in range(125)
+    ]
+    context = browser.new_context(viewport={"width": 1024, "height": 940}, accept_downloads=True)
+    setup(context, scope={"combined_roster": roster})
+    page = context.new_page()
+    page.goto(local + "/site-office/salary", wait_until="domcontentloaded")
+    page.get_by_role("textbox", name="Find employee").fill("Keep")
+    page.get_by_label("Payroll status").select_option("historical")
+    export = page.get_by_role("button", name="Download Combined Excel", exact=True)
+    expect(export).to_be_enabled()
+    with page.expect_download() as download:
+        export.click()
+    sheet = load_workbook(BytesIO(Path(download.value.path()).read_bytes())).active
+    assert sheet.max_row == 125 and sheet["B124"].value == "0119"
+    assert sheet["J125"].value == 120
+    assert_fits(page, "combined export actions", 1024)
+    context.close()
+
+    context = browser.new_context()
+    setup(context, scope={"combined_roster": roster[:2], "payroll_caps": ["view", "reports"]})
+    page = context.new_page()
+    page.goto(local + "/site-office/salary", wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Download Attendance Excel")).to_be_enabled()
+    expect(page.get_by_role("button", name="Download Combined Excel")).to_have_count(0)
+    context.close()
+    print("Combined workbook includes 120 filtered workers across two pages and hides export without the grant", flush=True)
 
 
 def check_import_selection(browser):
@@ -796,6 +854,7 @@ with sync_playwright() as play:
                                     args=["--no-sandbox","--disable-dev-shm-usage","--no-proxy-server"])
     if os.environ.get("SIMEX_MONTHLY_REGISTER_ONLY") == "1":
         check_monthly_register(browser)
+        check_combined_roster(browser)
         browser.close()
         raise SystemExit(0)
     if os.environ.get("SIMEX_MANUAL_PERMISSIONS_ONLY") == "1":

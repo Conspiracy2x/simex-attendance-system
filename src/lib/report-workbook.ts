@@ -31,6 +31,9 @@ export function reportSheet({
   title,
   context,
   headers,
+  headerGroups = [],
+  widths,
+  moneyFormat = "#,##0.00",
   rows,
   totals,
   subtotalRows = [],
@@ -42,6 +45,9 @@ export function reportSheet({
   title?: string;
   context?: string;
   headers: readonly string[];
+  headerGroups?: readonly { title: string; columns: number }[];
+  widths?: readonly (number | undefined)[];
+  moneyFormat?: string;
   rows: readonly WorkbookRow[];
   totals?: WorkbookRow;
   subtotalRows?: readonly WorkbookRow[];
@@ -62,16 +68,18 @@ export function reportSheet({
             : undefined),
   );
   const columns = headers.map((key, index) => ({
-    width: Math.max(
-      kinds[index] === "duration" ? 26 : 13,
-      Math.min(
-        52,
-        rows.slice(0, 500).reduce((width, row) => {
-          const value = String(row[index] ?? "");
-          return Math.max(width, value.length + 2);
-        }, key.length + 3),
+    width:
+      widths?.[index] ??
+      Math.max(
+        kinds[index] === "duration" ? 26 : 13,
+        Math.min(
+          52,
+          rows.slice(0, 500).reduce((width, row) => {
+            const value = String(row[index] ?? "");
+            return Math.max(width, value.length + 2);
+          }, key.length + 3),
+        ),
       ),
-    ),
   }));
   const cell = (value: Value, index: number) => {
     const kind = kinds[index];
@@ -93,7 +101,7 @@ export function reportSheet({
       return {
         ...tableCell,
         value: kind === "duration" ? number / 1440 : number,
-        format: kind === "duration" ? excelDurationFormat(number) : "#,##0.00",
+        format: kind === "duration" ? excelDurationFormat(number) : moneyFormat,
         align: "right" as const,
       };
     }
@@ -145,15 +153,27 @@ export function reportSheet({
     fontWeight: "bold" as const,
     wrap: true,
   }));
+  const groupedHeading = headerGroups.flatMap(({ title, columns }) => [
+    {
+      ...tableCell,
+      value: title,
+      height: 23,
+      align: "center" as const,
+      fontWeight: "bold" as const,
+      ...(columns > 1 ? { columnSpan: columns } : {}),
+    },
+    ...Array<null>(columns - 1).fill(null),
+  ]);
   return {
     sheet,
     ...(headers.length > 8 ? { orientation: "landscape" as const } : {}),
     showGridLines: false,
-    stickyRowsCount: metadata.length + 1,
+    stickyRowsCount: metadata.length + (groupedHeading.length ? 2 : 1),
     ...(freezeColumns ? { stickyColumnsCount: freezeColumns } : {}),
     columns,
     data: [
       ...metadata,
+      ...(groupedHeading.length ? [groupedHeading] : []),
       headings,
       ...rows.map(tableRow),
       ...subtotalRows.map((row) =>
@@ -180,15 +200,20 @@ export async function createReportWorkbook(options: Parameters<typeof reportShee
     return result;
   };
   const lastCol = columnName(options.headers.length);
+  const headerRow = options.headerGroups?.length ? 4 : 3;
+  const firstPrintHeading = options.headerGroups?.length ? 3 : headerRow;
   const lastRow =
-    3 + options.rows.length + (options.subtotalRows?.length ?? 0) + Number(!!options.totals);
+    headerRow +
+    options.rows.length +
+    (options.subtotalRows?.length ?? 0) +
+    Number(!!options.totals);
   if (options.filter) {
     const sheetPath = "xl/worksheets/sheet1.xml";
     const sheetXml = strFromU8(parts[sheetPath]!);
     parts[sheetPath] = strToU8(
       sheetXml.replace(
         "</sheetData>",
-        `</sheetData><autoFilter ref="A3:${lastCol}${3 + options.rows.length}"/>`,
+        `</sheetData><autoFilter ref="A${headerRow}:${lastCol}${headerRow + options.rows.length}"/>`,
       ),
     );
   }
@@ -197,7 +222,7 @@ export async function createReportWorkbook(options: Parameters<typeof reportShee
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;");
   const printTitles =
-    `<definedName name="_xlnm.Print_Titles" localSheetId="0">'${name}'!$3:$3</definedName>` +
+    `<definedName name="_xlnm.Print_Titles" localSheetId="0">'${name}'!$${firstPrintHeading}:$${headerRow}</definedName>` +
     (options.filter
       ? `<definedName name="_xlnm.Print_Area" localSheetId="0">'${name}'!$A$1:$${lastCol}$${lastRow}</definedName>`
       : "");

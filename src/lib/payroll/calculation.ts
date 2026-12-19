@@ -445,6 +445,16 @@ export function calculatePayroll(input: {
           approvedLeaveUnits: leaveUnits,
           holiday: context.holiday,
           hourlyRate: roundRatio(hourlyNumerator, hourlyDenominator),
+          ...(overtimeValid
+            ? {
+                effectiveOvertimeRate:
+                  overtimeOverride ??
+                  roundRatio(
+                    hourlyNumerator * BigInt(rate.kind === "multiplier" ? rate.basisPoints : 0),
+                    hourlyDenominator * 10_000n,
+                  ),
+              }
+            : {}),
           regularEarnings,
           overtimeEarnings,
           absenceDeduction,
@@ -464,6 +474,7 @@ export function calculatePayroll(input: {
     0n,
   );
   let deductions = days.reduce((sum, day) => sum + day.absenceDeduction, 0n);
+  let advance = 0n;
   const seenAdjustments = new Set<string>();
   for (const item of input.adjustments) {
     if (seenAdjustments.has(item.id) || item.amount <= 0n || !item.reason.trim()) {
@@ -472,7 +483,10 @@ export function calculatePayroll(input: {
     }
     seenAdjustments.add(item.id);
     if (item.kind === "allowance") allowances += item.amount;
-    else deductions += item.amount;
+    else {
+      deductions += item.amount;
+      if (item.kind === "advance") advance += item.amount;
+    }
   }
   const gross = regular + overtime + allowances;
   const net = gross - deductions;
@@ -483,6 +497,7 @@ export function calculatePayroll(input: {
     overtime,
     allowances,
     deductions,
+    advance,
     gross,
     net,
     issues: [...new Set(issues)],
