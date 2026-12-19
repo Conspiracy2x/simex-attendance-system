@@ -96,6 +96,12 @@ export async function loadMonthlyAttendance(
       shiftType: summary.shiftType ?? null,
       breakMinutes: summary.breakMinutes,
       regular: summary.regular,
+      ...(summary.actualWorkMinutes !== undefined
+        ? { actualWorkMinutes: summary.actualWorkMinutes }
+        : {}),
+      ...(summary.regularPayableMinutes !== undefined
+        ? { regularPayableMinutes: summary.regularPayableMinutes }
+        : {}),
       additional:
         summary.additional ?? Math.max(summary.worked - summary.overtime - summary.regular, 0),
       overtime: summary.overtime,

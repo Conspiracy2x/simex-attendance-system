@@ -801,8 +801,8 @@ function HistoryReview({
             </select>
           </label>
           <p className="text-sm text-muted-foreground">
-            Rows with only one source use that source. If both are present, differences are flagged
-            for review.
+            Attendance-based rows are checked against the shift policy. Fixed monthly salary uses 8
+            payable hours for a full day and keeps the actual punches.
           </p>
           {importMode === "use_hours" &&
             (() => {
@@ -1098,79 +1098,101 @@ function HistoryReview({
           <ul className="divide-y rounded-md border">
             {displayed
               .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-              .map(({ draft, person, problem, duplicate, overnight, shiftType, proposedNight }) => (
-                <li key={draft.key} className="grid gap-2 p-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                  <div className="min-w-0 break-words text-sm">
-                    <p className="font-medium">
-                      {person?.name || draft.name || draft.code || "Missing employee"} ·{" "}
-                      {draft.date || "Missing date"}
-                    </p>
-                    <p className="text-muted-foreground">
-                      Row {draft.line} ·{" "}
-                      {shiftType === "night"
-                        ? "Night Shift"
-                        : shiftType === "day"
-                          ? "Day Shift"
-                          : "Shift unassigned"}
-                      {proposedNight && " (suggested from remarks)"}
-                      {person?.staffType && ` · ${person.staffType}`}
-                      {draft.regular && ` · Regular ${draft.regular} h`}
-                      {draft.additional && ` · Additional ${draft.additional} h`}
-                      {draft.overtime && ` · Overtime ${draft.overtime} h`}
-                      {draft.total && ` · Total ${draft.total} h`}
-                      {draft.breaks && ` · Break ${draft.breaks}`}
-                      {draft.unclassifiedHours &&
-                        !draft.regular &&
-                        !draft.additional &&
-                        !draft.overtime &&
-                        ` · ${draft.unclassifiedHours} recorded hours`}
-                    </p>
-                    {(draft.mi || draft.mo || draft.ai || draft.fo) && (
-                      <p className="text-muted-foreground">
-                        Shift times ·{" "}
-                        {[draft.mi, draft.mo, draft.ai, draft.fo]
-                          .map((value) => {
-                            const time = workbookPunch(value);
-                            return Number.isNaN(time) ? value : formatClock(time);
-                          })
-                          .filter(Boolean)
-                          .join(" / ")}
-                        {overnight && " · Ends next day"}
+              .map(
+                ({
+                  draft,
+                  person,
+                  problem,
+                  duplicate,
+                  overnight,
+                  shiftType,
+                  proposedNight,
+                  fixedPay,
+                }) => (
+                  <li key={draft.key} className="grid gap-2 p-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                    <div className="min-w-0 break-words text-sm">
+                      <p className="font-medium">
+                        {person?.name || draft.name || draft.code || "Missing employee"} ·{" "}
+                        {draft.date || "Missing date"}
                       </p>
-                    )}
-                    {person && draft.name && historyKey(person.name) !== historyKey(draft.name) && (
                       <p className="text-muted-foreground">
-                        The workbook says {draft.name}. Verify the employee ID.
+                        Row {draft.line} ·{" "}
+                        {shiftType === "night"
+                          ? "Night Shift"
+                          : shiftType === "day"
+                            ? "Day Shift"
+                            : "Shift unassigned"}
+                        {proposedNight && " (suggested from remarks)"}
+                        {person?.staffType && ` · ${person.staffType}`}
+                        {draft.regular && ` · Regular ${draft.regular} h`}
+                        {draft.additional && ` · Additional ${draft.additional} h`}
+                        {draft.overtime && ` · Overtime ${draft.overtime} h`}
+                        {draft.total && ` · Total ${draft.total} h`}
+                        {draft.breaks && ` · Break ${draft.breaks}`}
+                        {draft.unclassifiedHours &&
+                          !draft.regular &&
+                          !draft.additional &&
+                          !draft.overtime &&
+                          ` · ${draft.unclassifiedHours} recorded hours`}
                       </p>
-                    )}
-                    {problem && <p className="text-destructive">{problem}</p>}
-                    {duplicate && !problem && (
-                      <p className="text-muted-foreground">
-                        Another workbook row has this employee and work date.
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="flex min-h-10 items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        disabled={busy}
-                        checked={!excluded.has(draft.key)}
-                        onChange={(event) => {
-                          const next = new Set(excluded);
-                          if (event.target.checked) next.delete(draft.key);
-                          else next.add(draft.key);
-                          changeSelection(next);
-                        }}
-                      />{" "}
-                      Include row
-                    </label>
-                    <Button variant="outline" disabled={busy} onClick={() => setEditing(draft)}>
-                      Edit row
-                    </Button>
-                  </div>
-                </li>
-              ))}
+                      {fixedPay && (
+                        <p>
+                          Actual{" "}
+                          {fixedPay.actualMinutes === null
+                            ? "not fully recorded"
+                            : hoursAndMinutes(fixedPay.actualMinutes)}
+                          {" · "}Regular payable {hoursAndMinutes(fixedPay.payableMinutes)}
+                        </p>
+                      )}
+                      {(draft.mi || draft.mo || draft.ai || draft.fo) && (
+                        <p className="text-muted-foreground">
+                          Shift times ·{" "}
+                          {[draft.mi, draft.mo, draft.ai, draft.fo]
+                            .map((value) => {
+                              const time = workbookPunch(value);
+                              return Number.isNaN(time) ? value : formatClock(time);
+                            })
+                            .filter(Boolean)
+                            .join(" / ")}
+                          {overnight && " · Ends next day"}
+                        </p>
+                      )}
+                      {person &&
+                        draft.name &&
+                        historyKey(person.name) !== historyKey(draft.name) && (
+                          <p className="text-muted-foreground">
+                            The workbook says {draft.name}. Verify the employee ID.
+                          </p>
+                        )}
+                      {problem && <p className="text-destructive">{problem}</p>}
+                      {duplicate && !problem && (
+                        <p className="text-muted-foreground">
+                          Another workbook row has this employee and work date.
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="flex min-h-10 items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          disabled={busy}
+                          checked={!excluded.has(draft.key)}
+                          onChange={(event) => {
+                            const next = new Set(excluded);
+                            if (event.target.checked) next.delete(draft.key);
+                            else next.add(draft.key);
+                            changeSelection(next);
+                          }}
+                        />{" "}
+                        Include row
+                      </label>
+                      <Button variant="outline" disabled={busy} onClick={() => setEditing(draft)}>
+                        Edit row
+                      </Button>
+                    </div>
+                  </li>
+                ),
+              )}
           </ul>
           {!displayed.length && <p>No rows match this filter.</p>}
           {maxPage > 0 && (
@@ -1346,7 +1368,8 @@ function HistoryReview({
               <p className="text-sm text-muted-foreground">{estimateNote}</p>
               <PayrollFigures
                 items={[
-                  ["Total hours", hoursAndMinutes(estimate.actualMinutes)],
+                  ["Known actual hours", hoursAndMinutes(estimate.actualMinutes)],
+                  ["Payable hours", hoursAndMinutes(estimate.payableMinutes)],
                   ["Payable overtime", hoursAndMinutes(estimate.overtimeMinutes)],
                   ["Regular pay", payrollMoney(estimate.regular)],
                   ["Overtime pay", payrollMoney(estimate.overtime)],

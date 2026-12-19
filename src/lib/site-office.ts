@@ -1,4 +1,10 @@
-import { employeeShiftPolicy, workPolicyOn, type WorkPolicyVersion } from "./employee-work-policy";
+import {
+  employeeShiftPolicy,
+  fixedPayMinutes,
+  fixedPayPunches,
+  workPolicyOn,
+  type WorkPolicyVersion,
+} from "./employee-work-policy";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
 // Reads and small helpers for the Site Office. Every read goes through the signed-in
 // person's own access, so the database decides which sites and workers come back.
@@ -457,8 +463,67 @@ export function summarize(
     ? { mi: row.mi, mo: row.mo, ai: row.ai, fo: row.fo }
     : NO_EVENTS;
   const events = row?.reviewed ? resolveShiftTimeline(clockEvents, shift) : clockEvents;
-  const computed = summarizeDay(events, policy, ctx);
-  const manualOvertime = work?.overtime === "manual";
+  const fixedPay = work?.method === "fixed_pay";
+  const computed = summarizeDay(
+    events,
+    fixedPay ? { ...policy, workedBreakOvertime: true } : policy,
+    ctx,
+  );
+  const manualOvertime = fixedPay || work?.overtime === "manual";
+  if (fixedPay) {
+    const reviewed = row?.reviewed;
+    const status =
+      reviewed?.status ??
+      (computed.status === "absent"
+        ? "pending"
+        : fixedPay && computed.status === "half_day" && ctx.leave !== "half"
+          ? "present"
+          : computed.status);
+    const rawPunches = reviewed?.punches ?? (reviewed ? NO_EVENTS : clockEvents);
+    const clock = (minute: number | null) => (minute === null ? null : minute % 1440);
+    const actual = fixedPayPunches(
+      {
+        mi: clock(rawPunches.mi),
+        mo: clock(rawPunches.mo),
+        ai: clock(rawPunches.ai),
+        fo: clock(rawPunches.fo),
+      },
+      reviewed?.punches?.breakMinutes ?? reviewed?.breakMinutes,
+    );
+    const payable = fixedPayMinutes(status);
+    const duration = actual.invalid ? null : actual.minutes;
+    const decision = cal.overtimeDecisions?.get(dayKey(employeeId, date));
+    const limit = reviewed ? reviewed.overtimeMinutes : (duration ?? 0);
+    const overtime =
+      decision?.status === "approved" && decision.reason && decision.minutes <= limit
+        ? decision.minutes
+        : 0;
+    return {
+      ...computed,
+      status,
+      worked: duration ?? 0,
+      actualWorkMinutes: duration ?? (payable ? null : computed.worked),
+      regular: duration === null ? 0 : Math.max(0, duration - overtime),
+      regularPayableMinutes: payable,
+      additional: 0,
+      overtime,
+      overtimeEligible: overtime > 0,
+      manualOvertime: true,
+      overtimeLimit: limit,
+      exceedsMax: false,
+      missing: reviewed ? [] : computed.missing,
+      breakMinutes: reviewed
+        ? (reviewed.breakMinutes ?? reviewed.punches?.breakMinutes ?? null)
+        : computed.breakMinutes,
+      events,
+      effectivePolicy: policy,
+      corrected: row?.corrected ?? false,
+      ...(reviewed?.shiftType || row?.shiftType ? { shiftType: shift } : {}),
+      ...(yesterdayNight ? { shiftNowMinutes: now.minutes + 1440 } : {}),
+      ...(reviewed?.remarks ? { remarks: reviewed.remarks } : {}),
+      ...(row ? { source: reviewed?.source ?? (row.corrected ? "corrected" : "automated") } : {}),
+    };
+  }
   const timeBasedLimit = work?.method === "recorded" ? computed.worked : computed.overtime;
   const approval = cal.overtimeDecisions?.get(dayKey(employeeId, date));
   const manualApproved =

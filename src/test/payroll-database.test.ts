@@ -2806,3 +2806,102 @@ it("audits an extended Day Shift ending at midnight without shifting its Dec 12 
     ),
   ).toBe(1);
 });
+
+it("preserves punches and validates fixed monthly attendance under the existing write permissions", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261219110000_fixed_monthly_attendance.sql", "utf8"),
+  );
+  const staff = "00000000-0000-4000-8000-000000002201";
+  const hourly = "00000000-0000-4000-8000-000000002202";
+  await db.query(
+    `insert into public.employees(id,employee_code,full_name,site_id)
+     values ($1,'FIXED-PAY','Synthetic Fixed Salary',$3),($2,'ACTUAL-PAY','Synthetic Attendance Pay',$3)`,
+    [staff, hourly, site],
+  );
+  const setPolicy = (overtime: string) =>
+    query("select public.save_employee_work_policy($1,$2,'2021-03-01',$3) as value", [
+      site,
+      [staff],
+      JSON.stringify({ method: "fixed_pay", overtime }),
+    ]);
+  await role(manager);
+  await expect(setPolicy("manual")).rejects.toThrow(/administrator/);
+  await role(developer);
+  await expect(setPolicy("automatic")).rejects.toThrow(/manually approved/);
+  expect(await setPolicy("manual")).toBe(1);
+  const row = {
+    employeeId: staff,
+    date: "2021-03-12",
+    shiftType: "day",
+    status: "present",
+    importMode: "use_hours",
+    regularMinutes: 480,
+    additionalMinutes: 0,
+    overtimeMinutes: 0,
+    totalMinutes: 480,
+    punches: { mi: 840, mo: null, ai: null, fo: 1260 },
+  };
+  const call = (action: string, rows: object[]) =>
+    query("select public.historical_attendance_request($1,'2021-03-01',$2,$3,$4) as value", [
+      site,
+      action,
+      JSON.stringify(rows),
+      !action.startsWith("manual_"),
+    ]);
+  expect(await call("check_excel", [{ ...row, employeeId: hourly }])).toMatchObject([
+    { issue: expect.any(String), hours: null },
+  ]);
+  expect(await call("check_excel", [{ ...row, regularMinutes: 420 }])).toMatchObject([
+    { issue: expect.stringContaining("8 payable hours"), hours: null },
+  ]);
+  expect(
+    await call("check_excel", [
+      row,
+      {
+        ...row,
+        date: "2021-03-13",
+        shiftType: undefined,
+        punches: { mi: 840, mo: null, ai: null, fo: null },
+      },
+      { ...row, date: "2021-03-14", shiftType: undefined, punches: undefined },
+    ]),
+  ).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ issue: null })));
+  expect(
+    await call("save", [
+      row,
+      {
+        ...row,
+        date: "2021-03-13",
+        shiftType: undefined,
+        punches: { mi: 840, mo: null, ai: null, fo: null },
+      },
+      { ...row, date: "2021-03-14", shiftType: undefined, punches: undefined },
+    ]),
+  ).toEqual({ saved: 3 });
+  expect(
+    await call("manual_save", [
+      {
+        ...row,
+        date: "2021-03-15",
+        importMode: undefined,
+        totalMinutes: undefined,
+        remarks: "Reviewed historical punch log",
+      },
+    ]),
+  ).toEqual({ saved: 1 });
+  await db.exec("reset role");
+  expect(
+    await query(
+      `select jsonb_agg(jsonb_build_array(regular_minutes, punches->>'mi', punches->>'fo',
+        extract(epoch from shift_ended_at-shift_started_at)::int/60, overtime_reviewed) order by work_date) as value
+     from payroll_private.historical_attendance where employee_id=$1`,
+      [staff],
+    ),
+  ).toEqual([
+    [480, "840", "1260", 420, false],
+    [480, "840", null, null, false],
+    [480, null, null, null, false],
+    [480, "840", "1260", 420, false],
+  ]);
+});

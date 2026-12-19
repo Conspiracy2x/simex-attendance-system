@@ -1,4 +1,9 @@
-import { employeeShiftPolicy, type EmployeeWorkPolicy } from "../employee-work-policy";
+import {
+  employeeShiftPolicy,
+  fixedPayMinutes,
+  fixedPayPunches,
+  type EmployeeWorkPolicy,
+} from "../employee-work-policy";
 import { detectRecordedShift, resolveShiftTimeline } from "../site-shifts";
 import { DEFAULT_POLICY, type Policy } from "../attendance-rules";
 import { manualWorkMinutes } from "../manual-work-minutes";
@@ -317,7 +322,11 @@ export function reviewAttendanceDrafts(
     const work = person ? workOn(person.id, date) : undefined;
     const effective = (shift: "day" | "night") => employeeShiftPolicy(policy, shift, work);
     const detected = detectRecordedShift(policy, punches, explicitShift, proposedNight, effective);
-    const shiftType = detected.shift;
+    const fixedPay = work?.method === "fixed_pay";
+    const shiftType =
+      detected.shift ??
+      (fixedPay ? (explicitShift ?? (proposedNight ? "night" : undefined)) : undefined);
+    const actual = fixedPay && punches ? fixedPayPunches(punches, suppliedBreak) : null;
     const schedule = shiftType ? effective(shiftType) : null;
     const spanPunches =
       (schedule?.breakPaid ||
@@ -352,6 +361,7 @@ export function reviewAttendanceDrafts(
     const implied =
       span && enoughHours && Number.isInteger(total) && total > 0 ? span.elapsed - total : null;
     const breakSuggestion =
+      !fixedPay &&
       importMode === "use_hours" &&
       schedule &&
       !schedule.breakPaid &&
@@ -363,7 +373,15 @@ export function reviewAttendanceDrafts(
       (!hasSplit || suppliedTotal === null || suppliedTotal === splitTotal)
         ? implied
         : null;
-    const status = statusValue(draft.status) || (total > 0 ? "present" : "");
+    const status =
+      statusValue(draft.status) ||
+      (total > 0 ||
+      (fixedPay &&
+        (actual?.hasPunch ||
+          (draft.unclassifiedHours && historyHours(draft.unclassifiedHours) > 0)))
+        ? "present"
+        : "");
+    const expectedPayable = fixedPayMinutes(status);
     const issues: string[] = [];
     const specialHours =
       importMode === "use_hours" &&
@@ -373,7 +391,12 @@ export function reviewAttendanceDrafts(
       issues.push(
         "Supplied payable hours exceed the attendance span and do not match the recorded times.",
       );
-    if (importMode && detected.issue && (punches || status === "present" || status === "half_day"))
+    if (
+      !fixedPay &&
+      importMode &&
+      detected.issue &&
+      (punches || status === "present" || status === "half_day")
+    )
       issues.push(detected.issue);
     if (
       shiftValue &&
@@ -385,7 +408,7 @@ export function reviewAttendanceDrafts(
     if (today && date && date >= today)
       issues.push("Import only completed dates before today in Bangladesh.");
     else if (!date.startsWith(`${month}-`)) issues.push("Use a date in the selected month.");
-    if (draft.unclassifiedHours && !hasSplit)
+    if (!fixedPay && draft.unclassifiedHours && !hasSplit)
       issues.push(`Classify the recorded ${draft.unclassifiedHours} hours before importing.`);
     if (total === 0 && !draft.status && (hasSplit || suppliedTotal !== null))
       issues.push("Zero hours was recorded. Choose an explicit attendance status.");
@@ -400,7 +423,21 @@ export function reviewAttendanceDrafts(
       (!Number.isInteger(suppliedBreak) || suppliedBreak < 0 || suppliedBreak >= 1440)
     )
       issues.push("Enter the break as whole minutes or hours and minutes.");
-    if (punches && !span)
+    if (fixedPay) {
+      if (actual?.invalid || (punches && !actual?.hasPunch))
+        issues.push("Check the order and duration of the recorded punches and break.");
+      if (
+        (regular !== null && regular !== expectedPayable) ||
+        (additional !== null && additional !== 0) ||
+        (suppliedTotal !== null && suppliedTotal !== expectedPayable + (overtime ?? 0)) ||
+        (draft.unclassifiedHours && historyHours(draft.unclassifiedHours) !== expectedPayable) ||
+        (!expectedPayable && (actual?.hasPunch || (overtime ?? 0) > 0)) ||
+        (actual?.minutes != null && (overtime ?? 0) > actual.minutes)
+      )
+        issues.push(
+          "Fixed monthly salary uses 8 payable hours for Present and 4 for Half day. Enter overtime separately for approval.",
+        );
+    } else if (punches && !span)
       issues.push(
         "Enter complete shift pairs with different start and end times within a 24-hour span.",
       );
@@ -426,7 +463,7 @@ export function reviewAttendanceDrafts(
       issues.push("Enter shift times, hours or an attendance status.");
     if (
       !HISTORICAL_STATUSES.includes(status as HistoricalWorkbookRow["status"]) ||
-      total > 0 !== (status === "present" || status === "half_day")
+      (!fixedPay && total > 0 !== (status === "present" || status === "half_day"))
     )
       issues.push("Check the attendance status against the hours entered.");
     let reference: string | null = null;
@@ -444,7 +481,10 @@ export function reviewAttendanceDrafts(
     return {
       draft,
       person,
-      overnight: span?.overnight ?? false,
+      overnight: actual?.overnight ?? span?.overnight ?? false,
+      ...(fixedPay
+        ? { fixedPay: { actualMinutes: actual?.minutes ?? null, payableMinutes: expectedPayable } }
+        : {}),
       shiftType,
       proposedNight,
       breakSuggestion: detected.issue ? null : breakSuggestion,
@@ -457,9 +497,13 @@ export function reviewAttendanceDrafts(
               ...(draft.exception ? { exceptionReason: draft.exception } : {}),
               date,
               ...(importMode ? { importMode } : {}),
-              regularMinutes: punches ? regular : (regular ?? (hasSplit ? 0 : total)),
-              additionalMinutes: punches ? additional : (additional ?? 0),
-              overtimeMinutes: punches ? overtime : (overtime ?? 0),
+              regularMinutes: fixedPay
+                ? expectedPayable
+                : punches
+                  ? regular
+                  : (regular ?? (hasSplit ? 0 : total)),
+              additionalMinutes: fixedPay ? 0 : punches ? additional : (additional ?? 0),
+              overtimeMinutes: fixedPay ? (overtime ?? 0) : punches ? overtime : (overtime ?? 0),
               status: status as HistoricalWorkbookRow["status"],
               reference,
               ...(punches ? { punches } : {}),
@@ -486,7 +530,7 @@ export async function downloadAttendanceTemplate() {
           "Use the shift start date and choose Day Shift or Night Shift. Night Shift remarks propose a shift for review.",
         ],
         [
-          "If entering both, hours must match the effective shift policy. For a paid Night Shift break, enter only the actual start and checkout. Break punches and duration can be left blank.",
+          "Use the effective shift policy for attendance-based employees. Fixed monthly salary uses 8 payable hours for Present and 4 for Half day, even when actual punches differ. For a paid Night Shift break, enter only the actual start and checkout. Break punches and duration can be left blank.",
         ],
         [
           "Supply actual start and end, reported hours, or both. Night Shift clocks after midnight belong to the next calendar day.",

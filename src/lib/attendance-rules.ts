@@ -426,6 +426,8 @@ export interface DaySummary {
   overtime: number;
   overtimeEligible: boolean;
   breakMinutes: number | null;
+  actualWorkMinutes?: number | null;
+  regularPayableMinutes?: number;
   missing: EventType[];
   exceedsMax: boolean;
 }

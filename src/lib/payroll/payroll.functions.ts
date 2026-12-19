@@ -26,6 +26,7 @@ const payrollRequest = payrollTarget.extend({
         additionalMinutes: z.number().int().min(0).max(1440),
         overtimeMinutes: z.number().int().min(0).max(1440),
         status: z.enum(HISTORICAL_STATUSES),
+        breakMinutes: z.number().int().min(0).max(1439).nullish(),
         punches: z
           .object({
             mi: z.number().int().min(0).max(1439).nullable(),
@@ -33,6 +34,7 @@ const payrollRequest = payrollTarget.extend({
             ai: z.number().int().min(0).max(1439).nullable(),
             fo: z.number().int().min(0).max(1439).nullable(),
             workbookValidated: z.literal(true).optional(),
+            breakMinutes: z.number().int().min(0).max(1439).optional(),
           })
           .nullable()
           .optional(),
@@ -118,7 +120,14 @@ async function calculateForRequest(
         ...(data.detailedPreview
           ? {
               issues: calculation.issues,
-              actualMinutes: calculation.days.reduce((total, day) => total + day.actualMinutes, 0),
+              actualMinutes: calculation.days.reduce(
+                (total, day) => total + (day.actualMinutes ?? 0),
+                0,
+              ),
+              payableMinutes: calculation.days.reduce(
+                (total, day) => total + day.payableMinutes,
+                0,
+              ),
               days: calculation.days.map((day) => ({
                 date: day.date,
                 attendanceSource: day.attendanceSource ?? "live",
@@ -246,7 +255,7 @@ export const previewManualDaySalary = createServerFn({ method: "POST" })
     const shift = data.row.shiftType ?? "day";
     const policy = employeeShiftPolicy(resolvePolicy(day.attendancePolicy), shift, day.workPolicy);
     const amounts =
-      punches && day.workPolicy?.method !== "recorded"
+      punches && day.workPolicy?.method !== "recorded" && day.workPolicy?.method !== "fixed_pay"
         ? manualWorkMinutes(resolveShiftTimeline(punches, shift), policy, data.row.breakMinutes)
         : data.row;
     if (

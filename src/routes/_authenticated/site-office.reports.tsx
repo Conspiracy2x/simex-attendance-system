@@ -130,6 +130,7 @@ function ReportsView({ site }: { site: Site }) {
           : [{ d, e, s: summarize(e.id, site.id, d, days, cal, clock) }],
       ),
     );
+    const includeFixedPay = lines.some(({ s }) => s.regularPayableMinutes !== undefined);
     const base = (l: (typeof lines)[number]): Cell[] => [
       l.d,
       l.e.employee_code,
@@ -172,6 +173,7 @@ function ReportsView({ site }: { site: Site }) {
             "Attendance source",
             "Remarks",
             "Overtime in progress",
+            ...(includeFixedPay ? ["Fixed regular payable (min)"] : []),
           ],
           rows: lines
             .filter((l) => l.s.status !== "pending")
@@ -196,7 +198,7 @@ function ReportsView({ site }: { site: Site }) {
                 l.s.lateAfternoon,
                 l.s.earlyDeparture,
                 l.s.breakMinutes ?? "",
-                l.s.worked,
+                l.s.actualWorkMinutes === null ? "" : l.s.worked,
                 f.overtime,
                 f.working ? "Yes" : "",
                 f.missing.map((m) => EVENT_LABELS[m]).join(", "),
@@ -204,6 +206,7 @@ function ReportsView({ site }: { site: Site }) {
                 l.s.source ? source(l.s) : "",
                 l.s.remarks ?? "",
                 f.overtimeRunning && f.overtime > 0 ? "Yes" : "",
+                ...(includeFixedPay ? [l.s.regularPayableMinutes ?? ""] : []),
               ];
             }),
         };
@@ -255,16 +258,18 @@ function ReportsView({ site }: { site: Site }) {
             "Additional (min)",
             "Overtime (min)",
             "Break (min)",
+            ...(includeFixedPay ? ["Fixed regular payable (min)"] : []),
           ],
           rows: lines
-            .filter((l) => l.s.worked > 0)
+            .filter((l) => l.s.worked > 0 || (l.s.regularPayableMinutes ?? 0) > 0)
             .map((l) => [
               ...base(l),
-              l.s.worked,
+              l.s.actualWorkMinutes === null ? "" : l.s.worked,
               l.s.regular,
               l.s.additional ?? Math.max(0, l.s.worked - l.s.regular - l.s.overtime),
               l.s.overtime,
               l.s.breakMinutes ?? "",
+              ...(includeFixedPay ? [l.s.regularPayableMinutes ?? ""] : []),
             ]),
         };
       case "overtime":

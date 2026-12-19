@@ -1,5 +1,7 @@
 import {
   employeeShiftPolicy,
+  fixedPayMinutes,
+  fixedPayPunches,
   workPolicyOn,
   type EmployeeWorkPolicy,
 } from "@/lib/employee-work-policy";
@@ -108,6 +110,39 @@ function draftRow(
     /\bnight[ -]?shift\b/i.test(remarks),
     (shift) => employeeShiftPolicy(policy, shift, work),
   );
+  if (work?.method === "fixed_pay") {
+    const status = mode === "absent" || mode === "leave" ? mode : half ? "half_day" : "present";
+    const shift = chosen.shift ?? (value.shift === "auto" ? undefined : value.shift);
+    const breakMinutes = value.breakMinutes.trim() ? Number(value.breakMinutes) : null;
+    const actual = punches && fixedPayPunches(punches, breakMinutes);
+    const overtimeMinutes = value.overtime.trim() ? historyHours(value.overtime.trim()) : 0;
+    const regularMinutes = fixedPayMinutes(status);
+    if (
+      (punches && (!actual || !actual.hasPunch || actual.invalid)) ||
+      punches?.oi != null ||
+      punches?.oo != null ||
+      !Number.isInteger(overtimeMinutes) ||
+      overtimeMinutes < 0 ||
+      (actual?.minutes != null && overtimeMinutes > actual.minutes) ||
+      regularMinutes + overtimeMinutes > 1440 ||
+      (!regularMinutes && overtimeMinutes)
+    )
+      throw new Error("Check the actual punches and enter overtime as hours for approval.");
+    if (remarks.trim().length < 5) throw new Error("Enter a reason of at least five characters.");
+    return {
+      employeeId,
+      date,
+      status,
+      reference: null,
+      regularMinutes,
+      additionalMinutes: 0,
+      overtimeMinutes,
+      remarks: remarks.trim(),
+      ...(shift ? { shiftType: shift } : {}),
+      ...(punches ? { punches } : {}),
+      ...(breakMinutes !== null && regularMinutes ? { breakMinutes } : {}),
+    };
+  }
   const needsShift = mode === "times" || mode === "hours";
   if (needsShift && (chosen.issue || !chosen.shift))
     throw new Error(chosen.issue ?? "Choose a shift before saving.");
@@ -231,12 +266,14 @@ function AttendanceFields({
   id,
   current,
   recorded = false,
+  fixedPay = false,
 }: {
   value: FormState;
   change: (value: FormState) => void;
   id: string;
   current: boolean;
   recorded?: boolean;
+  fixedPay?: boolean;
 }) {
   return (
     <div className="grid gap-3">
@@ -289,34 +326,53 @@ function AttendanceFields({
       </label>
       {value.mode === "times" && (
         <div className="grid gap-3 sm:grid-cols-2">
-          {(Object.keys(FIELDS) as (keyof ManualPunches)[]).map((key) => (
-            <div key={key} className="grid gap-1 text-sm">
-              <label className="flex min-h-9 items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={!!value.times[key]}
-                  onChange={(event) =>
-                    change({
-                      ...value,
-                      times: { ...value.times, [key]: event.target.checked ? "00:00" : "" },
-                    })
-                  }
-                />
-                {FIELDS[key]}
-              </label>
-              {value.times[key] && (
-                <TimeField
-                  id={`${id}-${key}`}
-                  label={FIELDS[key]}
-                  value={value.times[key]}
-                  onChange={(next) => change({ ...value, times: { ...value.times, [key]: next } })}
-                />
-              )}
-            </div>
-          ))}
+          {(fixedPay ? SHIFT_FIELDS : (Object.keys(FIELDS) as (keyof ManualPunches)[])).map(
+            (key) => (
+              <div key={key} className="grid gap-1 text-sm">
+                <label className="flex min-h-9 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={!!value.times[key]}
+                    onChange={(event) =>
+                      change({
+                        ...value,
+                        times: { ...value.times, [key]: event.target.checked ? "00:00" : "" },
+                      })
+                    }
+                  />
+                  {FIELDS[key]}
+                </label>
+                {value.times[key] && (
+                  <TimeField
+                    id={`${id}-${key}`}
+                    label={FIELDS[key]}
+                    value={value.times[key]}
+                    onChange={(next) =>
+                      change({ ...value, times: { ...value.times, [key]: next } })
+                    }
+                  />
+                )}
+              </div>
+            ),
+          )}
         </div>
       )}
-      {(value.mode === "hours" || (value.mode === "times" && recorded)) && (
+      {fixedPay && (value.mode === "times" || value.mode === "hours") && (
+        <label className="grid max-w-xs gap-1 text-sm">
+          Overtime hours for approval
+          <input
+            className={inputClass}
+            inputMode="decimal"
+            placeholder="0"
+            value={value.overtime}
+            onChange={(event) => change({ ...value, overtime: event.target.value })}
+          />
+          <span className="text-muted-foreground">
+            Fixed pay covers {value.half ? 4 : 8} hours. Enter the actual punches.
+          </span>
+        </label>
+      )}
+      {!fixedPay && (value.mode === "hours" || (value.mode === "times" && recorded)) && (
         <div className="grid gap-2 sm:grid-cols-3">
           {(["regular", "additional", "overtime"] as const).map((key) => (
             <label key={key} className="grid gap-1 text-sm capitalize">
@@ -747,7 +803,11 @@ export function ManualAttendance({ site }: { site: Site }) {
                       const next = { ...before };
                       for (const id of selected) {
                         const worker = workPolicyOn(query.data?.calendar.workPolicies, id, date);
-                        if (worker?.method !== "fixed" || before[id]) continue;
+                        if (
+                          (worker?.method !== "fixed" && worker?.method !== "fixed_pay") ||
+                          before[id]
+                        )
+                          continue;
                         next[id] = {
                           ...defaults,
                           shift,
@@ -971,6 +1031,10 @@ export function ManualAttendance({ site }: { site: Site }) {
                   <AttendanceFields
                     value={edits[editingPerson.id] ?? defaults}
                     id={editingPerson.id}
+                    fixedPay={
+                      workPolicyOn(query.data?.calendar.workPolicies, editingPerson.id, date)
+                        ?.method === "fixed_pay"
+                    }
                     recorded={
                       workPolicyOn(query.data?.calendar.workPolicies, editingPerson.id, date)
                         ?.method === "recorded"
@@ -1017,7 +1081,13 @@ export function ManualAttendance({ site }: { site: Site }) {
                       : s.shiftType === "day"
                         ? "Day Shift · "
                         : ""}
-                    {STATUS_TEXT[s.status]} · {formatDuration(s.worked)} worked ·{" "}
+                    {STATUS_TEXT[s.status]} ·{" "}
+                    {s.actualWorkMinutes === null
+                      ? "Actual hours not fully recorded"
+                      : `${formatDuration(s.worked)} worked`}{" "}
+                    ·{" "}
+                    {s.regularPayableMinutes !== undefined &&
+                      `${formatDuration(s.regularPayableMinutes)} regular payable · `}
                     {formatDuration(s.regular)} regular · {formatDuration(row.additionalMinutes)}{" "}
                     additional · {formatDuration(s.overtime)} overtime ·{" "}
                     {formatDuration(s.lateMorning + s.lateAfternoon)} late ·{" "}

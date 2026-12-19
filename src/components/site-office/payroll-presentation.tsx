@@ -44,7 +44,7 @@ export function DailyPayroll({
   days,
   dateLabel,
 }: {
-  days: Record<string, string | number>[];
+  days: Record<string, string | number | null>[];
   dateLabel?: (date: string) => ReactNode;
 }) {
   return (
@@ -65,8 +65,11 @@ export function DailyPayroll({
               {day["attendanceSource"] === "head_office_excel" && "Office Excel import · "}
               {["historical", "excel"].includes(String(day["attendanceSource"])) &&
                 "Excel import · "}
-              Worked {hoursAndMinutes(Number(day["actualMinutes"] ?? 0))} · Paid hours{" "}
-              {hoursAndMinutes(Number(day["payableMinutes"] ?? 0))} · Overtime{" "}
+              Actual{" "}
+              {day["actualMinutes"] === null
+                ? "not recorded"
+                : hoursAndMinutes(Number(day["actualMinutes"] ?? 0))}{" "}
+              · Paid hours {hoursAndMinutes(Number(day["payableMinutes"] ?? 0))} · Overtime{" "}
               {hoursAndMinutes(Number(day["payableOvertimeMinutes"] ?? 0))}
             </span>
           </li>

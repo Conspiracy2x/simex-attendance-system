@@ -34,7 +34,7 @@ export type HistoricalHours = {
     | (Record<keyof DayEvents, number | null> &
         Partial<Record<"oi" | "oo", number | null>> & {
           workbookValidated?: true | undefined;
-          breakMinutes?: number;
+          breakMinutes?: number | undefined;
         })
     | null
     | undefined;
