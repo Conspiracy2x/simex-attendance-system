@@ -404,6 +404,10 @@ function WorkerDay({ row, team, onOpen }: { row: BoardRow; team: string; onOpen:
         ) : null}
         {s.breakMinutes !== null ? <Pill>Break {formatDuration(s.breakMinutes)}</Pill> : null}
         {s.worked > 0 ? <Pill>Worked {formatDuration(s.worked)}</Pill> : null}
+        {s.regularPayableMinutes ? (
+          <Pill>Regular payable {formatDuration(s.regularPayableMinutes)}</Pill>
+        ) : null}
+        {s.actualWorkMinutes === null ? <Pill>Actual hours unavailable</Pill> : null}
         {f.overtime > 0 ? (
           <Pill tone="brand">
             Overtime {formatDuration(f.overtime)}

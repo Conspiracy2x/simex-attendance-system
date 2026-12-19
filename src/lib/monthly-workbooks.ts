@@ -10,6 +10,8 @@ export type AttendanceDay = {
   breakMinutes?: number | null;
   status: string;
   regular: number;
+  regularPayableMinutes?: number;
+  actualWorkMinutes?: number | null;
   additional: number;
   overtime: number;
 };
@@ -58,6 +60,7 @@ export type SalaryRecord = {
       actualMinutes?: number | null;
       siteId?: string | null;
       regularMinutes?: number | null;
+      regularPayableMinutes?: number | null;
       additionalMinutes?: number | null;
       approvedLeaveUnits?: number | null;
       holiday?: boolean | null;
@@ -125,7 +128,9 @@ export function savedDayEarnings(
 export function recordedWorkMinutes(day: AttendanceDay | undefined) {
   return !day || ["incomplete", "in_progress", "pending"].includes(day.status)
     ? null
-    : day.regular + day.additional + day.overtime;
+    : day.actualWorkMinutes === undefined
+      ? day.regular + day.additional + day.overtime
+      : day.actualWorkMinutes;
 }
 
 function shiftDates(days: readonly { date: string; shiftType?: ShiftType | null }[]) {
@@ -143,6 +148,9 @@ export function attendanceWorkbook(
 ) {
   const dates = daysOf(month);
   const includeShifts = people.some((worker) => worker.days.some((day) => day.shiftType));
+  const includeFixedPay = people.some((person) =>
+    person.days.some((day) => day.regularPayableMinutes !== undefined),
+  );
   const matrix = people.map((person) => {
     const byDay = new Map(person.days.map((day) => [day.date, day]));
     const days = dates.flatMap((date) => (byDay.has(date) ? [byDay.get(date)!] : []));
@@ -153,7 +161,11 @@ export function attendanceWorkbook(
       cells: dates.map<Value>((date) => {
         const d = byDay.get(date);
         if (!d) return null;
-        const total = d.regular + d.additional + d.overtime;
+        const total =
+          d.actualWorkMinutes === undefined
+            ? d.regular + d.additional + d.overtime
+            : d.actualWorkMinutes;
+        if (total === null) return statuses[d.status] ?? null;
         return d.status === "half_day"
           ? { minutes: total, status: "half_day" }
           : (statuses[d.status] ?? total);
@@ -167,7 +179,8 @@ export function attendanceWorkbook(
         ...(["regular", "additional", "overtime"] as const).map((type) =>
           sum(usable.map((day) => day[type])),
         ),
-        sum(usable.map((day) => day.regular + day.additional + day.overtime)),
+        sum(usable.map(recordedWorkMinutes)),
+        ...(includeFixedPay ? [sum(days.map((day) => day.regularPayableMinutes ?? null))] : []),
       ],
     };
   });
@@ -182,6 +195,7 @@ export function attendanceWorkbook(
     "Additional (min)",
     "Overtime (min)",
     "Worked (min)",
+    ...(includeFixedPay ? ["Fixed regular payable (min)"] : []),
   ];
   return {
     sheet: "Monthly Attendance",
@@ -238,6 +252,9 @@ export function salaryWorkbook(
   const includeShifts = records.some((record) =>
     record.calculation.days?.some((day) => day.shiftType),
   );
+  const includeFixedPay = records.some(({ calculation }) =>
+    calculation.days?.some((day) => day.regularPayableMinutes != null),
+  );
   const headers = [
     ...common,
     "Category",
@@ -250,6 +267,7 @@ export function salaryWorkbook(
     "Working days",
     "Payable overtime (min)",
     "Worked (min)",
+    ...(includeFixedPay ? ["Fixed regular payable (min)"] : []),
     "Basic earnings (BDT)",
     "Overtime earnings (BDT)",
     "Food allowance (BDT)",
@@ -339,6 +357,9 @@ export function salaryWorkbook(
       workingDays,
       overtimeMinutes,
       minutes,
+      ...(includeFixedPay
+        ? [sum([...days.values()].map((day) => day.regularPayableMinutes ?? null))]
+        : []),
       money(basic),
       money(overtime),
       allowance("food"),
@@ -367,7 +388,7 @@ export function salaryWorkbook(
   });
   const firstDate = headers.indexOf(dates[0]!);
   const firstSummary = firstDate + dates.length;
-  const firstAmount = firstSummary + 3;
+  const firstAmount = firstSummary + (includeFixedPay ? 4 : 3);
   const groups = new Map<string, typeof rows>();
   records.forEach(({ status }, index) => {
     const group =

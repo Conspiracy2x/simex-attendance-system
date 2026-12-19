@@ -41,6 +41,8 @@ interface AttendanceEntry {
   source: string;
   shiftType?: "day" | "night" | undefined;
   regular: number;
+  regularPayableMinutes?: number;
+  actualWorkMinutes?: number | null;
   additional: number;
   overtime: number;
   late: number;
@@ -140,6 +142,12 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
         source: sources[day.source ?? ""] ?? "—",
         shiftType: day.shiftType,
         regular: day.regular,
+        ...(day.regularPayableMinutes !== undefined
+          ? { regularPayableMinutes: day.regularPayableMinutes }
+          : {}),
+        ...(day.actualWorkMinutes !== undefined
+          ? { actualWorkMinutes: day.actualWorkMinutes }
+          : {}),
         additional: day.additional ?? 0,
         overtime: day.overtime,
         late: day.lateMorning + day.lateAfternoon,
@@ -178,7 +186,11 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
     { present: 0, absent: 0, leave: 0, late: 0, regular: 0, additional: 0, overtime: 0 },
   );
   const time = (value: number | null) => (value === null ? "—" : formatShiftClock(value));
-  const duration = (row: AttendanceEntry) => row.regular + row.additional + row.overtime;
+  const duration = (row: AttendanceEntry) =>
+    row.actualWorkMinutes === undefined
+      ? row.regular + row.additional + row.overtime
+      : row.actualWorkMinutes;
+  const hasFixedPay = rows.some((row) => row.regularPayableMinutes !== undefined);
   async function download() {
     try {
       await downloadReportWorkbook(`simex-${employee.employee_code}-attendance-${month}.xlsx`, {
@@ -204,6 +216,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
           "Overtime in",
           "Overtime out",
           "Shift Type",
+          ...(hasFixedPay ? ["Actual worked (min)", "Fixed regular payable (min)"] : []),
         ],
         rows: rows.map((row) => [
           row.date,
@@ -221,6 +234,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
           ...row.events.map(([, value]) => time(value)),
           ...Array<string>(6 - row.events.length).fill(""),
           row.shiftType ? SHIFT_LABELS[row.shiftType] : "",
+          ...(hasFixedPay ? [duration(row), row.regularPayableMinutes ?? null] : []),
         ]),
         totals: [
           "Total",
@@ -334,7 +348,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
                         row.source,
                         time(row.first),
                         time(row.last),
-                        formatDuration(duration(row), true),
+                        duration(row) === null ? "—" : formatDuration(duration(row) ?? 0, true),
                       ].map((value, index) => (
                         <td
                           key={index}
@@ -362,7 +376,7 @@ export function EmployeeAttendanceHistory({ employee, site }: { employee: Employ
                   </div>
                   <p className="text-sm text-muted-foreground">
                     {row.source !== "—" && `${row.source} · `}
-                    {formatDuration(duration(row))}
+                    {duration(row) === null ? "—" : formatDuration(duration(row) ?? 0)}
                   </p>
                   {(row.first !== null || row.last !== null) && (
                     <p className="text-sm">
@@ -408,6 +422,17 @@ function DayDetails({ row }: { row: AttendanceEntry }) {
   const fields = [
     ...(row.shiftType ? [["Shift Type", SHIFT_LABELS[row.shiftType]]] : []),
     ["Regular", formatDuration(row.regular)],
+    ...(row.regularPayableMinutes === undefined
+      ? []
+      : [
+          [
+            "Actual worked",
+            row.actualWorkMinutes == null
+              ? "Not fully recorded"
+              : formatDuration(row.actualWorkMinutes),
+          ],
+          ["Fixed regular payable", formatDuration(row.regularPayableMinutes)],
+        ]),
     ["Additional", formatDuration(row.additional)],
     ["Overtime", formatDuration(row.overtime)],
     ["Late", formatDuration(row.late)],

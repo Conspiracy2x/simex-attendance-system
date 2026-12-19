@@ -140,3 +140,66 @@ describe("employee working arrangements", () => {
     }
   });
 });
+
+it("pays a fixed monthly full day for a short or long live shift, with overtime by explicit approval", () => {
+  const day: PayrollDayInput = {
+    date,
+    siteId: site,
+    context,
+    attendancePolicy: base,
+    workPolicy: { method: "fixed_pay", overtime: "manual" },
+    events: { mi: null, mo: null, ai: 840, fo: 1260 },
+  };
+  const monthly = { ...agreed, method: "monthly" as const };
+  const estimate = (input: PayrollDayInput) =>
+    calculatePayroll({
+      days: [input],
+      versions: [monthly],
+      adjustments: [],
+      calendarDays: 30,
+      policy: payroll,
+    });
+  expect(estimate(day).days[0]).toMatchObject({
+    status: "present",
+    actualMinutes: 420,
+    payableMinutes: 480,
+    absenceDeduction: 0n,
+    overtimeEarnings: 0n,
+  });
+  const longer = { ...day, events: { mi: 420, mo: null, ai: null, fo: 1140 } };
+  expect(estimate(longer).days[0]).toMatchObject({
+    status: "present",
+    actualMinutes: 720,
+    payableMinutes: 480,
+    absenceDeduction: 0n,
+    overtimeEarnings: 0n,
+  });
+  expect(
+    estimate({
+      ...longer,
+      overtimeApproval: {
+        status: "approved",
+        minutes: 60,
+        reason: "Reviewed exceptional overtime",
+      },
+    }).days[0],
+  ).toMatchObject({ payableMinutes: 540, overtimeEarnings: 10000n });
+  const reviewed = {
+    regularMinutes: 480,
+    additionalMinutes: 0,
+    overtimeMinutes: 0,
+    status: "present" as const,
+  };
+  expect(
+    estimate({
+      ...day,
+      historical: { ...reviewed, punches: { mi: 840, mo: null, ai: null, fo: null } },
+    }).days[0],
+  ).toMatchObject({ actualMinutes: null, payableMinutes: 480, absenceDeduction: 0n });
+  expect(
+    estimate({
+      ...day,
+      historical: { ...reviewed, regularMinutes: 240, status: "half_day" },
+    }).days[0],
+  ).toMatchObject({ actualMinutes: null, payableMinutes: 240, absenceDeduction: 40000n });
+});

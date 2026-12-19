@@ -1,12 +1,13 @@
 import {
   toMinutes,
+  type DayEvents,
   type NightShiftSchedule,
   type Policy,
   type ShiftType,
 } from "./attendance-rules";
 import { shiftPolicy } from "./site-shifts";
 
-export type WorkMethod = "standard" | "fixed" | "recorded";
+export type WorkMethod = "standard" | "fixed" | "recorded" | "fixed_pay";
 export type OvertimeMode = "automatic" | "manual";
 export type FixedSchedule = NightShiftSchedule & { paid: boolean };
 export interface EmployeeWorkPolicy {
@@ -24,6 +25,7 @@ export interface WorkPolicyVersion {
 export const WORK_METHOD = {
   standard: "Standard Shift Hours",
   fixed: "Fixed Working Schedule",
+  fixed_pay: "Fixed Monthly Salary · 8 Payable Hours",
   recorded: "Recorded Working Hours",
 } as const;
 export const FIXED_DAY: FixedSchedule = {
@@ -50,7 +52,7 @@ export function workPolicyOn(
 }
 
 export function employeeShiftPolicy(base: Policy, shift: ShiftType, work?: EmployeeWorkPolicy) {
-  const fixed = work?.method === "fixed" ? work[shift] : undefined;
+  const fixed = work?.method === "fixed" || work?.method === "fixed_pay" ? work[shift] : undefined;
   if (!fixed) return shiftPolicy(base, shift);
   if (shift === "night")
     return shiftPolicy(
@@ -81,4 +83,36 @@ export function regularShiftMinutes(policy: Policy) {
     toMinutes(policy.morningStart) -
     (policy.breakPaid ? 0 : toMinutes(policy.afternoonStart) - toMinutes(policy.morningEnd))
   );
+}
+
+export function fixedPayMinutes(status: string) {
+  return status === "present" ? 480 : status === "half_day" ? 240 : 0;
+}
+
+/** Report actual work only when the recorded punches and break give a duration. */
+export function fixedPayPunches(punches: DayEvents, breakMinutes: number | null | undefined) {
+  const { mi, mo, ai, fo } = punches;
+  const outerPair = mi !== null && fo !== null && mo === null && ai === null;
+  const values = [mi, mo, ai, fo].filter((value): value is number => value !== null);
+  let offset = 0;
+  const times = values.map((value, i) => {
+    if (i > 0 && value < values[i - 1]!) offset += 1440;
+    return value + offset;
+  });
+  const gap = times.length === 4 ? times[2]! - times[1]! : 0;
+  const complete =
+    outerPair ||
+    ((mi === null) === (mo === null) && (ai === null) === (fo === null) && values.length >= 2);
+  const elapsed = times.length ? times.at(-1)! - times[0]! : 0;
+  const minutes = complete ? elapsed - Math.max(gap, breakMinutes ?? 0) : null;
+  const invalid =
+    values.some((value) => !Number.isInteger(value) || value < 0 || value >= 1440) ||
+    !Number.isInteger(breakMinutes ?? 0) ||
+    (breakMinutes ?? 0) < 0 ||
+    (breakMinutes ?? 0) >= 1440 ||
+    (mi !== null && mi === mo) ||
+    (ai !== null && ai === fo) ||
+    elapsed > 1440 ||
+    (minutes !== null && minutes <= 0);
+  return { minutes, invalid, overnight: offset > 0, hasPunch: !!times.length };
 }

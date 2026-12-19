@@ -209,3 +209,41 @@ describe("payroll with historical duration evidence", () => {
     expect(result.issues).toContain("2026-06-01: overtime approval is pending.");
   });
 });
+
+it("accepts seven actual hours and eight payable hours only for a configured fixed monthly arrangement", () => {
+  const grid = cells([
+    [
+      "Employee ID",
+      "Date",
+      "Shift Type",
+      "Morning In",
+      "Final Out",
+      "Regular Hours",
+      "Overtime Hours",
+      "Attendance Status",
+    ],
+    ["E-01", "2026-12-12", "Day Shift", "2:00 PM", "9:00 PM", 8, 0, "Present"],
+    ["E-01", "2026-12-13", null, "2:00 PM", null, 8, 0, "Present"],
+    ["E-01", "2026-12-14", null, null, null, 8, 0, "Present"],
+  ]);
+  const drafts = readAttendanceDrafts(grid, 1, historyMapping(grid[0]!), "2026-12", "daily", "");
+  const standard = reviewAttendanceDrafts(drafts, roster, "2026-12", "2026-12-19", "use_hours");
+  expect(standard.every((entry) => entry.row === null)).toBe(true);
+  const fixed = reviewAttendanceDrafts(
+    drafts,
+    roster,
+    "2026-12",
+    "2026-12-19",
+    "use_hours",
+    () => DEFAULT_POLICY,
+    () => ({ method: "fixed_pay", overtime: "manual" }),
+  );
+  expect(fixed.map(({ fixedPay, issues }) => [fixedPay, issues])).toEqual([
+    [{ actualMinutes: 420, payableMinutes: 480 }, []],
+    [{ actualMinutes: null, payableMinutes: 480 }, []],
+    [{ actualMinutes: null, payableMinutes: 480 }, []],
+  ]);
+  expect(fixed[0]?.row?.punches).toEqual({ mi: 840, mo: null, ai: null, fo: 1260 });
+  expect(fixed[1]?.row?.punches).toEqual({ mi: 840, mo: null, ai: null, fo: null });
+  expect(fixed[2]?.row?.punches).toBeUndefined();
+});

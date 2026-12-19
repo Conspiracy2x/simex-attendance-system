@@ -551,9 +551,23 @@ export function MonthlyRegister({
                     </dd>
                   </div>
                   <div>
-                    <dt>Worked</dt>
+                    <dt>Actual worked</dt>
                     <dd>{hours(day.minutes)}</dd>
                   </div>
+                  {(day.savedBasis
+                    ? day.snapshot?.regularPayableMinutes
+                    : day.entry?.regularPayableMinutes) !== undefined && (
+                    <div>
+                      <dt>Fixed regular payable</dt>
+                      <dd>
+                        {hours(
+                          (day.savedBasis
+                            ? day.snapshot?.regularPayableMinutes
+                            : day.entry?.regularPayableMinutes) ?? null,
+                        )}
+                      </dd>
+                    </div>
+                  )}
                   {day.savedBasis && (
                     <>
                       <div>

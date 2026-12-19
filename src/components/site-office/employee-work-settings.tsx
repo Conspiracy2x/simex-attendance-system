@@ -136,9 +136,11 @@ export function EmployeeWorkSettings({
                 onChange={(event) => {
                   const method = event.target.value as EmployeeWorkPolicy["method"];
                   setDraft(
-                    method === "fixed"
-                      ? { ...policy, method }
-                      : { method, overtime: policy.overtime },
+                    method === "fixed_pay"
+                      ? { ...policy, method, overtime: "manual" }
+                      : method === "fixed"
+                        ? { ...policy, method }
+                        : { method, overtime: policy.overtime },
                   );
                 }}
               >
@@ -150,9 +152,16 @@ export function EmployeeWorkSettings({
               </select>
             </Field>
           </div>
+          {policy.method === "fixed_pay" && (
+            <p className="text-sm text-muted-foreground">
+              A full present day counts as 8 payable hours and a half day as 4. Actual punches are
+              kept. Overtime requires approval. Use a monthly salary structure for these employees.
+            </p>
+          )}
           <Field label="Overtime" htmlFor="work-overtime">
             <select
               id="work-overtime"
+              disabled={policy.method === "fixed_pay"}
               className={inputClass}
               value={policy.overtime}
               onChange={(event) =>
@@ -166,7 +175,7 @@ export function EmployeeWorkSettings({
               <option value="manual">Manually Approved Overtime Only</option>
             </select>
           </Field>
-          {policy.method === "fixed" &&
+          {(policy.method === "fixed" || policy.method === "fixed_pay") &&
             (["day", "night"] as const).map((shift) => {
               const schedule = policy[shift];
               const setSchedule = (value: FixedSchedule) => setDraft({ ...policy, [shift]: value });
