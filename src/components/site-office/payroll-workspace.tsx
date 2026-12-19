@@ -1,3 +1,4 @@
+import { combinedWorkbook } from "@/lib/combined-workbook";
 import { loadMonthlyAttendance } from "@/lib/monthly-attendance";
 import { attendanceWorkbook, salaryWorkbook, type SalaryRecord } from "@/lib/monthly-workbooks";
 import { withPayroll } from "@/integrations/supabase/payroll-database";
@@ -642,32 +643,45 @@ export function PayrollWorkspace({
     }
   }
 
-  async function exportMonthlySalary() {
+  async function fetchSalaryExport() {
+    const rows: SalaryRecord[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const { data, error } = await withPayroll(supabase).rpc("monthly_salary_workbook", {
+        p_site: id,
+        p_month: period,
+        ...(after ? { p_after: after } : {}),
+      });
+      if (error) throw error;
+      const batch = data as unknown as (SalaryRecord & { id: string })[];
+      rows.push(...batch);
+      if (batch.length < 100) break;
+      const next = batch.at(-1)?.id;
+      if (!next || next === after) throw new Error("Salary export pagination did not advance.");
+      after = next;
+    }
+    const included = new Set(matchingWorkers.map((worker) => worker.id));
+    return rows.filter((row) => row.employee_id && included.has(row.employee_id));
+  }
+
+  async function exportMonthlySalary(combined = false) {
     if (busy || !permissions.includes("reports") || !permissions.includes("export") || !site)
       return;
     setBusy(true);
     setMessage("");
     try {
-      const rows: SalaryRecord[] = [];
-      let after: string | undefined;
-      for (;;) {
-        const { data, error } = await withPayroll(supabase).rpc("monthly_salary_workbook", {
-          p_site: id,
-          p_month: period,
-          ...(after ? { p_after: after } : {}),
-        });
-        if (error) throw error;
-        const page = data as unknown as (SalaryRecord & { id: string })[];
-        rows.push(...page);
-        if (page.length < 100) break;
-        after = page.at(-1)!.id;
+      if (combined) {
+        const [salary, attendance] = await Promise.all([
+          fetchSalaryExport(),
+          loadMonthlyAttendance(site, month, now),
+        ]);
+        await downloadReportWorkbook(
+          `SIMEX_Combined_${site.code}_${month}.xlsx`,
+          combinedWorkbook(site, month, now.date, matchingWorkers, attendance, salary),
+        );
+        return;
       }
-      if (tab === "payroll") {
-        const included = new Set(matchingWorkers.map((worker) => worker.id));
-        // The new export projection carries a stable employee ID, including after transfer.
-        const filtered = rows.filter((row) => row.employee_id && included.has(row.employee_id));
-        rows.splice(0, rows.length, ...filtered);
-      }
+      const rows = await fetchSalaryExport();
       if (!rows.length) {
         setMessage("No salary records to export for this location and month.");
         return;
@@ -1097,25 +1111,34 @@ export function PayrollWorkspace({
                 </select>
               </label>
               {tab === "payroll" && (
-                <Button
-                  variant="outline"
-                  disabled={busy || !directory.isSuccess || !matchingWorkers.length}
-                  onClick={() => void exportMonthlyAttendance()}
-                >
-                  Download Attendance Excel
-                </Button>
-              )}
-              {tab === "payroll" &&
-                permissions.includes("reports") &&
-                permissions.includes("export") && (
+                <div className="flex flex-wrap gap-2 sm:col-span-full">
                   <Button
                     variant="outline"
                     disabled={busy || !directory.isSuccess || !matchingWorkers.length}
-                    onClick={() => void exportMonthlySalary()}
+                    onClick={() => void exportMonthlyAttendance()}
                   >
-                    Download Salary Excel
+                    Download Attendance Excel
                   </Button>
-                )}
+                  {permissions.includes("reports") && permissions.includes("export") && (
+                    <>
+                      <Button
+                        variant="outline"
+                        disabled={busy || !directory.isSuccess || !matchingWorkers.length}
+                        onClick={() => void exportMonthlySalary()}
+                      >
+                        Download Salary Excel
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={busy || !directory.isSuccess || !matchingWorkers.length}
+                        onClick={() => void exportMonthlySalary(true)}
+                      >
+                        Download Combined Excel
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
               {tab === "payroll" && permissions.includes("generate") && rosterFilter === "all" && (
                 <Button
                   variant={employee ? "outline" : "default"}

@@ -52,6 +52,7 @@ export type SalaryRecord = {
     advance?: string;
     gross?: string;
     totalHours?: number | null;
+    effectiveOvertimeRate?: string | null;
     dailyHours?: (number | null)[];
     dailyEarnings?: (string | null)[];
     days?: {
@@ -59,6 +60,8 @@ export type SalaryRecord = {
       shiftType?: ShiftType | null;
       actualMinutes?: number | null;
       siteId?: string | null;
+      payableMinutes?: number | null;
+      eligibleOvertimeMinutes?: number | null;
       regularMinutes?: number | null;
       regularPayableMinutes?: number | null;
       additionalMinutes?: number | null;
@@ -94,7 +97,7 @@ function sum(values: (number | null)[]) {
   const known = values.filter((value): value is number => value !== null);
   return known.length ? known.reduce((total, value) => total + value, 0) : null;
 }
-const poisha = (value?: string | null) =>
+export const poisha = (value?: string | null) =>
   typeof value === "string" && /^-?\d{1,18}$/.test(value) ? BigInt(value) : null;
 const money = (value: bigint | null) => (value === null ? null : formatMoney(value));
 const sumMoney = (values: (string | null)[]) => {
@@ -131,6 +134,34 @@ export function recordedWorkMinutes(day: AttendanceDay | undefined) {
     : day.actualWorkMinutes === undefined
       ? day.regular + day.additional + day.overtime
       : day.actualWorkMinutes;
+}
+
+export function combinedDayBasis(
+  status: string | null,
+  calculation: SalaryRecord["calculation"] | null,
+  day: NonNullable<SalaryRecord["calculation"]["days"]>[number] | undefined,
+  dayIndex: number,
+) {
+  const earnings = savedDayEarnings(status, calculation, day, dayIndex);
+  const imported = calculation?.dailyHours?.[dayIndex];
+  const importedMinutes =
+    status === "historical" &&
+    typeof imported === "number" &&
+    Number.isFinite(imported) &&
+    imported >= 0 &&
+    imported <= 24
+      ? Math.round(imported * 60)
+      : null;
+  const hasSnapshot =
+    status === "historical"
+      ? earnings !== null || importedMinutes !== null
+      : !!day && (earnings !== null || day.actualMinutes != null || !!day.attendanceSource);
+  const minutes =
+    importedMinutes ??
+    (day && (day.actualMinutes || day.attendanceSource || day.approvedLeaveUnits || day.holiday)
+      ? (day.actualMinutes ?? null)
+      : null);
+  return { earnings, hasSnapshot, minutes };
 }
 
 function shiftDates(days: readonly { date: string; shiftType?: ShiftType | null }[]) {
@@ -242,6 +273,16 @@ export function attendanceWorkbook(
   };
 }
 
+export function savedAllowances(record: SalaryRecord) {
+  const { calculation: c, status } = record;
+  const total = poisha(c.allowances);
+  if (total !== null || status !== "historical") return total;
+  const entries = [c.food, c.mobile, c.other].map(poisha);
+  return entries.some((value) => value !== null)
+    ? entries.reduce<bigint>((total, value) => total + (value ?? 0n), 0n)
+    : null;
+}
+
 export function salaryWorkbook(
   site: ExportSite,
   month: string,
@@ -296,11 +337,7 @@ export function salaryWorkbook(
     const gross = poisha(c.gross),
       net = poisha(r.net);
     const paid = historical || r.status === "draft" ? null : poisha(r.paid);
-    const allowances =
-      poisha(c.allowances) ??
-      (historical && [c.food, c.mobile, c.other].some((v) => v != null)
-        ? [c.food, c.mobile, c.other].reduce((a, b) => a + (poisha(b) ?? 0n), 0n)
-        : null);
+    const allowances = savedAllowances(r);
     const minutes = historical
       ? c.totalHours != null
         ? Math.round(c.totalHours * 60)

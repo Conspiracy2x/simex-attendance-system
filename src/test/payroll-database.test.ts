@@ -2905,3 +2905,95 @@ it("preserves punches and validates fixed monthly attendance under the existing 
     [480, "840", "1260", 420, false],
   ]);
 });
+
+it("exports the saved combined payroll fields without expanding salary permissions or changing snapshots", async () => {
+  await db.exec("reset role");
+  await db.exec(
+    readFileSync("supabase/migrations/20261219140000_combined_payroll_workbook.sql", "utf8"),
+  );
+  const employee = "00000000-0000-4000-8000-000000001732";
+  const another = "00000000-0000-4000-8000-000000002201";
+  const period = "2021-12-01";
+  const calculation = {
+    advance: "100",
+    deductions: "100",
+    days: [
+      {
+        date: period,
+        status: "present",
+        attendanceSource: "live",
+        actualMinutes: 420,
+        regularMinutes: 480,
+        regularPayableMinutes: 480,
+        additionalMinutes: 0,
+        eligibleOvertimeMinutes: 0,
+        payableOvertimeMinutes: 0,
+        payableMinutes: 480,
+        regularEarnings: "1600",
+        overtimeEarnings: "0",
+        effectiveOvertimeRate: "300",
+        confidential: "must not appear",
+      },
+    ],
+  };
+  await db.query(
+    "update payroll_private.liabilities set calculation=$3 where employee_id=$1 and month=$2",
+    [employee, period, JSON.stringify(calculation)],
+  );
+  await db.query(
+    `insert into payroll_private.liabilities(employee_id,site_id,month,status,input_hash,calculation,net,actor,scope_sites)
+     values ($1,$2,$3,'historical','combined-test','{"dailyHours":[7,null,0],"dailyEarnings":["700",null,"0"]}',700,$4,array[$2]::uuid[])`,
+    [another, site, period, developer],
+  );
+  const exportAt = (location: string) =>
+    query("select public.monthly_salary_workbook($1,$2) as value", [location, period]);
+  await role(developer);
+  expect(await exportAt(site)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        employee_id: employee,
+        calculation: expect.objectContaining({
+          effectiveOvertimeRate: "300",
+          days: [
+            expect.objectContaining({
+              actualMinutes: 420,
+              payableMinutes: 480,
+              regularPayableMinutes: 480,
+            }),
+          ],
+        }),
+      }),
+      expect.objectContaining({
+        employee_id: another,
+        calculation: expect.objectContaining({ dailyHours: [7, null, 0] }),
+      }),
+    ]),
+  );
+  expect(JSON.stringify(await exportAt(site))).not.toContain("confidential");
+  expect(await exportAt(otherSite)).toEqual([]);
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view','reports','export']::text[],null) as value",
+    [site, manager],
+  );
+  await role(manager);
+  expect(await exportAt(site)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ employee_id: another })]),
+  );
+  expect(await exportAt(site)).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ employee_id: employee })]),
+  );
+  await role(developer);
+  await query(
+    "select public.manage_work_location_permissions($1,$2,array['view','reports']::text[],null) as value",
+    [site, manager],
+  );
+  await role(manager);
+  await expect(exportAt(site)).rejects.toThrow(/Payroll access denied/);
+  await db.exec("reset role");
+  expect(
+    await query(
+      "select calculation as value from payroll_private.liabilities where employee_id=$1 and month=$2",
+      [employee, period],
+    ),
+  ).toEqual(calculation);
+});
