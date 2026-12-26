@@ -36,6 +36,7 @@ export async function downloadPayrollTemplate(mode: "structures" | "historical")
       : [
           "Enter the category and method. Enter a custom basis when the method is Custom.",
           "Enter basic salary, standard hours and salary days. Leave optional rates blank to use the derived rate or approved policy.",
+          "Overtime Eligible is optional. Enter Yes or No from 2026-12-26 onward, or leave blank to keep the current setting.",
           "Enter the effective date as text in YYYY-MM-DD format. Review allowance frequency when importing.",
         ]),
   ];

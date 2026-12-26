@@ -9,6 +9,7 @@ import {
   salaryRates,
   type SalaryRevision,
 } from "@/lib/payroll/presentation";
+import type { SalaryEligibility } from "@/lib/payroll/api";
 import type { Site } from "@/lib/site-office";
 import { MonthlyRegister } from "./monthly-register";
 import { PayrollStatus } from "./payroll-presentation";
@@ -238,6 +239,7 @@ export function SalaryRegister({
   teamNames,
   location,
   structures,
+  eligibility,
   monthly,
   onEmployee,
 }: {
@@ -245,6 +247,7 @@ export function SalaryRegister({
   teamNames: ReadonlyMap<string, string>;
   location: string;
   structures: boolean;
+  eligibility?: Record<string, SalaryEligibility | null>;
   monthly?: { site: Site; month: string; allWorkers: SalaryRegisterWorker[] };
   onEmployee: (id: string) => void;
 }) {
@@ -276,7 +279,34 @@ export function SalaryRegister({
         locationGroup,
       ]
     : [...monthlyGroups, employeeGroup];
-  const defaults = structures ? employeeDefaults : monthlyDefaults;
+  const defaults =
+    structures && eligibility
+      ? [
+          ...employeeDefaults.map((column) =>
+            column.key !== "method"
+              ? column
+              : {
+                  ...column,
+                  cell: (worker: SalaryRegisterWorker) => {
+                    const decision = eligibility[worker.id];
+                    return decision
+                      ? decision.eligible
+                        ? "Hourly salary"
+                        : "Fixed monthly salary"
+                      : column.cell(worker);
+                  },
+                },
+          ),
+          {
+            key: "eligibility",
+            title: "Overtime eligible",
+            cell: ({ id }: SalaryRegisterWorker) =>
+              eligibility[id] ? (eligibility[id]?.eligible ? "Yes" : "No") : "Needs configuration",
+          },
+        ]
+      : structures
+        ? employeeDefaults
+        : monthlyDefaults;
   const optional = groups.flatMap((group) =>
     group.columns.filter(({ key }) => visible.includes(key)),
   );

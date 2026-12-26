@@ -17,6 +17,9 @@ import {
   requestPartialSalaryImport,
   requestPayroll,
   requestPayrollRegister,
+  requestSalaryEligibility,
+  type SalaryEligibility,
+  useEligibilityHistory,
   usePayrollAccess,
   usePayrollScope,
 } from "@/lib/payroll/api";
@@ -33,8 +36,9 @@ import { HistoricalAttendanceLink } from "./historical-attendance-link";
 import { Control, GrantForm, PayrollActionDialog, StructureForm } from "./payroll-forms";
 import { PayrollImport, type NewImportEmployee } from "./payroll-import";
 import { PayrollPolicies } from "./payroll-policies";
-import { DailyPayroll, PayrollFigures } from "./payroll-presentation";
+import { DailyPayroll, PayrollFigures, SalaryPeriods } from "./payroll-presentation";
 import { Empty, Notice, PageTitle, Stat, inputClass } from "./ui";
+import { EligibilityEditor, EligibilityHistory, FixedAbsenceReview } from "./salary-eligibility";
 import { SalaryRegister, type SalaryRegisterWorker as Employee } from "./salary-register";
 
 type PayrollSection = "overview" | "employees" | "payroll" | "reports" | "settings";
@@ -66,6 +70,9 @@ type Liability = {
     allowances?: string;
     deductions?: string;
     gross?: string;
+    fixedEarnings?: string;
+    hourlyEarnings?: string;
+    unauthorizedDeductions?: string;
     days?: Record<string, string | number>[];
   };
 };
@@ -211,6 +218,7 @@ export function PayrollWorkspace({
   const [team, setTeam] = useState("");
   const [category, setCategory] = useState("");
   const [tab, setTab] = useState<PayrollSection>("payroll");
+  const [eligibilityFilter, setEligibilityFilter] = useState("all");
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>("all");
   const [employeePanel, setEmployeePanel] = useState<"roster" | "import">("roster");
   const [paymentShortcut, setPaymentShortcut] = useState(false);
@@ -234,6 +242,26 @@ export function PayrollWorkspace({
   const showsRoster = tab === "payroll" || (tab === "employees" && employeePanel === "roster");
   const showImport = tab === "employees" && employeePanel === "import";
   const hasReports = permissions.includes("reports");
+  const eligibility = useQuery({
+    queryKey: [...scope, "salaryEligibility", now.date],
+    queryFn: () =>
+      requestSalaryEligibility<Record<string, SalaryEligibility | null>>(id, "list", {
+        effectiveFrom: now.date,
+      }),
+    enabled: canView && showsRoster,
+    gcTime: 0,
+    retry: false,
+  });
+  const eligibilityHistory = useEligibilityHistory(
+    id,
+    employee ?? "",
+    canView && !!employee && tab === "employees",
+  );
+  const fullRoster =
+    tab === "payroll" ||
+    rosterFilter !== "all" ||
+    eligibilityFilter !== "all" ||
+    (tab === "employees" && permissions.includes("structures"));
   const directory = useQuery({
     queryKey: [...scope, "monthDirectory", period],
     queryFn: async () => {
@@ -248,9 +276,7 @@ export function PayrollWorkspace({
         if (response.workers.length < 100) return all;
       }
     },
-    enabled:
-      canView &&
-      (tab === "overview" || tab === "payroll" || (showsRoster && rosterFilter !== "all")),
+    enabled: canView && (tab === "overview" || (showsRoster && fullRoster)),
     staleTime: 30_000,
     gcTime: 0,
   });
@@ -287,7 +313,7 @@ export function PayrollWorkspace({
         ...(team ? { p_team: team } : {}),
         ...(category ? { p_category: category } : {}),
       }),
-    enabled: canView && showsRoster && tab !== "payroll" && rosterFilter === "all",
+    enabled: canView && showsRoster && !fullRoster,
     gcTime: 0,
   });
   const teams = useQuery({
@@ -416,6 +442,13 @@ export function PayrollWorkspace({
         return false;
       if (team && item.team_id !== team) return false;
       if (category && item.category !== category) return false;
+      const flag = eligibility.data?.[item.id]?.eligible;
+      if (
+        eligibilityFilter !== "all" &&
+        (!eligibility.isSuccess ||
+          (eligibilityFilter === "review" ? flag != null : flag !== (eligibilityFilter === "yes")))
+      )
+        return false;
       if (rosterFilter === "all") return true;
       if (rosterFilter === "missing") return item.category === null;
       if (rosterFilter === "configured") return item.category !== null;
@@ -426,15 +459,22 @@ export function PayrollWorkspace({
         return ["approved", "partially_paid", "paid"].includes(item.status ?? "");
       return item.status === rosterFilter;
     });
-  }, [directory.data, search, team, category, rosterFilter]);
+  }, [
+    directory.data,
+    search,
+    team,
+    category,
+    rosterFilter,
+    eligibilityFilter,
+    eligibility.data,
+    eligibility.isSuccess,
+  ]);
   const visibleWorkers = useMemo(
     () =>
-      tab !== "payroll" && rosterFilter === "all"
-        ? workers.data?.workers
-        : matchingWorkers.slice(page * 100, (page + 1) * 100),
-    [tab, rosterFilter, workers.data?.workers, matchingWorkers, page],
+      !fullRoster ? workers.data?.workers : matchingWorkers.slice(page * 100, (page + 1) * 100),
+    [fullRoster, workers.data?.workers, matchingWorkers, page],
   );
-  const rosterQuery = tab !== "payroll" && rosterFilter === "all" ? workers : directory;
+  const rosterQuery = !fullRoster ? workers : directory;
   const worker =
     workers.data?.workers.find((item) => item.id === employee) ??
     directoryWorkers.find((item) => item.id === employee);
@@ -1052,6 +1092,35 @@ export function PayrollWorkspace({
                 }}
               />
             </label>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="grid gap-1 text-sm">
+                Overtime eligibility
+                <select
+                  className={inputClass}
+                  value={eligibilityFilter}
+                  disabled={!eligibility.isSuccess}
+                  onChange={(event) => {
+                    setEligibilityFilter(event.target.value);
+                    setPage(0);
+                  }}
+                >
+                  <option value="all">All employees</option>
+                  <option value="review">Needs configuration</option>
+                  <option value="yes">Yes · hourly salary</option>
+                  <option value="no">No · fixed monthly salary</option>
+                </select>
+              </label>
+              {tab === "employees" && permissions.includes("structures") && (
+                <EligibilityEditor
+                  key={id}
+                  site={id}
+                  today={now.date}
+                  employees={matchingWorkers}
+                  bulk
+                />
+              )}
+            </div>
+            <Alert error={eligibility.error} />
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-[repeat(3,minmax(0,1fr))_auto] xl:items-end">
               <label className="grid min-w-0 gap-1 text-sm">
                 Team
@@ -1166,6 +1235,7 @@ export function PayrollWorkspace({
                   teamNames={new Map(teams.data?.map(({ id, name }) => [id, name]))}
                   location={site?.name ?? ""}
                   structures={tab === "employees"}
+                  {...(eligibility.data ? { eligibility: eligibility.data } : {})}
                   {...(tab === "payroll" && site
                     ? { monthly: { site, month, allWorkers: matchingWorkers } }
                     : {})}
@@ -1183,7 +1253,7 @@ export function PayrollWorkspace({
                   <Button
                     variant="outline"
                     disabled={
-                      tab !== "payroll" && rosterFilter === "all"
+                      !fullRoster
                         ? (visibleWorkers?.length ?? 0) < 100
                         : (page + 1) * 100 >= matchingWorkers.length
                     }
@@ -1307,6 +1377,27 @@ export function PayrollWorkspace({
                                   ])}
                                 />
                               </details>
+                              {current.calculation.fixedEarnings !== undefined && (
+                                <PayrollFigures
+                                  items={[
+                                    [
+                                      "Fixed salary portion",
+                                      money(current.calculation.fixedEarnings),
+                                    ],
+                                    [
+                                      "Hourly earnings before overtime",
+                                      money(current.calculation.hourlyEarnings),
+                                    ],
+                                    [
+                                      "Unauthorized absence deductions",
+                                      money(current.calculation.unauthorizedDeductions),
+                                    ],
+                                  ]}
+                                />
+                              )}
+                              {current.calculation.days && (
+                                <SalaryPeriods days={current.calculation.days} />
+                              )}
                               {draftOutdated && (
                                 <Notice tone="warn">
                                   Attendance or salary inputs changed since this draft was saved.
@@ -1420,6 +1511,36 @@ export function PayrollWorkspace({
                               </Button>
                             ))}
                         </div>
+                        {tab === "employees" && (
+                          <div className="grid gap-2 rounded-lg border p-3">
+                            <Alert error={eligibilityHistory.error} />
+                            {eligibilityHistory.data && (
+                              <EligibilityHistory
+                                versions={eligibilityHistory.data}
+                                today={now.date}
+                              />
+                            )}
+                            {permissions.includes("structures") && (
+                              <div>
+                                <EligibilityEditor
+                                  key={employee}
+                                  site={id}
+                                  today={now.date}
+                                  employees={[{ id: employee, full_name: "", employee_code: "" }]}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {tab === "payroll" && (
+                          <FixedAbsenceReview
+                            key={`${id}-${employee}-${period}`}
+                            site={id}
+                            employee={employee}
+                            month={period}
+                            canReview={permissions.includes("adjustments") && (!current || draft)}
+                          />
+                        )}
                         {tab === "employees" && permissions.includes("structures") && (
                           <StructureForm
                             key={employee}

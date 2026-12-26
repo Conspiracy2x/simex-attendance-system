@@ -25,7 +25,7 @@ export function nightScheduleValid(schedule: NightShiftSchedule) {
     end < 720 &&
     breakStart !== start &&
     breakEnd !== end &&
-    nightOffset(breakStart, start) < nightOffset(breakEnd, start) &&
+    nightOffset(breakStart, start) <= nightOffset(breakEnd, start) &&
     nightOffset(breakEnd, start) < nightOffset(end, start)
   );
 }
@@ -46,7 +46,7 @@ export function shiftPolicy(policy: Policy, shift: ShiftType): Policy {
   const end = nightOffset(toMinutes(schedule.end), start);
   return {
     ...policy,
-    breakPaid: policy.nightBreakPaid === true,
+    breakPaid: policy.nightBreakPaid === true || firstEnd === secondStart,
     morningOpen: clockOffset(start - 30),
     morningStart: clockOffset(start),
     morningEnd: clockOffset(firstEnd),

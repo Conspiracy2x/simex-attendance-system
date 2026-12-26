@@ -67,6 +67,7 @@ function structureCandidate(row: StructureRow): Candidate {
       customBasis: row.customBasis || null,
       effectiveFrom: row.effectiveDate,
       monthlyBasic: encode(row.monthlyBasic),
+      ...(row.overtimeEligible === null ? {} : { overtimeEligible: row.overtimeEligible }),
       monthlyMinutes: row.monthlyMinutes,
       salaryDays: row.salaryDays,
       standardDailyMinutes: row.standardDailyMinutes,
@@ -111,6 +112,12 @@ function structureFields(candidate: Candidate): Record<StructureHeader, string> 
     "Mobile Allowance": money(allowance("Mobile")),
     "Other Allowance": money(allowance("Other")),
     "Effective Date": String(payload["effectiveFrom"] ?? ""),
+    "Overtime Eligible":
+      typeof payload["overtimeEligible"] === "boolean"
+        ? payload["overtimeEligible"]
+          ? "Yes"
+          : "No"
+        : "",
   };
 }
 

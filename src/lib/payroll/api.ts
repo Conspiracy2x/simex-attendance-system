@@ -30,6 +30,22 @@ export async function requestPayroll<T>(site: string, operation: string, payload
   return data as unknown as T;
 }
 
+export type SalaryEligibility = { eligible: boolean; effectiveFrom: string };
+
+export async function requestSalaryEligibility<T>(
+  site: string,
+  action: string,
+  payload: Json = {},
+) {
+  const { data, error } = await withPayroll(supabase).rpc("salary_eligibility_request", {
+    p_site: site,
+    p_action: action,
+    p_payload: payload,
+  });
+  if (error) throw new Error(error.message);
+  return data as unknown as T;
+}
+
 export async function requestPayrollRegister<T>(args: {
   p_site: string;
   p_month: string;
@@ -86,4 +102,16 @@ export function usePayrollAccess() {
 export function usePayrollScope() {
   const { access, site } = useSiteOffice();
   return ["payroll", access.userId, site?.id] as const;
+}
+
+export function useEligibilityHistory(site: string, employee: string, enabled: boolean) {
+  const scope = usePayrollScope();
+  return useQuery({
+    queryKey: [...scope, site, "eligibilityHistory", employee],
+    queryFn: () =>
+      requestSalaryEligibility<SalaryEligibility[]>(site, "history", { employeeId: employee }),
+    enabled,
+    gcTime: 0,
+    retry: false,
+  });
 }

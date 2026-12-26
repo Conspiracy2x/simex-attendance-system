@@ -53,7 +53,12 @@ export interface PayrollPolicy {
   payHolidays: boolean;
 }
 
+export const SALARY_ELIGIBILITY_START = "2026-12-26";
+
 export interface PayrollDayInput {
+  salaryEligibility?: { eligible: boolean; effectiveFrom: string } | null;
+  fixedAbsenceConfirmed?: boolean;
+  absenceDecision?: { status: "deduct" | "waive"; amount: string } | null;
   date: string;
   shiftType?: ShiftType;
   events: DayEvents;
@@ -140,16 +145,23 @@ export function calculatePayroll(input: {
         return [];
       }
       seenDates.add(date);
+      const eligibility = date >= SALARY_ELIGIBILITY_START ? day.salaryEligibility : undefined;
+      if (eligibility === null) {
+        issues.push(`${date}: configure this employee’s overtime eligibility before finalizing.`);
+        return [];
+      }
+      const fixedSalary = eligibility?.eligible === false;
+      const hourlySalary = eligibility?.eligible === true;
       const policy = day.payrollPolicy ?? input.policy;
       if (!policy.confirmed) issues.push("Payroll policy requires management confirmation.");
       const isNight = day.shiftType === "night" || day.historical?.shiftType === "night";
       const work = day.workPolicy;
-      const fixed = work?.method === "fixed";
-      const fixedPay = work?.method === "fixed_pay";
-      const recorded = work?.method === "recorded";
+      const fixed = !eligibility && work?.method === "fixed";
+      const fixedPay = !eligibility && work?.method === "fixed_pay";
+      const recorded = !eligibility && work?.method === "recorded";
       const manual = fixedPay || work?.overtime === "manual";
       const normalRateOvertime =
-        !!work || isNight || day.attendancePolicy.normalRateOvertime === true;
+        hourlySalary || !!work || isNight || day.attendancePolicy.normalRateOvertime === true;
       const rate = normalRateOvertime
         ? { kind: "multiplier" as const, basisPoints: 10_000 }
         : policy.overtime.rate;
@@ -166,7 +178,13 @@ export function calculatePayroll(input: {
         return [];
       }
       previousSalary = salary;
-      const basis = salary.method === "custom" ? salary.customBasis : salary.method;
+      const basis = fixedSalary
+        ? "monthly"
+        : hourlySalary
+          ? "hourly"
+          : salary.method === "custom"
+            ? salary.customBasis
+            : salary.method;
       if (fixedPay && basis !== "monthly") {
         issues.push(`${date}: fixed monthly salary requires a monthly salary structure.`);
         return [];
@@ -206,12 +224,13 @@ export function calculatePayroll(input: {
               ai: events.ai === null ? null : events.ai % 1440,
               fo: events.fo === null ? null : events.fo % 1440,
             });
-      const fixedActual = fixedPay
-        ? fixedPayPunches(
-            actualPunches,
-            historical?.punches?.breakMinutes ?? historical?.breakMinutes,
-          )
-        : null;
+      const fixedActual =
+        fixedPay || (fixedSalary && work?.method === "fixed_pay")
+          ? fixedPayPunches(
+              actualPunches,
+              historical?.punches?.breakMinutes ?? historical?.breakMinutes,
+            )
+          : null;
       const validTimes = (
         workbookValidated || (fixedPay && historical)
           ? []
@@ -220,9 +239,9 @@ export function calculatePayroll(input: {
       if (
         validTimes.some((value) => !quantity(value, 0, isNight ? 2_879 : 1_440)) ||
         validTimes.some((value, i) => i > 0 && value < validTimes[i - 1]!) ||
-        attendance.missing.length ||
+        (!fixedSalary && attendance.missing.length) ||
         fixedActual?.invalid ||
-        (!fixedPay && !recorded && attendance.exceedsMax) ||
+        (!fixedSalary && !fixedPay && !recorded && attendance.exceedsMax) ||
         (!fixedPay &&
           day.historical?.punches &&
           "oi" in day.historical.punches &&
@@ -264,49 +283,57 @@ export function calculatePayroll(input: {
           : recorded
             ? 0
             : Math.min(actualMinutes, attendance.overtime);
-      const approval =
-        (work?.overtime === "automatic"
-          ? undefined
-          : manual && !day.overtimeApproval?.reason
+      const approval = hourlySalary
+        ? day.overtimeApproval
+        : ((work?.overtime === "automatic"
             ? undefined
-            : day.overtimeApproval) ??
-        (!manual && historical?.overtimeReviewed
-          ? { status: "approved", minutes: historical.overtimeMinutes }
-          : undefined);
+            : manual && !day.overtimeApproval?.reason
+              ? undefined
+              : day.overtimeApproval) ??
+          (!manual && historical?.overtimeReviewed
+            ? { status: "approved", minutes: historical.overtimeMinutes }
+            : undefined));
       const shiftApproval = isNight || (historical?.source === "excel" && !!historical.shiftType);
-      const overtimeNeedsApproval = work
-        ? manual
-        : shiftApproval ||
-          policy.overtime.approvalRequired ||
-          policy.overtime.eligibility === "approved_minutes";
-      const upper = fixedPay
-        ? Math.min(eligibleOvertimeMinutes, fixedActual?.minutes ?? (historical ? 1440 : 0))
-        : manual && recorded && !historical
-          ? actualMinutes
-          : work || shiftApproval || policy.overtime.eligibility === "attendance_policy"
-            ? eligibleOvertimeMinutes
-            : actualMinutes;
+      const overtimeNeedsApproval =
+        hourlySalary ||
+        (work
+          ? manual
+          : shiftApproval ||
+            policy.overtime.approvalRequired ||
+            policy.overtime.eligibility === "approved_minutes");
+      const upper = hourlySalary
+        ? eligibleOvertimeMinutes
+        : fixedPay
+          ? Math.min(eligibleOvertimeMinutes, fixedActual?.minutes ?? (historical ? 1440 : 0))
+          : manual && recorded && !historical
+            ? actualMinutes
+            : work || shiftApproval || policy.overtime.eligibility === "attendance_policy"
+              ? eligibleOvertimeMinutes
+              : actualMinutes;
       const approvedForPay = approval?.status === "approved" ? approval.minutes : 0;
-      if (!quantity(approvedForPay, 0, upper))
+      if (!fixedSalary && !quantity(approvedForPay, 0, upper))
         issues.push(`${date}: overtime approval exceeds eligible work.`);
       if (
-        (manual
-          ? !!historical
-          : !work &&
-            (shiftApproval ||
-              policy.overtime.approvalRequired ||
-              (historical && policy.overtime.eligibility === "approved_minutes"))) &&
+        !fixedSalary &&
+        (hourlySalary ||
+          (manual
+            ? !!historical
+            : !work &&
+              (shiftApproval ||
+                policy.overtime.approvalRequired ||
+                (historical && policy.overtime.eligibility === "approved_minutes")))) &&
         eligibleOvertimeMinutes > 0 &&
         !approval
       )
         issues.push(`${date}: overtime approval is pending.`);
-      const payableOvertimeMinutes = !overtimeValid
-        ? 0
-        : overtimeNeedsApproval
-          ? quantity(approvedForPay, 0, upper)
-            ? approvedForPay
-            : 0
-          : eligibleOvertimeMinutes;
+      const payableOvertimeMinutes =
+        fixedSalary || !overtimeValid
+          ? 0
+          : overtimeNeedsApproval
+            ? quantity(approvedForPay, 0, upper)
+              ? approvedForPay
+              : 0
+            : eligibleOvertimeMinutes;
 
       const nonRegularMinutes = Math.max(
         (historical?.additionalMinutes ?? attendance.additional ?? 0) + eligibleOvertimeMinutes,
@@ -346,16 +373,22 @@ export function calculatePayroll(input: {
                   )
                 : 0);
       const creditMinutes = roundRatio(BigInt((leaveCredit + holidayCredit) * dailyPayable), 2n);
-      const payableMinutes = BigInt(regularPayableMinutes) + creditMinutes;
+      const payableMinutes = fixedSalary
+        ? 0n
+        : hourlySalary
+          ? BigInt(Math.max(0, regularMinutes) + additionalMinutes)
+          : BigInt(regularPayableMinutes) + creditMinutes;
       const absentUnits =
         context.workingDay && day.absenceConfirmed !== false ? 2 - workedUnits - leaveCredit : 0;
-      const hourlyNumerator = salary.hourlyRate ?? salary.monthlyBasic * 60n;
+      const hourlyNumerator = hourlySalary
+        ? salary.monthlyBasic * 60n
+        : (salary.hourlyRate ?? salary.monthlyBasic * 60n);
       const hourlyDenominator =
-        salary.hourlyRate === undefined ? BigInt(salary.monthlyMinutes) : 1n;
+        hourlySalary || salary.hourlyRate === undefined ? BigInt(salary.monthlyMinutes) : 1n;
       const dailyNumerator = salary.dailyRate ?? salary.monthlyBasic;
       const dailyDenominator = salary.dailyRate === undefined ? BigInt(salary.salaryDays) : 1n;
-      const key = JSON.stringify([salary.id]);
-      const overtimeKey = JSON.stringify([salary.id, policy.versionId, normalRateOvertime]);
+      const key = JSON.stringify(eligibility ? [salary.id, basis] : [salary.id]);
+      const overtimeKey = JSON.stringify([key, policy.versionId, normalRateOvertime]);
       let regularEarnings: Money;
       switch (basis) {
         case "monthly":
@@ -378,8 +411,15 @@ export function calculatePayroll(input: {
           );
           break;
       }
-      const absenceDeduction =
-        basis === "monthly"
+      const unauthorized = fixedSalary && !context.leave && (day.fixedAbsenceConfirmed ?? false);
+      const decision = day.absenceDecision;
+      if (unauthorized && !decision)
+        issues.push(`${date}: review this unauthorized absence before finalizing.`);
+      const unauthorizedDeduction =
+        unauthorized && decision?.status === "deduct" ? BigInt(decision.amount) : 0n;
+      const absenceDeduction = fixedSalary
+        ? unauthorizedDeduction
+        : basis === "monthly"
           ? round(`${key}:absence`, dailyNumerator * BigInt(absentUnits), dailyDenominator * 2n)
           : 0n;
       const overtimeOverride = normalRateOvertime
@@ -418,6 +458,29 @@ export function calculatePayroll(input: {
       return [
         {
           date,
+          ...(eligibility
+            ? {
+                salaryMethod: basis,
+                overtimeEligible: eligibility.eligible,
+                salaryEligibilityFrom: eligibility.effectiveFrom,
+                monthlyBasic: salary.monthlyBasic,
+                ...(hourlySalary ? { standardMonthlyMinutes: salary.monthlyMinutes } : {}),
+                fixedEarnings: fixedSalary ? regularEarnings : 0n,
+                hourlyEarnings: hourlySalary ? regularEarnings : 0n,
+                nonPayableExtraMinutes:
+                  eligibleOvertimeMinutes -
+                  payableOvertimeMinutes +
+                  (fixedSalary ? additionalMinutes : 0),
+                ...(eligibleOvertimeMinutes > 0
+                  ? {
+                      overtimeReviewStatus: fixedSalary
+                        ? "not payable"
+                        : (approval?.status ?? "pending"),
+                    }
+                  : {}),
+                unauthorizedDeduction,
+              }
+            : {}),
           salaryVersionId: salary.id,
           siteId: day.siteId,
           payrollPolicyId: policy.versionId,
@@ -430,9 +493,15 @@ export function calculatePayroll(input: {
             : validTimes.length
               ? { attendanceSource: "live" }
               : {}),
-          actualMinutes: fixedPay
-            ? (fixedActual?.minutes ?? (fixedPayMinutes(status) ? null : 0))
-            : actualMinutes,
+          actualMinutes:
+            fixedPay || (fixedSalary && work?.method === "fixed_pay")
+              ? (fixedActual?.minutes ?? (fixedPayMinutes(status) ? null : 0))
+              : fixedSalary &&
+                  historical &&
+                  !historical.punches &&
+                  (status === "present" || status === "half_day")
+                ? null
+                : actualMinutes,
           regularMinutes,
           ...(fixedPay ? { regularPayableMinutes } : {}),
           additionalMinutes,
@@ -473,6 +542,14 @@ export function calculatePayroll(input: {
     (sum, day) => sum + day.allowances.reduce((subtotal, item) => subtotal + item.amount, 0n),
     0n,
   );
+  const fixedEarnings = days.reduce((sum, day) => sum + (day.fixedEarnings ?? 0n), 0n);
+  const hourlyEarnings = days.reduce((sum, day) => sum + (day.hourlyEarnings ?? 0n), 0n);
+  const unauthorizedDeductions = days.reduce(
+    (sum, day) => sum + (day.unauthorizedDeduction ?? 0n),
+    0n,
+  );
+  if (unauthorizedDeductions > fixedEarnings)
+    issues.push("Unauthorized absence deductions exceed the prorated fixed salary.");
   let deductions = days.reduce((sum, day) => sum + day.absenceDeduction, 0n);
   let advance = 0n;
   const seenAdjustments = new Set<string>();
@@ -497,6 +574,9 @@ export function calculatePayroll(input: {
     overtime,
     allowances,
     deductions,
+    ...(days.some((day) => day.salaryMethod !== undefined)
+      ? { fixedEarnings, hourlyEarnings, unauthorizedDeductions }
+      : {}),
     advance,
     gross,
     net,

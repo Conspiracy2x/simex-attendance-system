@@ -132,7 +132,7 @@ function BreakPayField({
 
 function SettingsView({ site }: { site: Site }) {
   const queryClient = useQueryClient();
-  const [policy, setPolicy] = useState<Policy>(() => resolvePolicy(site.policy));
+  const [draftPolicy, setDraftPolicy] = useState<Policy | null>(null);
   const today = dhakaNow().date;
   const [effective, setEffective] = useState(today);
   const [busy, setBusy] = useState(false);
@@ -149,6 +149,10 @@ function SettingsView({ site }: { site: Site }) {
           .limit(20),
       ),
   });
+  const savedVersion = versions.data?.find((version) => version.effective_from <= effective);
+  const policy = draftPolicy ?? resolvePolicy(savedVersion?.policy ?? site.policy);
+  const setPolicy = (update: (current: Policy) => Policy) =>
+    setDraftPolicy((current) => update(current ?? policy));
   const save = async () => {
     if (policy.nightShift && !nightScheduleValid(policy.nightShift))
       return void toast.error(
@@ -198,8 +202,7 @@ function SettingsView({ site }: { site: Site }) {
           onChange={(event) => {
             const date = event.target.value;
             setEffective(date);
-            const previous = versions.data?.find((version) => version.effective_from <= date);
-            setPolicy(resolvePolicy(date === today ? site.policy : (previous?.policy ?? {})));
+            setDraftPolicy(null);
           }}
         />
       </Field>
@@ -254,7 +257,14 @@ function SettingsView({ site }: { site: Site }) {
                 onChange={(value) =>
                   setPolicy((p) => ({
                     ...p,
-                    nightShift: { ...savedNight(p), [key]: value },
+                    nightShift: {
+                      ...savedNight(p),
+                      [key]: value,
+                      ...(savedNight(p).breakStart === savedNight(p).breakEnd &&
+                      (key === "breakStart" || key === "breakEnd")
+                        ? { breakStart: value, breakEnd: value }
+                        : {}),
+                    },
                   }))
                 }
               />
@@ -262,13 +272,42 @@ function SettingsView({ site }: { site: Site }) {
           ))}
         </div>
         <div className="mt-3 max-w-xs">
-          <BreakPayField
-            shift="Night"
-            paid={policy.nightBreakPaid === true}
-            onChange={(paid) =>
-              setPolicy((p) => ({ ...p, nightShift: savedNight(p), nightBreakPaid: paid }))
-            }
-          />
+          <label className="grid gap-1 text-sm" htmlFor="night-break-policy">
+            Night Shift break
+            <select
+              id="night-break-policy"
+              className="h-10 rounded-md border bg-background px-3"
+              value={
+                savedNight(policy).breakStart === savedNight(policy).breakEnd
+                  ? "none"
+                  : policy.nightBreakPaid
+                    ? "paid"
+                    : "unpaid"
+              }
+              onChange={(event) => {
+                const kind = event.target.value;
+                setPolicy((current) => {
+                  const schedule = savedNight(current);
+                  return {
+                    ...current,
+                    nightBreakPaid: kind !== "unpaid",
+                    nightShift: {
+                      ...schedule,
+                      ...(kind === "none"
+                        ? { breakEnd: schedule.breakStart }
+                        : schedule.breakEnd === schedule.breakStart
+                          ? { breakStart: "00:00", breakEnd: "01:00" }
+                          : {}),
+                    },
+                  };
+                });
+              }}
+            >
+              <option value="none">No break</option>
+              <option value="paid">Paid break</option>
+              <option value="unpaid">Unpaid break</option>
+            </select>
+          </label>
         </div>
         <p className="mt-3 text-sm text-muted-foreground">
           Paid breaks count toward regular hours. Overtime starts at the Night Shift end time.
