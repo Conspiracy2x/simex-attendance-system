@@ -1306,13 +1306,21 @@ it("imports completed workdays this month without opening today's live attendanc
     overtimeReviewed: false,
   });
   const draft = await store(false, null, inputs, { worker: a, site, month: period.recentMonth });
-  expect(draft.calculation.days.find((day) => day.date === period.recent)).toMatchObject({
-    attendanceSource: "historical",
-    actualMinutes: 530,
-    regularMinutes: 480,
-    payableOvertimeMinutes: 0,
-  });
-  expect(draft.calculation.issues).toContain(`${period.recent}: overtime approval is pending.`);
+  // This fixture intentionally runs before salary eligibility is installed.
+  if (period.recent >= "2026-12-26") {
+    expect(draft.calculation.days.find((day) => day.date === period.recent)).toBeUndefined();
+    expect(
+      draft.calculation.issues.some((issue) => issue.toLowerCase().includes("eligibility")),
+    ).toBe(true);
+  } else {
+    expect(draft.calculation.days.find((day) => day.date === period.recent)).toMatchObject({
+      attendanceSource: "historical",
+      actualMinutes: 530,
+      regularMinutes: 480,
+      payableOvertimeMinutes: 0,
+    });
+    expect(draft.calculation.issues).toContain(`${period.recent}: overtime approval is pending.`);
+  }
   await db.exec("reset role");
   const preserved = await query<unknown>(
     `select jsonb_build_object('source',source,'reviewedBy',reviewed_by,'overtimeReviewed',overtime_reviewed,
@@ -3014,9 +3022,35 @@ it("applies salary eligibility on an isolated upgraded schema and prevents acces
       migration.split("_")[0],
     ]);
   }
-  await db.exec(readFileSync(`${rollout}/01-preflight.sql`, "utf8"));
+  const queryDefinition =
+    "select pg_get_functiondef('payroll_private.calculation_inputs(uuid,uuid,uuid,date,payroll_private.capability)'::regprocedure) as value";
+  const originalInputs = await query<string>(queryDefinition);
+  // The installed Night Shift query remains in place. Different indentation
+  // at its historical CASE must not prevent the migration from running.
+  const priorBoundary = "limit 1),'{}') || case\n      when hi.id is null";
+  expect(originalInputs).toContain(priorBoundary);
+  const installedInputs = originalInputs.replace(
+    priorBoundary,
+    "limit 1),'{}') || case\n\twhen hi.id is null",
+  );
+  await db.exec(
+    installedInputs.replace("(now() at time zone 'Asia/Dhaka')::date", "date '2027-01-01'"),
+  );
+  const preflight = await db.exec(readFileSync(`${rollout}/01-preflight.sql`, "utf8"));
+  expect(preflight.flatMap(({ rows }) => rows)).toContainEqual({
+    daily_evidence_ready: true,
+    storage_lock_ready: true,
+    approval_boundary_ready: true,
+    reviewed_import_ready: true,
+  });
   await db.exec(readFileSync("supabase/migrations/20261226120000_salary_eligibility.sql", "utf8"));
-  await db.exec(readFileSync(`${rollout}/03-postflight.sql`, "utf8"));
+  const postflight = await db.exec(readFileSync(`${rollout}/03-postflight.sql`, "utf8"));
+  expect(postflight.flatMap(({ rows }) => rows)).toContainEqual({
+    default_night_overtime_4am: true,
+    paid_break_counts_at_4am: true,
+    no_overtime_at_4am: true,
+    overtime_accrues_after_4am: true,
+  });
   const ledger = readFileSync(`${rollout}/04-record-history.sql`, "utf8");
   await db.exec(ledger);
   await db.exec(ledger);
@@ -3140,6 +3174,22 @@ it("applies salary eligibility on an isolated upgraded schema and prevents acces
     reason: "Synthetic absence review",
   };
   await eligibility("review_absences", review);
+  const evidenceFor = async (subject: string) =>
+    (
+      await request<{ evidence: PayrollEvidence }>("inputs", {
+        employeeId: subject,
+        month: review.month,
+      })
+    ).evidence.days;
+  const absentDays = await evidenceFor(employee);
+  expect(absentDays.find((day) => day.date === "2026-12-25")).not.toHaveProperty(
+    "salaryEligibility",
+  );
+  expect(absentDays.find((day) => day.date === effectiveFrom)).toMatchObject({
+    historical: { status: "absent" },
+    fixedAbsenceConfirmed: true,
+    absenceDecision: { status: "deduct", amount: "500" },
+  });
   await eligibility("review_absences", { ...review, decision: "waive" });
   expect(
     await eligibility("absences", { employeeId: employee, month: review.month }),
@@ -3162,6 +3212,22 @@ it("applies salary eligibility on an isolated upgraded schema and prevents acces
   await expect(
     eligibility("save", { ...payload, employeeIds: [employee], eligible: true }),
   ).rejects.toThrow(/finalized payroll/);
+  await db.exec("reset role");
+  await db.query(
+    `with batch as (
+    insert into public.attendance_batches(client_ref,site_id,mode,event,work_date,submitted_by,latitude,longitude,gps_verified,shift_type)
+    values(gen_random_uuid(),$1,'qr','morning_in',$2,$3,0,0,true,'night') returning id
+  )
+  insert into public.attendance_records(batch_id,employee_id,site_id,work_date,event,recorded_at,recorded_by)
+  select id,$4,$1,$2,'morning_in',($2::date+time '20:00') at time zone 'Asia/Dhaka',$3 from batch`,
+    [site, effectiveFrom, developer, second],
+  );
+  await role(developer);
+  expect((await evidenceFor(second)).find((day) => day.date === effectiveFrom)).toMatchObject({
+    shiftType: "night",
+    salaryEligibility: { eligible: true },
+    events: { morning_in: expect.any(String) },
+  });
   await db.exec("reset role");
   expect(
     await query(

@@ -209,34 +209,40 @@ end $$;
 revoke all on function public.salary_eligibility_request(uuid,text,jsonb) from public, anon, service_role;
 grant execute on function public.salary_eligibility_request(uuid,text,jsonb) to authenticated;
 
--- Use single-line anchors and abort unless each substitution is unambiguous.
+-- Extend the installed functions in place. Their existing bodies and grants,
+-- including live Night Shift detection and historical evidence, are retained.
 do $upgrade$
 declare
   original text;
   anchor text;
 begin
   original := pg_get_functiondef('payroll_private.calculation_inputs(uuid,uuid,uuid,date,payroll_private.capability)'::regprocedure);
-  anchor := $token$'attendancePolicy',coalesce(sp.policy,s.policy),$token$;
-  if (length(original) - length(replace(original,anchor,''))) <> length(anchor) then
+  if original !~ $pattern$'attendancePolicy'[[:space:]]*,[[:space:]]*coalesce[(]sp[.]policy[[:space:]]*,[[:space:]]*s[.]policy[)]$pattern$
+     or strpos(original,'payroll_private.employee_work_policy(')=0
+     or original !~ $pattern$jsonb_build_object[(][[:space:]]*'shiftType'[[:space:]]*,[[:space:]]*b[.]shift_type[)]$pattern$
+     or strpos(original,'payroll_private.history_live_conflict(')=0
+     or strpos(original,'''salaryEligibility''')>0 then
     raise exception 'Unexpected payroll calculation inputs definition.';
   end if;
-  -- The historical record is appended to the daily evidence object at this boundary.
-  anchor := $token$) || case
-      when hi.id is null$token$;
-  original := replace(original,E'\r\n',E'\n');
-  if (length(original) - length(replace(original,anchor,''))) <> length(anchor) then
-    raise exception 'Unexpected payroll daily evidence boundary.';
+
+  -- Match the historical CASE itself, irrespective of the expression that
+  -- precedes it or the whitespace used by the installed function.
+  anchor := $pattern$[|][|][[:space:]]*case[[:space:]]+when[[:space:]]+hi[.]id[[:space:]]+is[[:space:]]+null[[:space:]]+then[[:space:]]+'[{][}]'::jsonb$pattern$;
+  if (select count(*) from regexp_matches(original,anchor,'gi'))<>1 then
+    raise exception 'Expected exactly one historical CASE in payroll daily evidence.';
   end if;
-  execute replace(original,anchor,$evidence$) || case when d.day >= date '2026-12-26' then jsonb_build_object(
+  execute regexp_replace(original,anchor,$evidence$|| case when d.day >= date '2026-12-26' then jsonb_build_object(
         'salaryEligibility',payroll_private.salary_eligibility_at(worker,d.day),
         'fixedAbsenceConfirmed',payroll_private.fixed_absence_evidence(worker,d.day_site,d.day),
         'absenceDecision',payroll_private.fixed_absence_at(worker,d.day_site,d.day)
-      ) else '{}'::jsonb end || case
-      when hi.id is null$evidence$);
+      ) else '{}'::jsonb end \&$evidence$,'i');
 
   original := pg_get_functiondef('payroll_private.store_calculation(uuid,uuid,uuid,date,text,jsonb,boolean,integer)'::regprocedure);
   anchor := 'perform payroll_private.lock_month(worker,period);';
-  if (length(original) - length(replace(original,anchor,''))) <> length(anchor) then
+  if (length(original) - length(replace(original,anchor,''))) <> length(anchor)
+     or strpos(original,'fingerprint is distinct from md5(source::text)')=0
+     or strpos(original,'existing.revision is distinct from expected_revision')=0
+     or strpos(original,'hashtextextended(worker::text,12904)')>0 then
     raise exception 'Unexpected payroll calculation storage definition.';
   end if;
   original := replace(original,anchor,anchor ||
@@ -262,7 +268,10 @@ begin
 
   original := pg_get_functiondef('public.payroll_import_reviewed_rows(uuid,jsonb)'::regprocedure);
   anchor := $token$result := result || jsonb_build_array(jsonb_build_object('index',row_num-1,'status','saved'));$token$;
-  if (length(original) - length(replace(original,anchor,''))) <> length(anchor) then
+  if (length(original) - length(replace(original,anchor,''))) <> length(anchor)
+     or strpos(original,'perform payroll_private.route(')=0
+     or strpos(original,'''already_saved''')=0
+     or strpos(original,'''overtimeEligible''')>0 then
     raise exception 'Unexpected reviewed salary import boundary.';
   end if;
   execute replace(original,anchor,$import$
