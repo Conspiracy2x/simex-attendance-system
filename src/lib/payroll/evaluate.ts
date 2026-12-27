@@ -2,6 +2,7 @@ import type { HistoricalHours } from "./historical-types";
 import { dayContext, minutesOnDate, resolvePolicy, type ShiftType } from "@/lib/attendance-rules";
 import {
   calculatePayroll,
+  SALARY_ELIGIBILITY_START,
   type PayrollDayInput,
   type SalaryVersion,
   type PayrollPolicy,
@@ -33,6 +34,9 @@ interface DaySource {
   shiftType?: ShiftType;
   explicitAbsenceOnly?: boolean;
   workPolicy?: EmployeeWorkPolicy;
+  salaryEligibility?: PayrollDayInput["salaryEligibility"];
+  fixedAbsenceConfirmed?: boolean;
+  absenceDecision?: PayrollDayInput["absenceDecision"];
   payrollPolicy: PolicySource | null;
   attendancePolicy: unknown;
   workingDays: number[];
@@ -148,7 +152,7 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       );
     if (day.collision)
       issues.push(`${day.date}: split-site attendance needs review before approval.`);
-    if (day.pending || day.leave.length > 1)
+    if ((day.pending && day.salaryEligibility?.eligible !== false) || day.leave.length > 1)
       issues.push(`${day.date}: attendance or leave requires review.`);
     const time = (key: keyof DaySource["events"]) => {
       const raw = day.events[key];
@@ -174,6 +178,13 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
       payrollPolicy: payrollPolicy(day.payrollPolicy),
       attendancePolicy,
       ...(day.workPolicy ? { workPolicy: day.workPolicy } : {}),
+      ...(day.date >= SALARY_ELIGIBILITY_START
+        ? { salaryEligibility: day.salaryEligibility ?? null }
+        : {}),
+      ...(typeof day.fixedAbsenceConfirmed === "boolean"
+        ? { fixedAbsenceConfirmed: day.fixedAbsenceConfirmed }
+        : {}),
+      ...(day.absenceDecision !== undefined ? { absenceDecision: day.absenceDecision } : {}),
       context: openNight ? { ...context, closed: "open" as const } : context,
       ...(day.leave.some((leave) => leave.type === "unpaid") ? { unpaidLeave: true } : {}),
       events: day.historical?.punches
@@ -247,7 +258,7 @@ export function evaluatePayroll(evidence: PayrollEvidence) {
   }
   return {
     ...result,
-    calculationVersion: 2,
+    calculationVersion: days.some((day) => day.date >= SALARY_ELIGIBILITY_START) ? 3 : 2,
     allocationBasis: method ?? "actual",
     allocations,
     issues: [...new Set([...issues, ...result.issues])],

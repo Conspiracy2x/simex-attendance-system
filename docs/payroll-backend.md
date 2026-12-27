@@ -103,3 +103,7 @@ Active, email-verified Developers and expressly authorized Admins and Managers c
 Check and review the rows before saving. The import requires the site's salary import permission. Only a user with payroll approval permission can record that management already approved the imported daily overtime. Other overtime follows the existing policy and approval records. Live attendance and corrections take precedence if they later overlap a historical record. The importer and payroll store enforce the existing approved and paid locks, and payroll keeps one liability per employee and month.
 
 Use **Test checked upload** to calculate from the selected upload without saving. Use **Preview saved hours** for a read-only recalculation or **Generate draft payroll** to save a draft. An optional monthly payable amount can be compared with the new calculation. Comparison amounts and payroll archives do not become new payments or replace salary structures.
+
+## Overtime eligibility policy from 26 December 2026
+
+See [salary eligibility and manual rollout](salary-eligibility-rollout.md) for assignment, calendar-day proration, explicit overtime and absence review, and database verification.

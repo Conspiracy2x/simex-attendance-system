@@ -287,6 +287,7 @@ export const STRUCTURE_HEADERS = [
   "Mobile Allowance",
   "Other Allowance",
   "Effective Date",
+  "Overtime Eligible",
 ] as const;
 
 export const HISTORICAL_HEADERS = [
@@ -329,7 +330,19 @@ export function readSalaryStructures(
 ) {
   const header = (grid[0] ?? []).map((cell) => normalize(String(cell?.value ?? "")));
   const indexes = new Map(
-    STRUCTURE_HEADERS.map((label) => [label, layout?.[label] ?? header.indexOf(normalize(label))]),
+    STRUCTURE_HEADERS.map((label) => {
+      const aliases =
+        label === "Monthly Basic"
+          ? ["monthly basic salary"]
+          : label === "Monthly Hours"
+            ? ["standard monthly working hours"]
+            : [];
+      return [
+        label,
+        layout?.[label] ??
+          header.findIndex((value) => value === normalize(label) || aliases.includes(value)),
+      ] as const;
+    }),
   );
   return grid.slice(1).flatMap((row, index) => {
     if (
@@ -389,6 +402,13 @@ export function readSalaryStructures(
     if (customBasis && !["monthly", "hourly", "daily"].includes(customBasis))
       issues.push("Unknown custom calculation basis.");
     const effectiveDate = read("Effective Date", !defaultEffectiveDate) || defaultEffectiveDate;
+    const eligible = normalize(read("Overtime Eligible"));
+    if (eligible && !["yes", "no", "true", "false"].includes(eligible))
+      issues.push(
+        "Overtime Eligible: enter Yes or No, or leave blank to keep the current setting.",
+      );
+    if (eligible && effectiveDate && effectiveDate < "2026-12-26")
+      issues.push("Overtime eligibility can take effect from December 26, 2026.");
     const date = new Date(`${effectiveDate}T00:00:00Z`);
     if (
       effectiveDate &&
@@ -407,6 +427,7 @@ export function readSalaryStructures(
         customBasis,
         effectiveDate,
         monthlyBasic: money("Monthly Basic", true),
+        overtimeEligible: eligible ? ["yes", "true"].includes(eligible) : null,
         monthlyMinutes: quantity("Monthly Hours", 60, 44640),
         salaryDays: quantity("Monthly Salary Days", 1, 31),
         standardDailyMinutes: quantity("Daily Hours", 60, 1440),

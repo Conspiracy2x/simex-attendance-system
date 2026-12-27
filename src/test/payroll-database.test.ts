@@ -2997,3 +2997,175 @@ it("exports the saved combined payroll fields without expanding salary permissio
     ),
   ).toEqual(calculation);
 });
+
+it("applies salary eligibility on an isolated upgraded schema and prevents access or changes outside scope", async () => {
+  await db.exec("reset role");
+  await db.query(
+    "update public.site_policy_versions set effective_from='2026-12-25' where site_id=$1 and effective_from>='2026-12-26'",
+    [site],
+  );
+  const rollout = "docs/sql/salary-eligibility";
+  await db.exec(`create schema supabase_migrations;
+    create table supabase_migrations.schema_migrations (version text primary key, name text, statements text[])`);
+  for (const migration of readdirSync("supabase/migrations").filter(
+    (name) => name < "20261226120000",
+  )) {
+    await db.query("insert into supabase_migrations.schema_migrations(version) values($1)", [
+      migration.split("_")[0],
+    ]);
+  }
+  await db.exec(readFileSync(`${rollout}/01-preflight.sql`, "utf8"));
+  await db.exec(readFileSync("supabase/migrations/20261226120000_salary_eligibility.sql", "utf8"));
+  await db.exec(readFileSync(`${rollout}/03-postflight.sql`, "utf8"));
+  const ledger = readFileSync(`${rollout}/04-record-history.sql`, "utf8");
+  await db.exec(ledger);
+  await db.exec(ledger);
+  expect(
+    await query(
+      "select name as value from supabase_migrations.schema_migrations where version='20261226120000'",
+    ),
+  ).toBe("salary_eligibility");
+  const employee = "00000000-0000-4000-8000-000000005001";
+  const second = "00000000-0000-4000-8000-000000005002";
+  const effectiveFrom = "2026-12-26";
+  await db.query(
+    `insert into public.employees(id,employee_code,full_name,site_id,joining_date)
+       values ($1,'EL-01','Synthetic Eligible',$3,'2026-01-01'),
+              ($2,'EL-02','Synthetic Fixed',$3,'2026-01-01')`,
+    [employee, second, site],
+  );
+  const eligibility = (action: string, payload: unknown = {}, location = site) =>
+    query("select public.salary_eligibility_request($1,$2,$3) as value", [
+      location,
+      action,
+      JSON.stringify(payload),
+    ]);
+  const payload = { employeeIds: [employee, second], effectiveFrom, eligible: false };
+  await role("", "anon");
+  await expect(eligibility("list")).rejects.toThrow(/permission denied/);
+  await role(manager);
+  await expect(eligibility("save", payload)).rejects.toThrow(/Payroll access denied/);
+  await role(admin);
+  await expect(eligibility("list")).rejects.toThrow(/Payroll access denied/);
+  await role(developer);
+  await expect(eligibility("save", payload, otherSite)).rejects.toThrow(/location/);
+  await expect(eligibility("save", { ...payload, eligible: true })).rejects.toThrow(
+    /standard monthly hours/,
+  );
+  await eligibility("save", payload);
+  await eligibility("save", payload);
+  expect(await eligibility("history", { employeeId: employee })).toEqual([
+    { effectiveFrom, eligible: false },
+  ]);
+  expect(await eligibility("list", { effectiveFrom })).toMatchObject({
+    [employee]: { effectiveFrom, eligible: false },
+    [second]: { effectiveFrom, eligible: false },
+  });
+  expect(await eligibility("list", { effectiveFrom: "2026-12-25" })).toMatchObject({
+    [employee]: null,
+  });
+  await expect(db.query("select * from payroll_private.salary_eligibility")).rejects.toThrow(
+    /permission denied/,
+  );
+  const importRows = (rows: unknown[]) =>
+    query("select public.payroll_import_reviewed_rows($1,$2) as value", [
+      site,
+      JSON.stringify({ mode: "structures", reviewed: true, fingerprint: "9".repeat(64), rows }),
+    ]);
+  const salary = {
+    employeeId: employee,
+    code: "EL-01",
+    effectiveFrom,
+    category: "staff",
+    method: "monthly",
+    monthlyBasic: "2600000",
+    monthlyMinutes: 12480,
+    salaryDays: 26,
+    standardDailyMinutes: 480,
+  };
+  expect(await importRows([salary])).toMatchObject([{ status: "saved" }]);
+  expect(await eligibility("history", { employeeId: employee })).toEqual([
+    { effectiveFrom, eligible: false },
+  ]);
+  const hourlyImport = { ...salary, employeeId: second, code: "EL-02", overtimeEligible: true };
+  expect(await importRows([hourlyImport])).toMatchObject([{ status: "saved" }]);
+  expect(await importRows([hourlyImport])).toMatchObject([{ status: "already_saved" }]);
+  expect(await eligibility("history", { employeeId: second })).toEqual([
+    { effectiveFrom, eligible: true },
+  ]);
+  await expect(
+    eligibility("review_absences", {
+      employeeId: employee,
+      month: "2026-12-01",
+      dates: [effectiveFrom],
+      decision: "deduct",
+      amount: "500",
+      reason: "Synthetic review",
+    }),
+  ).rejects.toThrow(/confirmed fixed-salary absence/);
+  await db.exec("reset role");
+  expect(await query("select count(*)::int as value from payroll_private.salary_eligibility")).toBe(
+    2,
+  );
+  expect(
+    await query(
+      "select count(*)::int as value from payroll_private.audit where action='salary_eligibility_saved'",
+    ),
+  ).toBe(3);
+  expect(
+    await query(
+      "select policy->>'overtimeThreshold' as value from public.site_policy_versions where site_id=$1 and effective_from=$2",
+      [site, effectiveFrom],
+    ),
+  ).toBe("17:00");
+  // Advance the clock only in this isolated database to exercise a closed
+  // post-cutover absence on the release date itself.
+  await db.exec(`do $test$ begin execute replace(
+    pg_get_functiondef('public.salary_eligibility_request(uuid,text,jsonb)'::regprocedure),
+    '(now() at time zone ''Asia/Dhaka'')::date','date ''2027-01-01''');
+    end $test$;`);
+  await db.query(
+    `insert into payroll_private.historical_attendance(site_id,employee_id,work_date,regular_minutes,
+      additional_minutes,overtime_minutes,attendance_status,reviewed_by)
+     values($1,$2,$3,0,0,0,'absent',$4)`,
+    [site, employee, effectiveFrom, developer],
+  );
+  await role(developer);
+  const review = {
+    employeeId: employee,
+    month: "2026-12-01",
+    dates: [effectiveFrom, effectiveFrom],
+    decision: "deduct",
+    amount: "500",
+    reason: "Synthetic absence review",
+  };
+  await eligibility("review_absences", review);
+  await eligibility("review_absences", { ...review, decision: "waive" });
+  expect(
+    await eligibility("absences", { employeeId: employee, month: review.month }),
+  ).toMatchObject([{ date: effectiveFrom, decision: { status: "waive", amount: "0" } }]);
+  await db.exec("reset role");
+  expect(
+    await query("select count(*)::int as value from payroll_private.fixed_absence_decisions"),
+  ).toBe(1);
+  await db.query(
+    "insert into payroll_private.periods(site_id,month,actor) values($1,$2,$3) on conflict do nothing",
+    [site, review.month, developer],
+  );
+  await db.query(
+    `insert into payroll_private.liabilities(employee_id,site_id,month,status,input_hash,calculation,net,actor,scope_sites)
+    values($1,$2,$3,'approved','eligibility-lock','{}',1,$4,array[$2]::uuid[])`,
+    [employee, site, review.month, developer],
+  );
+  await role(developer);
+  await expect(eligibility("review_absences", review)).rejects.toThrow(/locked/);
+  await expect(
+    eligibility("save", { ...payload, employeeIds: [employee], eligible: true }),
+  ).rejects.toThrow(/finalized payroll/);
+  await db.exec("reset role");
+  expect(
+    await query(
+      `select payroll_private.night_shift_schedule('{"nightShift":{"start":"20:00","breakStart":"00:00","breakEnd":"00:00","end":"04:00"}}') as value`,
+    ),
+  ).toEqual([1200, 1440, 1440, 1680]);
+});

@@ -2,7 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/button";
-import { requestPayroll, usePayrollAccess, usePayrollScope } from "@/lib/payroll/api";
+import {
+  requestPayroll,
+  useEligibilityHistory,
+  usePayrollAccess,
+  usePayrollScope,
+} from "@/lib/payroll/api";
+import { roundRatio } from "@/lib/payroll/money";
 import { runPayroll } from "@/lib/payroll/payroll.functions";
 import { useSiteOffice } from "./context";
 import {
@@ -13,6 +19,8 @@ import {
   type SalaryRevision,
 } from "@/lib/payroll/presentation";
 import { DailyPayroll, PayrollFigures, PayrollStatus } from "./payroll-presentation";
+
+import { EligibilityEditor, EligibilityHistory } from "./salary-eligibility";
 
 type PeriodSalary = {
   id: string;
@@ -48,6 +56,7 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
   const { now, department } = useSiteOffice();
   const month = `${now.date.slice(0, 7)}-01`;
   const canView = !access.isError && access.data?.capabilities.includes("view") === true;
+  const eligibility = useEligibilityHistory(site, employee, canView);
   const result = useQuery({
     queryKey: [...scope, site, "profile", employee, month],
     queryFn: () =>
@@ -99,6 +108,11 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
 
   const current = result.data.structures.find((revision) => revision.effective_from <= now.date);
   const rates = current ? salaryRates(current) : null;
+  const eligible = eligibility.data?.find((version) => version.effectiveFrom <= now.date)?.eligible;
+  const hourly =
+    eligible && current?.monthly_minutes
+      ? roundRatio(BigInt(current.monthly_basic) * 60n, BigInt(current.monthly_minutes))
+      : null;
   const calculation = currentMonth?.calculation;
   const savedDays = calculation?.days ?? [];
   const durations = (key: string) =>
@@ -114,20 +128,60 @@ export function PayrollProfile({ employee, site }: { employee: string; site: str
     <div className="grid gap-4 text-sm">
       <section className="grid gap-3 rounded-lg border p-3">
         <h3 className="font-semibold">Current salary structure</h3>
+        {eligibility.data && <EligibilityHistory versions={eligibility.data} today={now.date} />}
+        {access.data?.capabilities.includes("structures") && (
+          <div>
+            <EligibilityEditor
+              key={employee}
+              site={site}
+              today={now.date}
+              employees={[{ id: employee, full_name: "", employee_code: "" }]}
+            />
+          </div>
+        )}
+
+        {eligibility.error && (
+          <p className="text-destructive" role="alert">
+            {eligibility.error.message}
+          </p>
+        )}
         {current && rates ? (
           <>
             <p className="text-muted-foreground">
-              {salaryMethodName(current.method)} · Effective {current.effective_from}
+              {eligible === undefined
+                ? salaryMethodName(current.method)
+                : eligible
+                  ? "Hourly salary"
+                  : "Fixed monthly salary"}{" "}
+              · Salary structure effective {current.effective_from}
             </p>
             <PayrollFigures
               items={[
                 ["Monthly basic salary", payrollMoney(current.monthly_basic)],
-                ["Hourly rate", payrollMoney(rates.hourly)],
-                ["Daily rate", payrollMoney(rates.daily)],
-                ["Standard hours per day", hoursAndMinutes(current.standard_daily_minutes)],
-                ["Salary days", current.salary_days == null ? "—" : String(current.salary_days)],
+                ...(eligible === true
+                  ? ([
+                      ["Standard monthly hours", hoursAndMinutes(current.monthly_minutes)],
+                      ["Hourly rate", payrollMoney(hourly)],
+                      ["Overtime hourly rate (1×)", payrollMoney(hourly)],
+                    ] as [string, string][])
+                  : eligible === false
+                    ? []
+                    : ([
+                        ["Hourly rate", payrollMoney(rates.hourly)],
+                        ["Daily rate", payrollMoney(rates.daily)],
+                        ["Standard hours per day", hoursAndMinutes(current.standard_daily_minutes)],
+                        [
+                          "Salary days",
+                          current.salary_days == null ? "—" : String(current.salary_days),
+                        ],
+                      ] as [string, string][])),
               ]}
             />
+            {eligible === false && (
+              <p className="text-muted-foreground">
+                Extra working hours are recorded for attendance and do not increase fixed salary.
+              </p>
+            )}
           </>
         ) : (
           <p className="text-muted-foreground">

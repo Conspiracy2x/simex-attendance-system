@@ -113,6 +113,10 @@ type PayrollFunctions = {
     };
     Returns: Json;
   };
+  salary_eligibility_request: {
+    Args: { p_site: string; p_action: string; p_payload?: Json };
+    Returns: Json;
+  };
   payroll_request: { Args: { site: string; operation: string; payload?: Json }; Returns: Json };
   payroll_store: {
     Args: {
